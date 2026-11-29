@@ -200,11 +200,11 @@
           "link": "can/readme.md"
         },
         {
-          "text": "CAN High-Precision Timer",
+          "text": "CAN 高精度定时器",
           "link": "can_timer/readme.md"
         },
         {
-          "text": "NXP UDS Bootloader",
+          "text": "NXP UDS 引导加载程序",
           "link": "nxp_bootloader/readme.md"
         }
       ],

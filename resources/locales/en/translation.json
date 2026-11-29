@@ -876,6 +876,7 @@
           "selectType": "Select connector type",
           "types": {
             "serialPort": "SerialPort",
+            "tcp": "TCP (RTT / Raw)",
             "binaryFile": "Binary File",
             "csvFile": "CSV File",
             "can": "CAN",

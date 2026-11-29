@@ -43,7 +43,17 @@ export class TimeGraphNavigator extends TimeGraphLayer {
     this.update()
   }
 
+  setHeatmap(bins: number[], color?: number) {
+    if (this.navigatorBackground) {
+      this.navigatorBackground.setHeatmap(bins, color)
+    }
+  }
+
   update() {
+    if (this.navigatorBackground) {
+      this.navigatorBackground.clear()
+      this.navigatorBackground.render()
+    }
     this.navigatorHandle.clear()
     this.navigatorHandle.render()
 
@@ -160,6 +170,9 @@ export class TimeGraphNavigatorHandle extends TimeGraphComponent<null> {
       height: 20,
       position,
       width,
+      opacity: 0.45,
+      borderWidth: 1,
+      borderColor: getColorFromCssVar('--el-color-primary', '#409eff'),
       color: getColorFromCssVar('--el-color-info-light-5', '#303133')
     })
   }
@@ -168,6 +181,8 @@ export class TimeGraphNavigatorHandle extends TimeGraphComponent<null> {
 export class TimeGraphNavigatorBackground extends TimeGraphComponent<null> {
   protected snapEvent: CustomEvent
   protected snapEventString: string
+  private _heatmapBins: number[] = []
+  private _heatmapColor: number = 0x409eff
 
   constructor(
     protected unitController: TimeGraphUnitController,
@@ -250,15 +265,38 @@ export class TimeGraphNavigatorBackground extends TimeGraphComponent<null> {
     this.stateController.snapped = bool
   }
 
+  setHeatmap(bins: number[], color?: number) {
+    this._heatmapBins = bins
+    if (color !== undefined) this._heatmapColor = color
+    this.update()
+  }
+
   render(): void {
+    const canvasW = this.stateController.canvasDisplayWidth
+    const h = this.stateController.canvasDisplayHeight || 18
     this.rect({
-      height: 20,
+      height: h,
       position: {
         x: 0,
         y: 0
       },
-      width: this.stateController.canvasDisplayWidth,
+      width: canvasW,
       opacity: 0
     })
+
+    if (this._heatmapBins.length > 0 && canvasW > 0) {
+      const binW = canvasW / this._heatmapBins.length
+      this.displayObject.lineStyle(0)
+      for (let i = 0; i < this._heatmapBins.length; i++) {
+        const v = this._heatmapBins[i]
+        if (v <= 0) continue
+        const barH = Math.max(2, v * (h - 2))
+        const alpha = 0.25 + v * 0.55
+        this.displayObject.beginFill(this._heatmapColor, alpha)
+        this.displayObject.drawRect(i * binW, h - barH, Math.max(1, binW), barH)
+        this.displayObject.endFill()
+      }
+      this.startPixiRender()
+    }
   }
 }

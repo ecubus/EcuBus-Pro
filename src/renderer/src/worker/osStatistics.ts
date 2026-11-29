@@ -1,4 +1,11 @@
-import { OsEvent, TaskType, TaskStatus, IsrStatus, ResourceStatus } from 'nodeCan/osEvent'
+import {
+  OsEvent,
+  TaskType,
+  TaskStatus,
+  IsrStatus,
+  ResourceStatus,
+  SpinlockStatus
+} from 'nodeCan/osEvent'
 import type { ORTIFile } from '../database/ortiParse'
 
 // 时间窗口配置 - 记录每个时间点的执行时间片段
@@ -35,17 +42,33 @@ interface TaskState {
   delayTimeCount: number
   delayTimeMin: number
   delayTimeMax: number
+  delayTimeMaxTs?: number
 
   currentExecutionStartTime?: number
   currentExecutionAccumulated: number
   isInExecution: boolean
   hasStartedInCurrentCycle: boolean
 
-  // 任务执行时间统计（不包括被中断的时间）
+  // 任务纯执行时间 CET（不包括被中断/抢占的时间）
   executionTimeSum: number
   executionTimeCount: number
   executionTimeMin: number
   executionTimeMax: number
+  executionTimeMaxTs?: number
+
+  // 任务总执行时间 GET（首次 START -> TERMINATE）
+  grossExecSum: number
+  grossExecCount: number
+  grossExecMin: number
+  grossExecMax: number
+  grossExecMaxTs?: number
+
+  // 任务响应时间 RT（ACTIVE -> TERMINATE）
+  responseTimeSum: number
+  responseTimeCount: number
+  responseTimeMin: number
+  responseTimeMax: number
+  responseTimeMaxTs?: number
 }
 
 // ISR internal state
@@ -59,6 +82,7 @@ interface IsrState {
   executionTimeCount: number
   executionTimeMin: number
   executionTimeMax: number
+  executionTimeMaxTs?: number
 
   callIntervalSum: number
   callIntervalCount: number
@@ -66,6 +90,7 @@ interface IsrState {
   callIntervalMax: number
 
   executionStartTime?: number
+  entryStartTime?: number
   lastCallTime?: number
   // Accumulated execution time when ISR is interrupted by another ISR
   currentExecutionAccumulated: number
@@ -78,6 +103,27 @@ interface ResourceState {
   currentStatus: ResourceStatus
   acquireCount: number
   releaseCount: number
+  acquireTs?: number
+  holdTimeSum: number
+  holdTimeCount: number
+  holdTimeMin: number
+  holdTimeMax: number
+  holdTimeMaxTs?: number
+}
+
+// Spinlock internal state
+interface SpinlockState {
+  id: number
+  coreId: number
+  currentStatus: SpinlockStatus
+  acquireCount: number
+  releaseCount: number
+  acquireTs?: number
+  holdTimeSum: number
+  holdTimeCount: number
+  holdTimeMin: number
+  holdTimeMax: number
+  holdTimeMaxTs?: number
 }
 
 // Service internal state
@@ -115,8 +161,10 @@ export default class OsStatistics {
   private tasks: Map<string, TaskState> = new Map()
   private isrs: Map<string, IsrState> = new Map()
   private resources: Map<string, ResourceState> = new Map()
+  private spinlocks: Map<string, SpinlockState> = new Map()
   private services: Map<string, ServiceState> = new Map()
   private hooks: Map<string, HookState> = new Map()
+  private coreOverflows: Map<number, { count: number; lostFrames: number }> = new Map()
 
   private startTime?: number
   private endTime?: number
@@ -185,8 +233,10 @@ export default class OsStatistics {
     this.tasks.clear()
     this.isrs.clear()
     this.resources.clear()
+    this.spinlocks.clear()
     this.services.clear()
     this.hooks.clear()
+    this.coreOverflows.clear()
 
     this.startTime = undefined
     this.endTime = undefined
@@ -233,7 +283,17 @@ export default class OsStatistics {
       executionTimeSum: 0,
       executionTimeCount: 0,
       executionTimeMin: Number.MAX_VALUE,
-      executionTimeMax: 0
+      executionTimeMax: 0,
+
+      grossExecSum: 0,
+      grossExecCount: 0,
+      grossExecMin: Number.MAX_VALUE,
+      grossExecMax: 0,
+
+      responseTimeSum: 0,
+      responseTimeCount: 0,
+      responseTimeMin: Number.MAX_VALUE,
+      responseTimeMax: 0
     }
   }
 
@@ -327,11 +387,17 @@ export default class OsStatistics {
       case TaskType.RESOURCE:
         result.push(...this.processResourceEvent(event))
         break
+      case TaskType.SPINLOCK:
+        result.push(...this.processSpinlockEvent(event))
+        break
       case TaskType.SERVICE:
         result.push(...this.processServiceEvent(event))
         break
       case TaskType.HOOK:
         result.push(...this.processHookEvent(event))
+        break
+      case TaskType.OVERFLOW:
+        result.push(...this.processOverflowEvent(event))
         break
     }
     if (needUpdateLoad) {
@@ -350,7 +416,8 @@ export default class OsStatistics {
       [TaskType.HOOK]: 'Hook',
       [TaskType.SPINLOCK]: 'Spinlock',
       [TaskType.LINE]: 'Line',
-      [TaskType.RUNABLE]: 'Runable'
+      [TaskType.RUNABLE]: 'Runable',
+      [TaskType.OVERFLOW]: 'Overflow'
     }
     return `${this.id}.${map[type]}.${type}_${id}_${coreId}`
   }
@@ -519,6 +586,9 @@ export default class OsStatistics {
             task.delayTimeSum = stats.sum
             task.delayTimeCount = stats.count
             task.delayTimeMin = stats.min
+            if (delay >= task.delayTimeMax) {
+              task.delayTimeMaxTs = task.lastActiveTime
+            }
             task.delayTimeMax = stats.max
           }
 
@@ -601,7 +671,7 @@ export default class OsStatistics {
 
         task.isInExecution = false
 
-        // 记录本次完整的执行时间统计
+        // 记录本次完整的执行时间统计（CET）
         if (task.currentExecutionAccumulated > 0) {
           const stats = this.updateRunningStats(
             task.executionTimeSum,
@@ -613,7 +683,52 @@ export default class OsStatistics {
           task.executionTimeSum = stats.sum
           task.executionTimeCount = stats.count
           task.executionTimeMin = stats.min
+          if (task.currentExecutionAccumulated >= task.executionTimeMax) {
+            task.executionTimeMaxTs = task.lastStartTime ?? task.lastActiveTime ?? event.ts
+          }
           task.executionTimeMax = stats.max
+        }
+
+        // 记录 GET（首次 START -> TERMINATE）
+        if (task.lastStartTime !== undefined && event.ts >= task.lastStartTime) {
+          const getTicks = event.ts - task.lastStartTime
+          if (getTicks < 1e15) {
+            const stats = this.updateRunningStats(
+              task.grossExecSum,
+              task.grossExecCount,
+              task.grossExecMin,
+              task.grossExecMax,
+              getTicks
+            )
+            task.grossExecSum = stats.sum
+            task.grossExecCount = stats.count
+            task.grossExecMin = stats.min
+            if (getTicks >= task.grossExecMax) {
+              task.grossExecMaxTs = task.lastStartTime
+            }
+            task.grossExecMax = stats.max
+          }
+        }
+
+        // 记录 RT（ACTIVE -> TERMINATE）
+        if (task.lastActiveTime !== undefined && event.ts >= task.lastActiveTime) {
+          const rtTicks = event.ts - task.lastActiveTime
+          if (rtTicks < 1e15) {
+            const stats = this.updateRunningStats(
+              task.responseTimeSum,
+              task.responseTimeCount,
+              task.responseTimeMin,
+              task.responseTimeMax,
+              rtTicks
+            )
+            task.responseTimeSum = stats.sum
+            task.responseTimeCount = stats.count
+            task.responseTimeMin = stats.min
+            if (rtTicks >= task.responseTimeMax) {
+              task.responseTimeMaxTs = task.lastActiveTime
+            }
+            task.responseTimeMax = stats.max
+          }
         }
 
         task.currentExecutionAccumulated = 0
@@ -700,6 +815,71 @@ export default class OsStatistics {
       id: `OsTrace.${key}.ExecutionTimeAvg`,
       value: { value: executionStats.avg / this.cpuFreq, rawValue: executionStats.avg }
     })
+    if (task.executionTimeMaxTs !== undefined) {
+      result.push({
+        id: `OsTrace.${key}.ExecutionTimeMaxTs`,
+        value: {
+          value: task.executionTimeMaxTs / this.cpuFreq,
+          rawValue: task.executionTimeMaxTs
+        }
+      })
+    }
+    if (task.delayTimeMaxTs !== undefined) {
+      result.push({
+        id: `OsTrace.${key}.DelayTimeMaxTs`,
+        value: { value: task.delayTimeMaxTs / this.cpuFreq, rawValue: task.delayTimeMaxTs }
+      })
+    }
+
+    const getStats = this.formatTimeStats(
+      task.grossExecSum,
+      task.grossExecCount,
+      task.grossExecMin,
+      task.grossExecMax
+    )
+    result.push({
+      id: `OsTrace.${key}.GetMin`,
+      value: { value: getStats.min / this.cpuFreq, rawValue: getStats.min }
+    })
+    result.push({
+      id: `OsTrace.${key}.GetMax`,
+      value: { value: getStats.max / this.cpuFreq, rawValue: getStats.max }
+    })
+    result.push({
+      id: `OsTrace.${key}.GetAvg`,
+      value: { value: getStats.avg / this.cpuFreq, rawValue: getStats.avg }
+    })
+    if (task.grossExecMaxTs !== undefined) {
+      result.push({
+        id: `OsTrace.${key}.GetMaxTs`,
+        value: { value: task.grossExecMaxTs / this.cpuFreq, rawValue: task.grossExecMaxTs }
+      })
+    }
+
+    const rtStats = this.formatTimeStats(
+      task.responseTimeSum,
+      task.responseTimeCount,
+      task.responseTimeMin,
+      task.responseTimeMax
+    )
+    result.push({
+      id: `OsTrace.${key}.RtMin`,
+      value: { value: rtStats.min / this.cpuFreq, rawValue: rtStats.min }
+    })
+    result.push({
+      id: `OsTrace.${key}.RtMax`,
+      value: { value: rtStats.max / this.cpuFreq, rawValue: rtStats.max }
+    })
+    result.push({
+      id: `OsTrace.${key}.RtAvg`,
+      value: { value: rtStats.avg / this.cpuFreq, rawValue: rtStats.avg }
+    })
+    if (task.responseTimeMaxTs !== undefined) {
+      result.push({
+        id: `OsTrace.${key}.RtMaxTs`,
+        value: { value: task.responseTimeMaxTs / this.cpuFreq, rawValue: task.responseTimeMaxTs }
+      })
+    }
 
     result.push({
       id: `OsTrace.${key}.Status`,
@@ -823,6 +1003,7 @@ export default class OsStatistics {
 
       // Start timing for this ISR (reset accumulated time for new run)
       isr.executionStartTime = event.ts
+      isr.entryStartTime = event.ts
       isr.currentExecutionAccumulated = 0
       isr.runCount++
 
@@ -870,10 +1051,14 @@ export default class OsStatistics {
         isr.executionTimeSum = stats.sum
         isr.executionTimeCount = stats.count
         isr.executionTimeMin = stats.min
+        if (isr.currentExecutionAccumulated >= isr.executionTimeMax) {
+          isr.executionTimeMaxTs = isr.entryStartTime ?? event.ts
+        }
         isr.executionTimeMax = stats.max
 
         // Reset accumulated time for next run
         isr.currentExecutionAccumulated = 0
+        isr.entryStartTime = undefined
       }
 
       // Pop this ISR from the stack
@@ -938,6 +1123,12 @@ export default class OsStatistics {
       id: `OsTrace.${key}.ExecutionTimeAvg`,
       value: { value: execStats.avg / this.cpuFreq, rawValue: execStats.avg }
     })
+    if (isr.executionTimeMaxTs !== undefined) {
+      result.push({
+        id: `OsTrace.${key}.ExecutionTimeMaxTs`,
+        value: { value: isr.executionTimeMaxTs / this.cpuFreq, rawValue: isr.executionTimeMaxTs }
+      })
+    }
 
     const callIntervalStats = this.formatTimeStats(
       isr.callIntervalSum,
@@ -979,7 +1170,11 @@ export default class OsStatistics {
         coreId: event.coreId,
         currentStatus: status,
         acquireCount: 0,
-        releaseCount: 0
+        releaseCount: 0,
+        holdTimeSum: 0,
+        holdTimeCount: 0,
+        holdTimeMin: Number.MAX_VALUE,
+        holdTimeMax: 0
       })
     }
 
@@ -988,18 +1183,40 @@ export default class OsStatistics {
 
     if (status === ResourceStatus.START) {
       resource.acquireCount++
+      resource.acquireTs = event.ts
     } else if (status === ResourceStatus.STOP) {
       resource.releaseCount++
+      if (resource.acquireTs !== undefined && event.ts >= resource.acquireTs) {
+        const hold = event.ts - resource.acquireTs
+        const stats = this.updateRunningStats(
+          resource.holdTimeSum,
+          resource.holdTimeCount,
+          resource.holdTimeMin,
+          resource.holdTimeMax,
+          hold
+        )
+        resource.holdTimeSum = stats.sum
+        resource.holdTimeCount = stats.count
+        resource.holdTimeMin = stats.min
+        if (hold >= resource.holdTimeMax) {
+          resource.holdTimeMaxTs = resource.acquireTs
+        }
+        resource.holdTimeMax = stats.max
+        resource.acquireTs = undefined
+      }
     }
 
-    // 立即更新统计结果
     return this.updateResourceStatistics(key, resource)
   }
 
   private updateResourceStatistics(key: string, resource: ResourceState): VarResult[] {
     const result: VarResult[] = []
-
-    // Return current status data
+    const holdStats = this.formatTimeStats(
+      resource.holdTimeSum,
+      resource.holdTimeCount,
+      resource.holdTimeMin,
+      resource.holdTimeMax
+    )
     result.push({
       id: `OsTrace.${key}.Status`,
       value: { value: ResourceStatus[resource.currentStatus], rawValue: resource.currentStatus }
@@ -1012,8 +1229,156 @@ export default class OsStatistics {
       id: `OsTrace.${key}.ReleaseCount`,
       value: { value: resource.releaseCount, rawValue: resource.releaseCount }
     })
-
+    result.push({
+      id: `OsTrace.${key}.HoldTimeMin`,
+      value: { value: holdStats.min / this.cpuFreq, rawValue: holdStats.min }
+    })
+    result.push({
+      id: `OsTrace.${key}.HoldTimeMax`,
+      value: { value: holdStats.max / this.cpuFreq, rawValue: holdStats.max }
+    })
+    result.push({
+      id: `OsTrace.${key}.HoldTimeAvg`,
+      value: { value: holdStats.avg / this.cpuFreq, rawValue: holdStats.avg }
+    })
+    if (resource.holdTimeMaxTs !== undefined) {
+      result.push({
+        id: `OsTrace.${key}.HoldTimeMaxTs`,
+        value: { value: resource.holdTimeMaxTs / this.cpuFreq, rawValue: resource.holdTimeMaxTs }
+      })
+    }
     return result
+  }
+
+  private processSpinlockEvent(event: OsEvent): VarResult[] {
+    const key = this.getKey(event.type, event.id, event.coreId)
+    const status = event.status as SpinlockStatus
+
+    if (!this.spinlocks.has(key)) {
+      this.spinlocks.set(key, {
+        id: event.id,
+        coreId: event.coreId,
+        currentStatus: status,
+        acquireCount: 0,
+        releaseCount: 0,
+        holdTimeSum: 0,
+        holdTimeCount: 0,
+        holdTimeMin: Number.MAX_VALUE,
+        holdTimeMax: 0
+      })
+    }
+
+    const spinlock = this.spinlocks.get(key)!
+    spinlock.currentStatus = status
+
+    if (status === SpinlockStatus.LOCKED) {
+      spinlock.acquireCount++
+      spinlock.acquireTs = event.ts
+    } else if (status === SpinlockStatus.UNLOCKED) {
+      spinlock.releaseCount++
+      if (spinlock.acquireTs !== undefined && event.ts >= spinlock.acquireTs) {
+        const hold = event.ts - spinlock.acquireTs
+        const stats = this.updateRunningStats(
+          spinlock.holdTimeSum,
+          spinlock.holdTimeCount,
+          spinlock.holdTimeMin,
+          spinlock.holdTimeMax,
+          hold
+        )
+        spinlock.holdTimeSum = stats.sum
+        spinlock.holdTimeCount = stats.count
+        spinlock.holdTimeMin = stats.min
+        if (hold >= spinlock.holdTimeMax) {
+          spinlock.holdTimeMaxTs = spinlock.acquireTs
+        }
+        spinlock.holdTimeMax = stats.max
+        spinlock.acquireTs = undefined
+      }
+    }
+
+    const holdStats = this.formatTimeStats(
+      spinlock.holdTimeSum,
+      spinlock.holdTimeCount,
+      spinlock.holdTimeMin,
+      spinlock.holdTimeMax
+    )
+    const result: VarResult[] = [
+      {
+        id: `OsTrace.${key}.Status`,
+        value: { value: SpinlockStatus[spinlock.currentStatus], rawValue: spinlock.currentStatus }
+      },
+      {
+        id: `OsTrace.${key}.AcquireCount`,
+        value: { value: spinlock.acquireCount, rawValue: spinlock.acquireCount }
+      },
+      {
+        id: `OsTrace.${key}.ReleaseCount`,
+        value: { value: spinlock.releaseCount, rawValue: spinlock.releaseCount }
+      },
+      {
+        id: `OsTrace.${key}.HoldTimeMin`,
+        value: { value: holdStats.min / this.cpuFreq, rawValue: holdStats.min }
+      },
+      {
+        id: `OsTrace.${key}.HoldTimeMax`,
+        value: { value: holdStats.max / this.cpuFreq, rawValue: holdStats.max }
+      },
+      {
+        id: `OsTrace.${key}.HoldTimeAvg`,
+        value: { value: holdStats.avg / this.cpuFreq, rawValue: holdStats.avg }
+      }
+    ]
+    if (spinlock.holdTimeMaxTs !== undefined) {
+      result.push({
+        id: `OsTrace.${key}.HoldTimeMaxTs`,
+        value: { value: spinlock.holdTimeMaxTs / this.cpuFreq, rawValue: spinlock.holdTimeMaxTs }
+      })
+    }
+    return result
+  }
+
+  private processOverflowEvent(event: OsEvent): VarResult[] {
+    const coreId = event.coreId
+    const ov = this.coreOverflows.get(coreId) ?? { count: 0, lostFrames: 0 }
+    ov.count++
+    ov.lostFrames += event.lostCount ?? 1
+    this.coreOverflows.set(coreId, ov)
+
+    // Reset dangling task & ISR execution state on this core so lost frames never corrupt CET/RT
+    const runningTaskKey = this.runningTaskOnCore.get(coreId)
+    if (runningTaskKey) {
+      const task = this.tasks.get(runningTaskKey)
+      if (task) {
+        task.currentExecutionStartTime = undefined
+        task.currentExecutionAccumulated = 0
+        task.hasStartedInCurrentCycle = false
+        task.isInExecution = false
+      }
+      this.runningTaskOnCore.delete(coreId)
+    }
+    const isrStack = this.runningIsrStackOnCore.get(coreId)
+    if (isrStack) {
+      for (const isrKey of isrStack) {
+        const isr = this.isrs.get(isrKey)
+        if (isr) {
+          isr.executionStartTime = undefined
+          isr.entryStartTime = undefined
+          isr.currentExecutionAccumulated = 0
+        }
+      }
+      isrStack.length = 0
+    }
+
+    return [
+      {
+        id: `OsTrace.${this.id}.Core${coreId}.OverflowCount`,
+        value: { value: ov.count, rawValue: ov.count }
+      },
+      {
+        id: `OsTrace.${this.id}.Core${coreId}.LostFrames`,
+        value: { value: ov.lostFrames, rawValue: ov.lostFrames }
+      }
+    ]
   }
 
   private processServiceEvent(event: OsEvent): VarResult[] {

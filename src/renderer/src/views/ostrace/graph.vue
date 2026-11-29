@@ -32,7 +32,7 @@
 
         <el-tooltip
           effect="light"
-          content="Load Off-Line Trace File"
+          content="Load Off-Line Trace File (CSV / BTF / SystemView)"
           placement="bottom"
           :show-after="500"
         >
@@ -40,6 +40,17 @@
             <Icon :icon="addIcon" />
           </el-button>
         </el-tooltip>
+        <el-dropdown trigger="click" size="small" @command="handleExportCommand">
+          <el-button link type="primary" style="margin-left: 4px" title="Export Trace">
+            <Icon :icon="saveIcon" />
+          </el-button>
+          <template #dropdown>
+            <el-dropdown-menu>
+              <el-dropdown-item command="perfetto">Export Perfetto / Chrome JSON</el-dropdown-item>
+              <el-dropdown-item command="btf">Export AUTOSAR BTF (.btf)</el-dropdown-item>
+            </el-dropdown-menu>
+          </template>
+        </el-dropdown>
         <el-tooltip
           effect="light"
           content="Load offline data into a new trace window and link"
@@ -50,16 +61,59 @@
             v-model="linkTrace"
             size="small"
             label="Link Trace"
-            style="margin-left: 10px"
+            style="margin-left: 8px"
           />
         </el-tooltip>
 
         <el-divider direction="vertical"></el-divider>
+        <el-tooltip effect="light" content="Fit All (Home)" placement="bottom" :show-after="500">
+          <el-button link type="primary" @click="fitAll">
+            <Icon icon="material-symbols:fit-screen-outline" />
+          </el-button>
+        </el-tooltip>
+        <el-tooltip
+          effect="light"
+          content="Zoom to Selection (F)"
+          placement="bottom"
+          :show-after="500"
+        >
+          <el-button
+            link
+            type="primary"
+            :disabled="!selectStart || !selectEnd"
+            @click="zoomToSelection"
+          >
+            <Icon icon="material-symbols:zoom-in" />
+          </el-button>
+        </el-tooltip>
         <el-tooltip effect="light" content="Remove Selection" placement="bottom" :show-after="500">
           <el-button link type="primary" :disabled="!selectStart" @click="removeSelection">
             <Icon :icon="cursorIcon" />
           </el-button>
         </el-tooltip>
+        <el-tooltip effect="light" content="Add Bookmark (M)" placement="bottom" :show-after="500">
+          <el-button link type="primary" @click="addBookmark">
+            <Icon icon="material-symbols:bookmark-add-outline" />
+          </el-button>
+        </el-tooltip>
+        <el-dropdown
+          v-if="bookmarks.length > 0"
+          trigger="click"
+          size="small"
+          @command="jumpToBookmark"
+        >
+          <el-button link type="primary" style="font-size: 11px">
+            BM({{ bookmarks.length }})
+          </el-button>
+          <template #dropdown>
+            <el-dropdown-menu>
+              <el-dropdown-item v-for="(bm, idx) in bookmarks" :key="bm.id" :command="idx">
+                {{ bm.label }} ({{ formatTimeLabel(bm.time) }})
+              </el-dropdown-item>
+              <el-dropdown-item divided :command="-1">Clear Bookmarks</el-dropdown-item>
+            </el-dropdown-menu>
+          </template>
+        </el-dropdown>
         <el-divider direction="vertical"></el-divider>
         <div style="display: flex; align-items: center; gap: 4px">
           <el-tooltip effect="light" content="Trigger Mode" placement="bottom" :show-after="500">
@@ -80,6 +134,63 @@
             </el-button>
           </el-tooltip>
         </div>
+        <el-divider direction="vertical"></el-divider>
+        <el-popover placement="bottom" :width="250" trigger="click">
+          <template #reference>
+            <el-button link type="primary" title="View & Lane Options">
+              <Icon icon="material-symbols:tune" />
+            </el-button>
+          </template>
+          <div class="view-options-pop">
+            <el-input
+              v-model="rowSearch"
+              size="small"
+              clearable
+              placeholder="Filter task / ISR..."
+              style="margin-bottom: 6px"
+            />
+            <el-checkbox v-model="showSummaryLane" size="small">Core Summary Lane</el-checkbox>
+            <el-checkbox v-model="showCpuLoadLane" size="small">CPU Load % Curve</el-checkbox>
+            <el-checkbox v-model="showLockLanes" size="small">Resource / Lock Lanes</el-checkbox>
+            <el-checkbox v-model="showArrows" size="small">Causal / Preempt Arrows</el-checkbox>
+            <el-checkbox v-model="hideIdleRows" size="small">Hide Idle Rows</el-checkbox>
+            <el-checkbox v-model="snapToEdge" size="small">Snap Cursor to Edge</el-checkbox>
+            <div class="buffer-row">
+              <span>Buffer:</span>
+              <el-select v-model="maxEventsLimit" size="small" style="width: 110px">
+                <el-option label="100K" :value="100000" />
+                <el-option label="500K" :value="500000" />
+                <el-option label="2M" :value="2000000" />
+              </el-select>
+            </div>
+          </div>
+        </el-popover>
+        <el-tooltip
+          effect="light"
+          content="Timing Analysis (Distribution / Constraints / RT Attribution)"
+          placement="bottom"
+          :show-after="500"
+        >
+          <el-button
+            link
+            type="primary"
+            style="margin-left: 4px"
+            @click="openAnalysis('distribution')"
+          >
+            <Icon icon="material-symbols:analytics-outline" />
+          </el-button>
+        </el-tooltip>
+        <template v-if="violations.length > 0">
+          <el-button
+            link
+            type="danger"
+            size="small"
+            style="margin-left: 2px; font-size: 11px"
+            @click="jumpNextViolation"
+          >
+            ⚠ {{ violations.length }}
+          </el-button>
+        </template>
         <div style="margin-left: auto; display: flex; align-items: center; gap: 10px">
           <span style="margin-right: 10px; font-size: 12px; color: var(--el-text-color-regular)">
             Time: {{ time }}s
@@ -90,15 +201,23 @@
         <div class="left">
           <div ref="leftContainerRef" class="core-container">
             <!-- Dynamic Core Sections -->
-            <div v-for="core in coreConfigs" :key="core.id" class="core-section">
-              <div class="core-label-vertical">
-                <span class="core-text">{{ core.name }}</span>
+            <div v-for="core in visibleCoreConfigs" :key="core.id" class="core-section">
+              <div
+                class="core-label-vertical"
+                style="cursor: pointer"
+                :title="`Click to ${collapsedCores.has(core.id) ? 'expand' : 'collapse'} ${core.name}`"
+                @click="toggleCoreCollapse(core.id)"
+              >
+                <span class="core-text">
+                  {{ collapsedCores.has(core.id) ? '+' : '' }}{{ core.name }}
+                </span>
               </div>
               <div class="button-group">
                 <div
                   v-for="(button, buttonIndex) in core.buttons"
-                  :key="`core${core.id}-${buttonIndex}`"
+                  :key="`core${core.id}-${button.id}-${buttonIndex}`"
                   class="button-item"
+                  :class="{ 'virtual-lane-item': button.isVirtual }"
                   :style="{
                     height: buttonHeight + 'px',
                     borderLeftColor: button.color,
@@ -107,7 +226,7 @@
                 >
                   <div class="button-content">
                     <div
-                      v-show="isPaused || !globalStart"
+                      v-show="!button.isVirtual && (isPaused || !globalStart)"
                       class="arrow-left"
                       @click.stop="handleArrowClick('left', core.id, buttonIndex, button.name)"
                     >
@@ -117,7 +236,7 @@
                       button.name
                     }}</span>
                     <div
-                      v-show="isPaused || !globalStart"
+                      v-show="!button.isVirtual && (isPaused || !globalStart)"
                       class="arrow-right"
                       @click.stop="handleArrowClick('right', core.id, buttonIndex, button.name)"
                     >
@@ -172,10 +291,39 @@
           <div v-if="selectEnd" class="selection-cursor" :style="selectEndStyle">
             <div class="selection-cursor-label">{{ selectEndText }}</div>
           </div>
+          <div
+            v-for="bm in visibleBookmarks"
+            :key="bm.id"
+            class="bookmark-pin"
+            :style="{ left: bm.leftPx + 'px' }"
+          >
+            <div class="bookmark-pin-label">{{ bm.label }}</div>
+          </div>
+          <div
+            v-if="hoverTooltip"
+            class="hover-tooltip-card"
+            :style="{ left: hoverTooltip.x + 'px', top: hoverTooltip.y + 'px' }"
+          >
+            <div class="hover-title">{{ hoverTooltip.title }}</div>
+            <div class="hover-meta">{{ hoverTooltip.meta }}</div>
+          </div>
         </div>
         <div class="divider"></div>
       </div>
     </div>
+    <AnalysisDialog
+      v-model:visible="showAnalysisDialog"
+      :append-to="`#win${editIndex}`"
+      :entities="analysisEntities"
+      :distribution="currentDistribution"
+      :constraints="timingConstraints"
+      :violations="violations"
+      :attribution="currentAttribution"
+      :initial-tab="analysisInitialTab"
+      @request-distribution="requestDistribution"
+      @update-constraints="updateConstraints"
+      @jump-to="jumpToEntityTime"
+    />
     <!-- Trigger Configuration Dialog -->
     <el-dialog
       v-if="showTriggerDialog"
@@ -281,6 +429,7 @@ import {
   SpinlockStatus,
   TaskStatus,
   TaskType,
+  TimingConstraint,
   isrStatusRecord,
   taskStatusRecord,
   taskTypeRecord
@@ -288,6 +437,8 @@ import {
 import { useProjectStore } from '@r/stores/project'
 import { ElLoading } from 'element-plus'
 import DataHandlerWorker from './dataHandler.ts?worker'
+import AnalysisDialog, { type AnalysisEntityOption } from './AnalysisDialog.vue'
+import type { ConstraintViolation, DistributionResult, InstanceAttribution } from './timingAnalyzer'
 import { TimeGraphContainer } from './timeline/time-graph-container'
 import { TimeGraphUnitController } from './timeline/time-graph-unit-controller'
 import { TimeGraphChartGrid } from './timeline/layer/time-graph-chart-grid'
@@ -315,6 +466,31 @@ let lastEventTs: number = 0
 
 let pendingTriggerTime: bigint[] = []
 const workerRowIds = ref<number[]>([])
+const activeRowIdSet = ref<Set<number>>(new Set())
+const showSummaryLane = ref(true)
+const showCpuLoadLane = ref(false)
+const showLockLanes = ref(false)
+const showArrows = ref(false)
+const hideIdleRows = ref(false)
+const snapToEdge = ref(true)
+const rowSearch = ref('')
+const maxEventsLimit = ref(500000)
+const collapsedCores = ref<Set<number>>(new Set())
+
+const showAnalysisDialog = ref(false)
+const analysisInitialTab = ref<'distribution' | 'constraints' | 'attribution'>('distribution')
+const currentDistribution = ref<DistributionResult | null>(null)
+const currentAttribution = ref<InstanceAttribution | null>(null)
+const timingConstraints = ref<TimingConstraint[]>([])
+const violations = ref<ConstraintViolation[]>([])
+let violationJumpCursor = 0
+
+const bookmarks = ref<Array<{ id: string; label: string; time: bigint }>>([])
+const hoverTooltip = ref<{ x: number; y: number; title: string; meta: string } | null>(null)
+
+const makeSummaryRowId = (coreId: number) => Number(coreId) * 1000000 + 998000
+const makeCpuLoadRowId = (coreId: number) => Number(coreId) * 1000000 + 999000
+
 let pendingDataResolve:
   | (
       | undefined
@@ -347,6 +523,7 @@ dataHandlerWorker.onmessage = (event) => {
     }
     startOffsetNumber = 0
     workerRowIds.value = msg.payload.rowIds || []
+    activeRowIdSet.value = new Set(msg.payload.activeRowIds || [])
     startOffset = BigInt(msg.payload.start || 0)
     startOffset1 = startOffset
     unitController.absoluteRange = BigInt(msg.payload.totalLength || 0)
@@ -355,9 +532,10 @@ dataHandlerWorker.onmessage = (event) => {
       start: BigInt(0),
       end: BigInt(msg.payload.totalLength || 0)
     }
-    if (rowController) {
-      rowController.totalHeight = buttonHeight * workerRowIds.value.length
+    if (naviLayer && Array.isArray(msg.payload.heatmap)) {
+      naviLayer.setHeatmap(msg.payload.heatmap)
     }
+    syncRowLayout()
     if (offlineLoading) {
       offlineLoading.close()
       offlineLoading = null
@@ -365,9 +543,15 @@ dataHandlerWorker.onmessage = (event) => {
   } else if (msg.type === 'data') {
     const resolver = pendingDataResolve
     pendingDataResolve = null
+    if (timeGraphChartArrows) {
+      if (showArrows.value && Array.isArray(msg.payload.arrows)) {
+        timeGraphChartArrows.addArrows(msg.payload.arrows, displayedRowIds.value)
+      } else {
+        timeGraphChartArrows.addArrows([], displayedRowIds.value)
+      }
+    }
     if (resolver) resolver(msg.payload)
   } else if (msg.type === 'triggerTime') {
-    // 处理触发时间（worker 检测到触发时立即发送）
     pendingTriggerTime.push(BigInt(msg.payload.triggerTime))
   } else if (msg.type === 'foundState') {
     const resolver = pendingFindStateResolve
@@ -375,8 +559,44 @@ dataHandlerWorker.onmessage = (event) => {
     if (resolver) resolver(msg.payload)
   } else if (msg.type === 'rowIds') {
     workerRowIds.value = msg.payload.rowIds
-    if (rowController) {
-      rowController.totalHeight = buttonHeight * workerRowIds.value.length
+    syncRowLayout()
+  } else if (msg.type === 'rangeAnalysis') {
+    if (orti.value && selectStart.value !== undefined && selectEnd.value !== undefined) {
+      const s = selectStart.value < selectEnd.value ? selectStart.value : selectEnd.value
+      const e = selectStart.value < selectEnd.value ? selectEnd.value : selectStart.value
+      runtimeStore.setOsTraceSelection({
+        instance: orti.value.name,
+        startUs: Number(s),
+        endUs: Number(e),
+        stats: msg.payload
+      })
+    }
+  } else if (msg.type === 'attribution') {
+    currentAttribution.value = msg.payload
+  } else if (msg.type === 'distribution') {
+    currentDistribution.value = msg.payload
+  } else if (msg.type === 'violations') {
+    violations.value = msg.payload || []
+    timeGraphChart?.updateChart()
+  } else if (msg.type === 'exportedTrace') {
+    const { format, content } = msg.payload
+    const ext = format === 'btf' ? 'btf' : 'json'
+    const mime = format === 'btf' ? 'text/plain;charset=utf-8' : 'application/json;charset=utf-8'
+    const blob = new Blob([content], { type: mime })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `${orti.value?.name || 'ostrace'}_${Date.now()}.${ext}`
+    document.body.appendChild(a)
+    a.click()
+    document.body.removeChild(a)
+    URL.revokeObjectURL(url)
+  } else if (msg.type === 'heatmap') {
+    if (naviLayer && Array.isArray(msg.payload.bins)) {
+      naviLayer.setHeatmap(msg.payload.bins)
+    }
+    if (Array.isArray(msg.payload.activeRowIds)) {
+      activeRowIdSet.value = new Set(msg.payload.activeRowIds)
     }
   }
 }
@@ -405,10 +625,15 @@ const time = ref(0)
 const styleMap = new Map<string, TimeGraphStateStyle>()
 let timer: ReturnType<typeof setInterval> | null = null
 const timerInterval = 200
+let heatmapTickCount = 0
 
 // 更新时间显示的函数
 const updateTime = () => {
   if (isPaused.value) return
+  heatmapTickCount++
+  if (heatmapTickCount % 10 === 0) {
+    dataHandlerWorker.postMessage({ type: 'getHeatmap', payload: { bins: 200 } })
+  }
 
   // 更新x轴范围和时间
   let maxX = lastEventTs / 1000000
@@ -464,7 +689,7 @@ const project = useProjectStore()
 async function loadOfflineTrace() {
   const input = document.createElement('input')
   input.type = 'file'
-  input.accept = '.csv,text/csv'
+  input.accept = '.csv,.btf,text/csv,text/plain'
   input.style.display = 'none'
 
   document.body.appendChild(input)
@@ -550,6 +775,298 @@ const coreConfigs = computed(() => {
   return configs
 })
 
+interface LaneButton {
+  name: string
+  color: string
+  id: string
+  numberId: number
+  isVirtual?: boolean
+}
+
+const visibleCoreConfigs = computed(() => {
+  const query = rowSearch.value.trim().toLowerCase()
+  const result: Array<{ id: number; name: string; buttons: LaneButton[] }> = []
+
+  for (const core of coreConfigs.value) {
+    const buttons: LaneButton[] = []
+    if (showSummaryLane.value) {
+      buttons.push({
+        name: `Summary (C${core.id})`,
+        color: '#409EFF',
+        id: `summary_${core.id}`,
+        numberId: makeSummaryRowId(core.id),
+        isVirtual: true
+      })
+    }
+    if (showCpuLoadLane.value) {
+      buttons.push({
+        name: `CPU Load % (C${core.id})`,
+        color: '#67C23A',
+        id: `cpuload_${core.id}`,
+        numberId: makeCpuLoadRowId(core.id),
+        isVirtual: true
+      })
+    }
+
+    if (!collapsedCores.value.has(core.id)) {
+      for (const b of core.buttons) {
+        if (query && !b.name.toLowerCase().includes(query)) continue
+        if (
+          hideIdleRows.value &&
+          activeRowIdSet.value.size > 0 &&
+          !activeRowIdSet.value.has(b.numberId)
+        ) {
+          continue
+        }
+        buttons.push(b)
+      }
+      if (showLockLanes.value && orti.value?.resourceConfigs) {
+        for (const r of orti.value.resourceConfigs) {
+          if (r.coreId !== core.id) continue
+          if (query && !r.name.toLowerCase().includes(query)) continue
+          const numberId = Number(r.coreId) * 1000000 + Number(r.id) * 1000 + TaskType.RESOURCE
+          if (
+            hideIdleRows.value &&
+            activeRowIdSet.value.size > 0 &&
+            !activeRowIdSet.value.has(numberId)
+          ) {
+            continue
+          }
+          buttons.push({
+            name: `[RES] ${r.name}`,
+            color: '#E6A23C',
+            id: `${r.coreId}_${r.id}_${TaskType.RESOURCE}`,
+            numberId
+          })
+        }
+      }
+    }
+
+    if (buttons.length === 0) {
+      // Always keep at least one placeholder row when core is collapsed & summary hidden
+      buttons.push({
+        name: `Summary (C${core.id})`,
+        color: '#409EFF',
+        id: `summary_${core.id}`,
+        numberId: makeSummaryRowId(core.id),
+        isVirtual: true
+      })
+    }
+    result.push({ id: core.id, name: core.name, buttons })
+  }
+  return result
+})
+
+const displayedRowIds = computed<number[]>(() => {
+  const ids: number[] = []
+  for (const core of visibleCoreConfigs.value) {
+    for (const b of core.buttons) {
+      ids.push(b.numberId)
+    }
+  }
+  return ids
+})
+
+const analysisEntities = computed<AnalysisEntityOption[]>(() => {
+  const list: AnalysisEntityOption[] = []
+  if (!orti.value?.coreConfigs) return list
+  for (const c of orti.value.coreConfigs) {
+    list.push({
+      key: `${c.coreId}_${c.type}_${c.id}`,
+      coreId: c.coreId,
+      type: c.type as TaskType,
+      id: c.id,
+      name: c.name
+    })
+  }
+  return list
+})
+
+function syncRowLayout() {
+  if (rowController) {
+    rowController.totalHeight = buttonHeight * displayedRowIds.value.length
+  }
+  timeGraphChart?.updateChart()
+}
+
+function toggleCoreCollapse(coreId: number) {
+  const next = new Set(collapsedCores.value)
+  if (next.has(coreId)) next.delete(coreId)
+  else next.add(coreId)
+  collapsedCores.value = next
+}
+
+watch(
+  [
+    showSummaryLane,
+    showCpuLoadLane,
+    showLockLanes,
+    showArrows,
+    hideIdleRows,
+    rowSearch,
+    collapsedCores
+  ],
+  () => {
+    syncRowLayout()
+  }
+)
+
+watch(maxEventsLimit, (val) => {
+  dataHandlerWorker.postMessage({ type: 'setMaxEvents', payload: { maxEvents: val } })
+})
+
+function fitAll() {
+  if (unitController.absoluteRange > 0n) {
+    unitController.viewRange = { start: 0n, end: unitController.absoluteRange }
+  }
+}
+
+function zoomToSelection() {
+  if (selectStart.value === undefined || selectEnd.value === undefined) return
+  const s = selectStart.value < selectEnd.value ? selectStart.value : selectEnd.value
+  const e = selectStart.value < selectEnd.value ? selectEnd.value : selectStart.value
+  if (e > s) {
+    unitController.viewRange = { start: s, end: e }
+  }
+}
+
+function handleExportCommand(cmd: 'perfetto' | 'btf') {
+  dataHandlerWorker.postMessage({ type: 'exportTrace', payload: { format: cmd } })
+}
+
+function openAnalysis(tab: 'distribution' | 'constraints' | 'attribution') {
+  analysisInitialTab.value = tab
+  showAnalysisDialog.value = true
+}
+
+function requestDistribution(payload: {
+  coreId: number
+  type: TaskType
+  id: number
+  metric: 'CET' | 'GET' | 'RT' | 'IPT'
+}) {
+  const hasSel =
+    selectStart.value !== undefined &&
+    selectEnd.value !== undefined &&
+    selectEnd.value !== selectStart.value
+  const s = hasSel
+    ? selectStart.value! < selectEnd.value!
+      ? selectStart.value!
+      : selectEnd.value!
+    : undefined
+  const e = hasSel
+    ? selectStart.value! < selectEnd.value!
+      ? selectEnd.value!
+      : selectStart.value!
+    : undefined
+  dataHandlerWorker.postMessage({
+    type: 'getDistribution',
+    payload: {
+      ...payload,
+      startUs: s !== undefined ? Number(s) : undefined,
+      endUs: e !== undefined ? Number(e) : undefined
+    }
+  })
+}
+
+function updateConstraints(next: TimingConstraint[]) {
+  timingConstraints.value = next
+  dataHandlerWorker.postMessage({
+    type: 'setConstraints',
+    payload: { constraints: cloneDeep(next) }
+  })
+}
+
+function jumpToEntityTime(payload: { coreId: number; type: TaskType; id: number; tsUs: number }) {
+  if (!timeGraphChart) return
+  const targetRowId =
+    Number(payload.coreId) * 1000000 + Number(payload.id) * 1000 + Number(payload.type)
+  const rowIndex = displayedRowIds.value.indexOf(targetRowId)
+  if (rowIndex >= 0) {
+    timeGraphChart.selectAndReveal(rowIndex)
+  }
+
+  // Convert tsUs into relative timeline coordinates
+  const absRel =
+    startOffsetNumber === 0
+      ? BigInt(Math.max(0, Math.round(payload.tsUs))) - startOffset1
+      : BigInt(Math.max(0, Math.round(payload.tsUs - startOffsetNumber)))
+  const targetPos =
+    absRel < 0n ? 0n : absRel > unitController.absoluteRange ? unitController.absoluteRange : absRel
+
+  // Zoom into a clear ~4ms inspection window (or keep current window if already narrower)
+  const curLen = unitController.viewRangeLength
+  const desiredLen = curLen > 4000n ? 4000n : curLen > 0n ? curLen : 4000n
+  const half = desiredLen / 2n
+  let newStart = targetPos > half ? targetPos - half : 0n
+  let newEnd = newStart + desiredLen
+  if (newEnd > unitController.absoluteRange) {
+    newEnd = unitController.absoluteRange
+    newStart = newEnd > desiredLen ? newEnd - desiredLen : 0n
+  }
+  unitController.viewRange = { start: newStart, end: newEnd }
+  unitController.selectionRange = { start: targetPos, end: targetPos }
+
+  if (payload.type === TaskType.TASK) {
+    dataHandlerWorker.postMessage({
+      type: 'getAttribution',
+      payload: { coreId: payload.coreId, taskId: payload.id, tsUs: payload.tsUs }
+    })
+  }
+}
+
+function jumpNextViolation() {
+  if (violations.value.length === 0) return
+  const v = violations.value[violationJumpCursor % violations.value.length]
+  violationJumpCursor = (violationJumpCursor + 1) % violations.value.length
+  jumpToEntityTime({
+    coreId: v.coreId,
+    type: v.type,
+    id: v.entityId,
+    tsUs: v.startUs
+  })
+}
+
+function addBookmark() {
+  const t =
+    selectStart.value !== undefined
+      ? selectStart.value
+      : (unitController.viewRange.start + unitController.viewRange.end) / 2n
+  bookmarks.value.push({
+    id: `bm_${Date.now()}_${bookmarks.value.length}`,
+    label: `M${bookmarks.value.length + 1}`,
+    time: t
+  })
+}
+
+function jumpToBookmark(idx: number) {
+  if (idx === -1) {
+    bookmarks.value = []
+    return
+  }
+  const bm = bookmarks.value[idx]
+  if (!bm) return
+  const half = unitController.viewRangeLength / 2n
+  let start = bm.time > half ? bm.time - half : 0n
+  let end = start + unitController.viewRangeLength
+  if (end > unitController.absoluteRange) {
+    end = unitController.absoluteRange
+    start = end > unitController.viewRangeLength ? end - unitController.viewRangeLength : 0n
+  }
+  unitController.viewRange = { start, end }
+  unitController.selectionRange = { start: bm.time, end: bm.time }
+}
+
+const visibleBookmarks = computed(() => {
+  const view = unitController.viewRange
+  return bookmarks.value
+    .filter((bm) => bm.time >= view.start && bm.time <= view.end)
+    .map((bm) => ({
+      ...bm,
+      leftPx: getCursorLeftPx(bm.time)
+    }))
+})
+
 const buttonHeight = 32
 
 // Ref for the left container (which contains core-container)
@@ -621,6 +1138,7 @@ unitController.numberTranslator = (theNumber: bigint) => formatTimeLabel(theNumb
 let timeGraphChartContainer: TimeGraphContainer | null = null
 let rowController: TimeGraphRowController | null = null
 let timeGraphChart: TimeGraphChart | null = null
+let timeGraphChartArrows: TimeGraphChartArrows | null = null
 let verticalScrollContainer: TimeGraphContainer | null = null
 let vscrollLayer: TimeGraphVerticalScrollbar | null = null
 let timeGraphAxisContainer: TimeGraphContainer | null = null
@@ -682,6 +1200,7 @@ function destroyGraph() {
 const toolTipInfo = ref<{
   cur: OsEvent
   next: OsEvent
+  mergedCount?: number
 } | null>(null)
 
 // 获取可用的任务/ISR 列表
@@ -905,8 +1424,12 @@ const formattedTooltip = computed(() => {
   // 计算时间差值
   const delta = BigInt(next.ts) - BigInt(cur.ts)
   const deltaLabel = formatTimeDelta(delta)
+  const mergedSuffix =
+    toolTipInfo.value.mergedCount && toolTipInfo.value.mergedCount > 1
+      ? ` [${toolTipInfo.value.mergedCount} merged]`
+      : ''
 
-  return `${curText} -> ${nextText} (Δ: ${deltaLabel})`
+  return `${curText} -> ${nextText} (Δ: ${deltaLabel})${mergedSuffix}`
 })
 function initPixiGraph() {
   destroyGraph()
@@ -926,10 +1449,15 @@ function initPixiGraph() {
   const providers: TimeGraphChartProviders = {
     rowProvider: () => {
       return {
-        rowIds: workerRowIds.value
+        rowIds: displayedRowIds.value
       }
     },
-    dataProvider: (range: TimelineChart.TimeGraphRange, resolution: number) => {
+    dataProvider: (
+      range: TimelineChart.TimeGraphRange,
+      resolution: number,
+      _fetchArrows: boolean,
+      rowIds?: number[]
+    ) => {
       return new Promise<{
         rows: TimelineChart.TimeGraphRowModel[]
         range: TimelineChart.TimeGraphRange
@@ -939,7 +1467,7 @@ function initPixiGraph() {
 
         dataHandlerWorker.postMessage({
           type: 'getData',
-          payload: { range, resolution }
+          payload: { range, resolution, rowIds, includeArrows: showArrows.value }
         })
       })
     },
@@ -983,6 +1511,12 @@ function initPixiGraph() {
           } else if (data.cur.type === TaskType.RUNABLE) {
             style.color = getColorFromCssVar('--el-color-white', '#ffffff')
             style.height = buttonHeight * 0.5
+          } else if (data.cur.type === TaskType.SPINLOCK) {
+            style.color = 0xf56c6c
+            style.height = buttonHeight * 0.65
+          } else if (data.cur.type === TaskType.RESOURCE) {
+            style.color = 0xe6a23c
+            style.height = buttonHeight * 0.65
           }
         }
         styleMap.set(rid, style)
@@ -1020,13 +1554,15 @@ function initPixiGraph() {
     }
   }
 
-  // const timeGraphChartGridLayer = new TimeGraphChartGrid('timeGraphGrid', buttonHeight.value)
-  const buttonsNums = coreConfigs.value.reduce((acc, core) => acc + core.buttons.length, 0)
+  const buttonsNums = displayedRowIds.value.length || 1
   rowController = new TimeGraphRowController(buttonHeight, buttonHeight * buttonsNums)
   rowController.onVerticalOffsetChangedHandler(setYOffset)
 
   timeGraphChart = new TimeGraphChart(`timeGraphChart-${charid.value}`, providers, rowController)
-  // const timeGraphChartArrows = new TimeGraphChartArrows('timeGraphChartArrows', rowController);
+  timeGraphChartArrows = new TimeGraphChartArrows(
+    `timeGraphChartArrows-${charid.value}`,
+    rowController
+  )
   const timeGraphSelectionRange = new TimeGraphChartSelectionRange(
     `chart-selection-range-${charid.value}`,
     {
@@ -1035,20 +1571,62 @@ function initPixiGraph() {
   )
   timeGraphChart.registerMouseInteractions({
     click: (el) => {
-      if (!globalStart.value) {
+      if (!globalStart.value && el?.model?.data?.cur) {
+        const cur = el.model.data.cur as OsEvent
+        const next = el.model.data.next as OsEvent
         toolTipInfo.value = {
-          cur: el.model.data.cur,
-          next: el.model.data.next
+          cur,
+          next,
+          mergedCount: el.model.data.mergedCount
+        }
+        if (cur.type === TaskType.TASK) {
+          dataHandlerWorker.postMessage({
+            type: 'getAttribution',
+            payload: { coreId: cur.coreId, taskId: cur.id, tsUs: cur.ts }
+          })
         }
         // Set traceLinkId when clicking on a state
-        if (linkTrace.value && el.model.data.cur) {
-          const event = el.model.data.cur as OsEvent
-          const key = `${orti.value.name}-${orti.value.name}-${taskTypeRecord[event.type]}.${event.id}_${event.coreId}-${(event.ts + startOffsetNumber).toFixed(0)}`
+        if (linkTrace.value && cur) {
+          const key = `${orti.value.name}-${orti.value.name}-${taskTypeRecord[cur.type]}.${cur.id}_${cur.coreId}-${(cur.ts + startOffsetNumber).toFixed(0)}`
           runtimeStore.setTraceLinkId(key)
         }
       } else {
         toolTipInfo.value = null
       }
+    },
+    mouseover: (el, ev) => {
+      if (!el?.model?.data?.cur) return
+      const cur = el.model.data.cur as OsEvent
+      const next = el.model.data.next as OsEvent
+      const isOverflow = !!el.model.data.isOverflow
+      const title = isOverflow
+        ? `⚠ Packet Loss (${el.model.data.lostCount ?? 1} frames)`
+        : `${getEventName(cur)} · ${getStatusLabel(cur.type, cur.status)}`
+      let durLabel: string
+      if (
+        cur.tsNs !== undefined &&
+        next.tsNs !== undefined &&
+        Math.abs(next.tsNs - cur.tsNs) < 10_000
+      ) {
+        durLabel = `${((next.tsNs - cur.tsNs) / 1000).toFixed(3)}us`
+      } else {
+        durLabel = formatTimeDelta(BigInt(Math.trunc(next.ts)) - BigInt(Math.trunc(cur.ts)))
+      }
+      const merged =
+        el.model.data.mergedCount && el.model.data.mergedCount > 1
+          ? ` [${el.model.data.mergedCount} merged]`
+          : ''
+      const gx = ev?.data?.global?.x ?? 0
+      const gy = ev?.data?.global?.y ?? 0
+      hoverTooltip.value = {
+        x: Math.min(Math.max(8, gx + 12), Math.max(8, graphWidth.value - 240)),
+        y: Math.min(Math.max(8, gy + 12), Math.max(8, graphHeight.value - 54)),
+        title,
+        meta: `${formatTooltipTime(cur.ts)} → Δ ${durLabel}${merged}`
+      }
+    },
+    mouseout: () => {
+      hoverTooltip.value = null
     }
   })
   const timeGraphChartCursors = new TimeGraphChartCursors(
@@ -1057,16 +1635,12 @@ function initPixiGraph() {
     rowController,
     { color: styleConfig.cursorsColor }
   )
-  // const timeGraphChartRangeEvents = new TimeGraphRangeEventsLayer(
-  //   `timeGraphChartRangeEvents-${charid.value}`,
-  //   providers
-  // )
 
   timeGraphChartContainer.addLayers([
     timeGraphChart,
+    timeGraphChartArrows,
     timeGraphSelectionRange,
     timeGraphChartCursors
-    // timeGraphChartRangeEvents
   ])
   const yUnitController = new TimeGraphUnitController(BigInt(1))
   verticalScrollContainer = new TimeGraphContainer(
@@ -1206,6 +1780,19 @@ watch(
     unitController.selectionRange = { start: targetTimeUs, end: targetTimeUs }
   }
 )
+watch(
+  () => runtimeStore.osTraceJump,
+  (target) => {
+    if (!target || !orti.value || target.instance !== orti.value.name) return
+    jumpToEntityTime({
+      coreId: target.coreId,
+      type: target.type as TaskType,
+      id: target.id,
+      tsUs: target.tsUs
+    })
+  }
+)
+
 // Arrow click handler - shared function for both left and right arrows
 const handleArrowClick = async (
   direction: 'left' | 'right',
@@ -1213,14 +1800,14 @@ const handleArrowClick = async (
   buttonIndex: number,
   buttonName: string
 ) => {
-  // 1) Resolve target row id from core/button
-  const core = coreConfigs.value.find((c) => c.id === coreId)
+  // 1) Resolve target row id from visible core/button
+  const core = visibleCoreConfigs.value.find((c) => c.id === coreId)
   const button = core?.buttons?.[buttonIndex]
   if (!button) return
   const targetRowId = button.numberId
 
   // 2) Find row index in current chart
-  const rowIndex = workerRowIds.value.indexOf(targetRowId)
+  const rowIndex = displayedRowIds.value.indexOf(targetRowId)
   if (rowIndex < 0 || !timeGraphChart) return
 
   // 3) Ensure the row is at least selected and visible
@@ -1358,15 +1945,31 @@ const selectEndStyle = computed(() => {
 function onSelectionRangeChange(selectionRange?: TimelineChart.TimeGraphRange) {
   if (!globalStart.value) {
     if (selectionRange) {
-      selectStart.value = selectionRange.start
+      const snappedStart =
+        snapToEdge.value && timeGraphChart
+          ? timeGraphChart.snapTimeToNearestEdge(selectionRange.start)
+          : selectionRange.start
+      selectStart.value = snappedStart
       if (selectionRange.end != selectionRange.start) {
-        selectEnd.value = selectionRange.end
+        const snappedEnd =
+          snapToEdge.value && timeGraphChart
+            ? timeGraphChart.snapTimeToNearestEdge(selectionRange.end)
+            : selectionRange.end
+        selectEnd.value = snappedEnd
+        const s = snappedStart < snappedEnd ? snappedStart : snappedEnd
+        const e = snappedStart < snappedEnd ? snappedEnd : snappedStart
+        dataHandlerWorker.postMessage({
+          type: 'analyzeRange',
+          payload: { startUs: Number(s), endUs: Number(e) }
+        })
       } else {
         selectEnd.value = undefined
+        runtimeStore.setOsTraceSelection(null)
       }
     } else {
       selectStart.value = undefined
       selectEnd.value = undefined
+      runtimeStore.setOsTraceSelection(null)
     }
   } else {
     selectStart.value = undefined
@@ -1377,6 +1980,19 @@ function removeSelection() {
   selectStart.value = undefined
   selectEnd.value = undefined
   unitController.selectionRange = undefined
+  runtimeStore.setOsTraceSelection(null)
+}
+
+function handleKeyShortcuts(e: KeyboardEvent) {
+  const tag = (e.target as HTMLElement | null)?.tagName
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
+  if (e.key === 'Home') {
+    fitAll()
+  } else if (e.key === 'f' || e.key === 'F') {
+    zoomToSelection()
+  } else if (e.key === 'm' || e.key === 'M') {
+    addBookmark()
+  }
 }
 function logDisplay({
   values
@@ -1452,6 +2068,7 @@ onMounted(() => {
     startFunc()
   }
   window.logBus.on('osEvent', logDisplay)
+  window.addEventListener('keydown', handleKeyShortcuts)
 })
 
 watch([() => graphWidth.value, () => graphHeight.value], (val1) => {
@@ -1467,6 +2084,8 @@ watch([() => graphWidth.value, () => graphHeight.value], (val1) => {
 
 onUnmounted(() => {
   window.logBus.off('osEvent', logDisplay)
+  window.removeEventListener('keydown', handleKeyShortcuts)
+  runtimeStore.setOsTraceSelection(null)
   //clear
   if (pendingDataResolve) {
     pendingDataResolve({ rows: [], range: { start: 0n, end: 0n }, resolution: 1 })
@@ -1817,6 +2436,75 @@ onUnmounted(() => {
   font-size: 14px;
   vertical-align: middle;
   margin: 0 2px;
+}
+
+.view-options-pop {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+}
+
+.buffer-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  margin-top: 4px;
+}
+
+.virtual-lane-item {
+  background-color: var(--el-fill-color-lighter);
+  font-style: italic;
+}
+
+.hover-tooltip-card {
+  position: absolute;
+  z-index: 20;
+  pointer-events: none;
+  background: var(--el-bg-color-overlay);
+  border: 1px solid var(--el-border-color);
+  border-radius: 4px;
+  padding: 4px 8px;
+  box-shadow: var(--el-box-shadow-light);
+  font-size: 11px;
+  line-height: 1.4;
+  max-width: 260px;
+}
+
+.hover-title {
+  font-weight: 600;
+  color: var(--el-text-color-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hover-meta {
+  color: var(--el-text-color-secondary);
+  white-space: nowrap;
+}
+
+.bookmark-pin {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--el-color-warning);
+  pointer-events: none;
+  z-index: 4;
+}
+
+.bookmark-pin-label {
+  position: absolute;
+  top: 2px;
+  transform: translateX(-50%);
+  background: var(--el-color-warning);
+  color: #fff;
+  font-size: 9px;
+  padding: 0 4px;
+  border-radius: 2px;
+  white-space: nowrap;
 }
 </style>
 

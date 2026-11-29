@@ -1,4 +1,5 @@
 import { SerialPort } from 'serialport'
+import net from 'net'
 import type { ORTIFile } from 'src/renderer/src/database/ortiParse'
 import { Worker } from 'worker_threads'
 import { OsEvent } from '../share/osEvent'
@@ -11,6 +12,7 @@ import fs from 'fs'
 
 export default class TraceItem {
   private serialPort?: SerialPort
+  private tcpSocket?: net.Socket
   private worker?: Worker
   private parser?: OsTraceParser
   private log!: OsTraceLOG
@@ -23,6 +25,16 @@ export default class TraceItem {
     projectPath: string
   ) {
     this.orti = orti
+    let logFile = this.orti.recordFile?.name
+    if (this.orti.recordFile?.enable && logFile) {
+      if (!path.isAbsolute(logFile)) {
+        logFile = path.join(projectPath, logFile)
+      }
+      logFile = path.resolve(logFile)
+    }
+    this.log = new OsTraceLOG(this.orti.name, this.orti.recordFile?.enable ? logFile : undefined)
+    this.systemTs = getTsUs()
+
     if (this.orti.connector) {
       if (this.orti.connector.type === 'SerialPort') {
         // Create parser for serial port data
@@ -57,6 +69,42 @@ export default class TraceItem {
           // Use synchronous parsing for serial port - no async issues
           // For serial port, process all available frames (no limit needed as data comes in small chunks)
           this.parser!.parseBinaryDataSync(data, Number.MAX_SAFE_INTEGER)
+        })
+      } else if (this.orti.connector.type === 'TCP') {
+        this.parser = new OsTraceParser(this.orti, {
+          onEvent: (osEvent, realTs) => {
+            const ts = getTsUs() - this.systemTs
+            if (this.offsetTs == undefined) {
+              this.offsetTs = realTs - ts
+            }
+            this.cnt++
+            this.log.osEvent(realTs - this.offsetTs, osEvent)
+          },
+          onError: (error) => {
+            const ts = getTsUs() - this.systemTs
+            this.log.error(ts, error)
+          },
+          getEventLength: () => {
+            return 0
+          }
+        })
+
+        const host = this.orti.connector.options.ipAddress || '127.0.0.1'
+        const port = parseInt(this.orti.connector.options.port || '4567', 10)
+        this.tcpSocket = net.createConnection({ host, port })
+        this.tcpSocket.setNoDelay(true)
+        this.tcpSocket.on('data', (data: Buffer) => {
+          if (this.closeFlag) {
+            return
+          }
+          this.parser!.parseBinaryDataSync(data, Number.MAX_SAFE_INTEGER)
+        })
+        this.tcpSocket.on('error', (err: Error) => {
+          if (this.closeFlag) {
+            return
+          }
+          const ts = getTsUs() - this.systemTs
+          this.log.error(ts, `TCP connector (${host}:${port}) error: ${err.message}`)
         })
       } else if (
         this.orti.connector.type === 'BinaryFile' ||
@@ -123,15 +171,6 @@ export default class TraceItem {
         })
       }
     }
-    let logFile = this.orti.recordFile?.name
-    if (this.orti.recordFile?.enable && logFile) {
-      if (!path.isAbsolute(logFile)) {
-        logFile = path.join(projectPath, logFile)
-      }
-      logFile = path.resolve(logFile)
-    }
-    this.log = new OsTraceLOG(this.orti.name, this.orti.recordFile?.enable ? logFile : undefined)
-    this.systemTs = getTsUs()
   }
   getOffsetTs() {
     return this.offsetTs
@@ -140,20 +179,33 @@ export default class TraceItem {
     this.log?.close()
     this.closeFlag = true
     this.parser?.close()
-    const p = new Promise<void>((resolve) => {
-      if (this.serialPort) {
-        this.serialPort.close(() => {
+    const tasks: Promise<void>[] = []
+    if (this.serialPort) {
+      tasks.push(
+        new Promise<void>((resolve) => {
+          this.serialPort!.close(() => {
+            resolve()
+          })
+        })
+      )
+    }
+    if (this.tcpSocket) {
+      tasks.push(
+        new Promise<void>((resolve) => {
+          this.tcpSocket!.removeAllListeners()
+          this.tcpSocket!.destroy()
           resolve()
         })
-      }
-
-      if (this.worker) {
-        this.worker.postMessage({ type: 'close' })
+      )
+    }
+    if (this.worker) {
+      this.worker.postMessage({ type: 'close' })
+      tasks.push(
         this.worker.terminate().then(() => {
-          resolve()
+          return
         })
-      }
-    })
-    await p
+      )
+    }
+    await Promise.all(tasks)
   }
 }

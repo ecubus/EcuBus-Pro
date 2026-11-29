@@ -225,6 +225,10 @@
                 value="SerialPort"
               />
               <el-option
+                :label="i18next.t('database.orti.index.connector.types.tcp')"
+                value="TCP"
+              />
+              <el-option
                 :label="i18next.t('database.orti.index.connector.types.binaryFile')"
                 value="BinaryFile"
               />
@@ -363,6 +367,30 @@
                 :placeholder="i18next.t('database.orti.index.connector.enterBitRate')"
                 disabled
                 style="width: 200px"
+              />
+            </el-form-item>
+          </template>
+
+          <!-- TCP specific options (Renode RTT / J-Link RTT / Raw TCP stream) -->
+          <template v-if="connectorForm.type === 'TCP'">
+            <el-form-item
+              :label="i18next.t('database.orti.index.connector.ipAddress')"
+              prop="options.ipAddress"
+            >
+              <el-input
+                v-model="connectorForm.options.ipAddress"
+                :placeholder="i18next.t('database.orti.index.connector.enterIpAddress')"
+                style="width: 200px"
+              />
+            </el-form-item>
+            <el-form-item
+              :label="i18next.t('database.orti.index.connector.port')"
+              prop="options.port"
+            >
+              <el-input
+                v-model="connectorForm.options.port"
+                :placeholder="i18next.t('database.orti.index.connector.enterPort')"
+                style="width: 150px"
               />
             </el-form-item>
           </template>
@@ -929,6 +957,21 @@ const connectorFormRules = computed(() => {
         trigger: 'change'
       }
     ]
+  } else if (connectorForm.value.type === 'TCP') {
+    rules['options.ipAddress'] = [
+      {
+        required: true,
+        message: i18next.t('database.orti.index.connector.enterIpAddress'),
+        trigger: 'change'
+      }
+    ]
+    rules['options.port'] = [
+      {
+        required: true,
+        message: i18next.t('database.orti.index.connector.enterPort'),
+        trigger: 'change'
+      }
+    ]
   } else if (connectorForm.value.type === 'BinaryFile' || connectorForm.value.type === 'CSVFile') {
     rules['options.file'] = [
       {
@@ -1001,6 +1044,18 @@ function onConnectorTypeChange(type: string) {
       bitRate: '500000',
       ipAddress: '',
       port: '',
+      file: ''
+    }
+  } else if (type === 'TCP') {
+    connectorForm.value.options = {
+      baudRate: '',
+      dataBits: '',
+      stopBits: '',
+      parity: '',
+
+      bitRate: '',
+      ipAddress: '127.0.0.1',
+      port: '4567',
       file: ''
     }
   } else if (type === 'ETH') {

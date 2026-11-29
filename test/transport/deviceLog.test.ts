@@ -4,9 +4,15 @@ import os from 'os'
 import path from 'path'
 import Transport from 'winston-transport'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { addDeviceTransport, CanLOG, removeDeviceTransport } from '../../src/main/log'
+import {
+  addDeviceTransport,
+  CanLOG,
+  removeDeviceTransport,
+  removeDeviceTransportAsync
+} from '../../src/main/log'
 import { CAN_ID_TYPE, type CanMessage } from '../../src/main/share/can'
 import { BlfReader } from '../../src/main/replay/blfReader'
+import ascTransport from '../../src/main/transport/asc'
 import blfTransport from '../../src/main/transport/blf'
 
 class CaptureTransport extends Transport {
@@ -232,6 +238,76 @@ describe('device file logging', () => {
       logs.forEach((log) => log.close())
       removeDeviceTransport(transportId)
       global.dataSet = originalDataSet
+      global.deviceIndexMap.clear()
+      originalDeviceIndexMap.forEach((channel, deviceId) => {
+        global.deviceIndexMap.set(deviceId, channel)
+      })
+      await fs.rm(tempDir, { recursive: true, force: true })
+    }
+  })
+
+  it('routes frames to transports added dynamically after CanLOG creation and awaits async close', async () => {
+    vi.spyOn(console, 'table').mockImplementation(() => {})
+
+    const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'ecubus-dynamic-log-'))
+    const ascPath = path.join(tempDir, 'case1.asc')
+    const blfPath = path.join(tempDir, 'case2.blf')
+    const emptyAscPath = path.join(tempDir, 'empty.asc')
+    const originalDeviceIndexMap = new Map(global.deviceIndexMap)
+    global.deviceIndexMap.set('dev-dyn', 1)
+
+    // Construct CanLOG BEFORE any device transport exists
+    const canLog = new CanLOG('TEST', 'CAN1', 'dev-dyn', new EventEmitter())
+    let id1: string | undefined
+    let id2: string | undefined
+    let id3: string | undefined
+
+    try {
+      // Frame before any transport starts should not appear in case1
+      canLog.canBase(createCanMessage(0x10))
+
+      id1 = addDeviceTransport(() => ascTransport(ascPath, ['dev-dyn'], ['canBase', 'canError']))
+      canLog.canBase(createCanMessage(0x11))
+      canLog.error(500, 'bus error')
+      await removeDeviceTransportAsync(id1)
+      id1 = undefined
+
+      // Immediately readable after removeDeviceTransportAsync resolves
+      const ascContent = await fs.readFile(ascPath, 'utf8')
+      expect(ascContent).toContain('Begin Triggerblock')
+      expect(ascContent).toContain('End TriggerBlock')
+      expect(ascContent).not.toMatch(/\b10\s+Rx/)
+      expect(ascContent).toMatch(/\b11\s+Rx/)
+      expect(ascContent).toContain('ErrorFrame')
+
+      id2 = addDeviceTransport(() => blfTransport(blfPath, ['dev-dyn'], ['canBase'], -1))
+      canLog.canBase(createCanMessage(0x22))
+      await removeDeviceTransportAsync(id2)
+      id2 = undefined
+
+      const reader = new BlfReader(blfPath, 0)
+      reader.init()
+      const frames = []
+      let frame = await reader.readFrame()
+      while (frame) {
+        frames.push(frame)
+        frame = await reader.readFrame()
+      }
+      reader.close()
+      expect(frames.map((item) => item.id)).toEqual([0x22])
+
+      // 0-frame ASC recording still produces a valid header + footer
+      id3 = addDeviceTransport(() => ascTransport(emptyAscPath, ['dev-dyn'], ['canBase']))
+      await removeDeviceTransportAsync(id3)
+      id3 = undefined
+      const emptyContent = await fs.readFile(emptyAscPath, 'utf8')
+      expect(emptyContent).toContain('Begin Triggerblock')
+      expect(emptyContent).toContain('End TriggerBlock')
+    } finally {
+      if (id1) removeDeviceTransport(id1)
+      if (id2) removeDeviceTransport(id2)
+      if (id3) removeDeviceTransport(id3)
+      canLog.close()
       global.deviceIndexMap.clear()
       originalDeviceIndexMap.forEach((channel, deviceId) => {
         global.deviceIndexMap.set(deviceId, channel)

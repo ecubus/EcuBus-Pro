@@ -228,6 +228,18 @@ const initPromise = new Promise<void>((resolve, reject) => {
   initPromiseReject = reject
 })
 
+async function waitForTestInit() {
+  if (!init) {
+    try {
+      await initPromise
+    } catch (e: any) {
+      console.error(`Util.Init function failed: ${e}`)
+      process.exit(-1)
+    }
+    init = true
+  }
+}
+
 let testCnt = 0
 const testEnableControl: Record<number, boolean> = {}
 
@@ -300,15 +312,7 @@ export function test(name: string, fn: () => void | Promise<void>) {
   selfTest(name, async (t) => {
     const tracked = keyForTestContext(t, name)
     return sharedTestPrintStore().run(tracked, async () => {
-      if (!init) {
-        try {
-          await initPromise
-        } catch (e: any) {
-          console.error(`Util.Init function failed: ${e}`)
-          process.exit(-1)
-        }
-        init = true
-      }
+      await waitForTestInit()
 
       const currentTestCnt = testCnt
       const enabled = testEnableControl[currentTestCnt] == true
@@ -413,6 +417,7 @@ import {
  */
 export function beforeEach(fn: () => void | Promise<void>) {
   nodeBeforeEach(async (t) => {
+    await waitForTestInit()
     // Use current testCnt to determine if this hook should run
     if (testEnableControl[testCnt] === true && t && 'name' in t) {
       const key = keyForTestContext(t, t.name)
@@ -454,6 +459,7 @@ export function beforeEach(fn: () => void | Promise<void>) {
  */
 export function afterEach(fn: () => void | Promise<void>) {
   nodeAfterEach(async (t) => {
+    await waitForTestInit()
     // Use current testCnt to determine if this hook should run
     if (testEnableControl[testCnt] === true && t && 'name' in t) {
       const key = keyForTestContext(t, t.name)
@@ -495,6 +501,7 @@ export function afterEach(fn: () => void | Promise<void>) {
  */
 export function before(fn: () => void | Promise<void>) {
   nodeBefore(async () => {
+    await waitForTestInit()
     // Check if any test is enabled - if so, run the before hook
     const hasEnabledTests = Object.values(testEnableControl).some((enabled) => enabled === true)
     if (hasEnabledTests) {
@@ -537,6 +544,7 @@ export function before(fn: () => void | Promise<void>) {
  */
 export function after(fn: () => void | Promise<void>) {
   nodeAfter(async () => {
+    await waitForTestInit()
     // Check if any test was enabled - if so, run the after hook
     const hasEnabledTests = Object.values(testEnableControl).some((enabled) => enabled === true)
     if (hasEnabledTests) {
@@ -2693,6 +2701,10 @@ export class UtilClass {
     this.event.clearListeners('__varFc' as any)
     if (process.env.MODE == 'test') {
       this.event.on('__varFc' as any, async () => {
+        if (process.env.ONLY == 'true') {
+          initPromiseResolve()
+          return
+        }
         try {
           await fc()
           initPromiseResolve()

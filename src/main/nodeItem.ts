@@ -8,12 +8,21 @@ import UdsTester, {
   linApiPowerCtrl,
   linApiStartSch,
   linApiStopSch,
+  LogApiCall,
   pwmApiSetDuty,
   SerialApi,
   SomeipApiCall
 } from './workerClient'
 import { CAN_TP, CAN_TP_SOCKET, TpError as CanTpError } from './docan/cantp'
-import { UdsLOG, VarLOG } from './log'
+import {
+  addDeviceTransport,
+  removeDeviceTransport,
+  removeDeviceTransportAsync,
+  UdsLOG,
+  VarLOG
+} from './log'
+import ascTransport from './transport/asc'
+import blfTransport from './transport/blf'
 import { applyBuffer, getRxPdu, getTxPdu, PwmBaseInfo, ServiceItem, UdsDevice } from './share/uds'
 import { findService, UDSTesterMain } from './docan/uds'
 import { forwardUdsSeqProgress } from './share/udsSeqProgress'
@@ -84,6 +93,7 @@ export class NodeClass {
   private cantp: CAN_TP[] = []
   private lintp: LIN_TP[] = []
   private cantpSocketMap: Map<string, { tp: CAN_TP; socket: CAN_TP_SOCKET }> = new Map()
+  private activeLogIds = new Set<string>()
   private linBaseId: string[] = []
   private canBaseId: string[] = []
   private ethBaseId: string[] = []
@@ -249,6 +259,7 @@ export class NodeClass {
       this.pool.registerHandler('pwmApi', this.pwmApi.bind(this))
       this.pool.registerHandler('serialApi', this.serialApi.bind(this))
       this.pool.registerHandler('someipApi', this.someipApi.bind(this))
+      this.pool.registerHandler('logApi', this.logApi.bind(this))
 
       //cantp
       for (const tester of Object.values(this.testers)) {
@@ -1121,6 +1132,174 @@ export class NodeClass {
     throw new Error(`unsupported someipApi op: ${(data as any).op}`)
   }
 
+  /**
+   * Worker RPC: start/stop main-process ASC or BLF bus log recording.
+   */
+  async logApi(data: LogApiCall): Promise<any> {
+    if (data.op === 'stop') {
+      if (!data.id || !this.activeLogIds.has(data.id)) {
+        return
+      }
+      this.activeLogIds.delete(data.id)
+      await removeDeviceTransportAsync(data.id)
+      return
+    }
+
+    if (data.op === 'stopAll') {
+      const ids = [...this.activeLogIds]
+      this.activeLogIds.clear()
+      await Promise.all(ids.map((id) => removeDeviceTransportAsync(id)))
+      return
+    }
+
+    if (data.op === 'start') {
+      const rawPath = typeof data.path === 'string' ? data.path.trim() : ''
+      if (!rawPath) {
+        throw new Error('Log file path is required')
+      }
+
+      const ext = path.extname(rawPath).toLowerCase()
+      let format: 'asc' | 'blf'
+      if (data.format !== undefined) {
+        if (data.format !== 'asc' && data.format !== 'blf') {
+          throw new Error(`Unsupported log format: ${String(data.format)}. Expected 'asc' or 'blf'`)
+        }
+        if (
+          (ext === '.asc' && data.format !== 'asc') ||
+          (ext === '.blf' && data.format !== 'blf')
+        ) {
+          throw new Error(`Log file extension '${ext}' does not match format '${data.format}'`)
+        }
+        format = data.format
+      } else if (ext === '.asc') {
+        format = 'asc'
+      } else if (ext === '.blf') {
+        format = 'blf'
+      } else {
+        throw new Error(
+          `Cannot infer log format from path '${rawPath}'. Specify format ('asc' | 'blf') or use a .asc / .blf extension`
+        )
+      }
+
+      const targetPath = ext ? rawPath : `${rawPath}.${format}`
+      const resolvedPath = path.isAbsolute(targetPath)
+        ? targetPath
+        : path.resolve(this.projectPath, targetPath)
+
+      const canMethods = ['canBase', 'canError']
+      const linMethods = ['linBase', 'linError', 'linEvent']
+
+      let enableCan: boolean
+      let enableLin: boolean
+      if (format === 'blf') {
+        if (data.lin === true) {
+          throw new Error('BLF format does not support LIN logging')
+        }
+        if (data.can === false) {
+          throw new Error('BLF format requires CAN logging to be enabled')
+        }
+        enableCan = true
+        enableLin = false
+      } else {
+        if (data.can === undefined && data.lin === undefined) {
+          enableCan = true
+          enableLin = true
+        } else if (data.can !== undefined && data.lin !== undefined) {
+          enableCan = data.can
+          enableLin = data.lin
+        } else if (data.can !== undefined) {
+          enableCan = data.can
+          enableLin = !data.can
+        } else {
+          enableLin = data.lin!
+          enableCan = !data.lin!
+        }
+      }
+
+      if (!enableCan && !enableLin) {
+        throw new Error('At least one of can or lin logging must be enabled')
+      }
+
+      const methods: string[] = [...(enableCan ? canMethods : []), ...(enableLin ? linMethods : [])]
+
+      if (data.compression !== undefined) {
+        if (
+          typeof data.compression !== 'number' ||
+          !Number.isInteger(data.compression) ||
+          data.compression < -1 ||
+          data.compression > 9
+        ) {
+          throw new Error(
+            `Invalid BLF compression level: ${String(data.compression)}. Expected -1 (default) or 0-9`
+          )
+        }
+      }
+
+      const resolveDeviceId = (nameOrId: string): string | undefined => {
+        if (this.canBaseMap.has(nameOrId)) return nameOrId
+        for (const [id, base] of this.canBaseMap) {
+          if (base.info.name === nameOrId) return id
+        }
+        if (this.linBaseMap.has(nameOrId)) return nameOrId
+        for (const [id, base] of this.linBaseMap) {
+          if (base.info.name === nameOrId) return id
+        }
+        return undefined
+      }
+
+      let targetDevices: string[]
+      if (data.devices !== undefined) {
+        if (!Array.isArray(data.devices) || data.devices.length === 0) {
+          throw new Error('Log devices must be a non-empty array')
+        }
+        const resolved = new Set<string>()
+        for (const entry of data.devices) {
+          const deviceId = resolveDeviceId(entry)
+          if (!deviceId) {
+            throw new Error(`Log device '${entry}' not found`)
+          }
+          resolved.add(deviceId)
+        }
+        targetDevices = [...resolved]
+      } else {
+        const attached = [
+          ...(enableCan ? this.canBaseId : []),
+          ...(enableLin ? this.linBaseId : [])
+        ]
+        targetDevices =
+          attached.length > 0
+            ? attached
+            : [
+                ...(enableCan ? [...this.canBaseMap.keys()] : []),
+                ...(enableLin ? [...this.linBaseMap.keys()] : [])
+              ]
+      }
+
+      if (targetDevices.length === 0) {
+        const busLabel = enableCan && enableLin ? 'CAN/LIN' : enableCan ? 'CAN' : 'LIN'
+        throw new Error(`No active ${busLabel} devices available for logging`)
+      }
+
+      await fsP.mkdir(path.dirname(resolvedPath), { recursive: true })
+
+      const id =
+        format === 'blf'
+          ? addDeviceTransport(() =>
+              blfTransport(resolvedPath, targetDevices, methods, data.compression)
+            )
+          : addDeviceTransport(() => ascTransport(resolvedPath, targetDevices, methods))
+
+      this.activeLogIds.add(id)
+      return {
+        id,
+        path: resolvedPath,
+        format
+      }
+    }
+
+    throw new Error(`unsupported logApi op: ${(data as any).op}`)
+  }
+
   async sendFrame(frame: CanMessage | LinMsg | SomeipMessage): Promise<number> {
     if ('msgType' in frame) {
       frame.msgType.uuid = this.nodeItem.id
@@ -1499,6 +1678,17 @@ export class NodeClass {
       this.udsTesterMap.delete(data.name)
     }
   }
+  /**
+   * Gracefully stop the worker (allowing `Util.End` hooks to run), flush any active
+   * ASC/BLF log recordings to disk, and release all node resources.
+   */
+  async closeAsync(): Promise<void> {
+    if (this.pool) {
+      await this.pool.stop()
+    }
+    await this.logApi({ op: 'stopAll' })
+    this.close()
+  }
   close() {
     if (this.pool) {
       //remove can
@@ -1542,6 +1732,10 @@ export class NodeClass {
       tp.close(false)
     }
     this.cantpSocketMap.clear()
+    for (const logId of this.activeLogIds) {
+      removeDeviceTransport(logId)
+    }
+    this.activeLogIds.clear()
     this.lintp.forEach((tp) => {
       tp.close(false)
     })

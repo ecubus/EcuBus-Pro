@@ -41,6 +41,7 @@ type HandlerMap = {
   pluginEvent: (data: { name: string; data: any }) => void
   serialApi: (data: SerialApi) => Promise<number>
   someipApi: (data: SomeipApiCall) => Promise<any>
+  logApi: (data: LogApiCall) => Promise<any>
 }
 
 /** Device-bound serial write request from a script node to {@link NodeClass.serialApi}. */
@@ -123,6 +124,25 @@ export type SomeipApiCall =
       timeout: number
     }
 
+/** Payload from worker log script helpers to {@link NodeClass.logApi}. */
+export type LogApiCall =
+  | {
+      op: 'start'
+      path: string
+      format?: 'asc' | 'blf'
+      devices?: string[]
+      can?: boolean
+      lin?: boolean
+      compression?: number
+    }
+  | {
+      op: 'stop'
+      id: string
+    }
+  | {
+      op: 'stopAll'
+    }
+
 type EventHandlerMap = {
   [K in keyof HandlerMap]: HandlerMap[K]
 }
@@ -141,6 +161,7 @@ export interface TestData {
 export default class UdsTester {
   worker: Worker
   selfStop = false
+  private stopping = false
   log: UdsLOG
   testEvents: TestEvent[] = []
   getInfoPromise?: { resolve: (v: any[]) => void; reject: (e: any) => void }
@@ -557,30 +578,36 @@ export default class UdsTester {
     })
   }
   async stop(error = false) {
-    if (this.selfStop) {
+    if (this.selfStop || this.stopping) {
       return // 避免重复调用
     }
 
-    this.selfStop = true
+    this.stopping = true
 
     globalThis.keyEvent?.off('keydown', this.cb)
     globalThis.varEvent?.off('update', this.varCb)
     if (this.getInfoPromise) {
       this.getInfoPromise.reject(new Error('worker terminated'))
     }
-    const pList = []
     if (!error) {
-      // 尝试优雅地结束worker
-      pList.push(this.workerEmit('__end', []))
+      // 尝试优雅地结束worker（必须在 selfStop = true 之前发送，否则 workerEmit 会直接短路）
+      let timer: NodeJS.Timeout | undefined
+      const timeoutPromise = new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, 5000)
+        timer.unref?.()
+      })
+      try {
+        await Promise.any([this.workerEmit('__end', []), timeoutPromise])
+      } catch (e) {
+        null
+      } finally {
+        if (timer) {
+          clearTimeout(timer)
+        }
+      }
     }
-    pList.push(new Promise((resolve) => setTimeout(resolve, 1000)))
 
-    // 任意一个promise完成就结束
-    try {
-      await Promise.any(pList)
-    } catch (e) {
-      null
-    }
+    this.selfStop = true
 
     try {
       await this.worker.terminate()

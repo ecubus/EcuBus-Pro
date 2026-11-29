@@ -356,7 +356,7 @@ export default async function main(
       await fsP.writeFile(reportPath, html)
       sysLog.info(`test report saved to ${reportPath}`)
     }
-    node1.close()
+    await node1.closeAsync()
     closeScriptNodes(scriptNodes)
 
     await closeDevice(canBaseMap, linBaseMap, ethBaseMap, pwmBaseMap, serialBaseMap, someipMap)

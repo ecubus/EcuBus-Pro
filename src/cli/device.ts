@@ -1,3 +1,4 @@
+import { getTsUs } from 'nodeCan/can'
 import { EthBaseInfo } from 'nodeCan/doip'
 import { UdsDevice } from 'nodeCan/uds'
 import { exit } from 'process'
@@ -26,7 +27,10 @@ export default async function main(
   const serialBaseMap = new Map<string, SerialBase>()
   const someipMap = new Map<string, VSomeIP_Client>()
   let rounterInit = false
+  global.deviceIndexMap.clear()
+  let cntIndex = 1
   for (const key in devices) {
+    global.deviceIndexMap.set(key, cntIndex++)
     const device = devices[key]
     if (device.type == 'can' && device.canDevice) {
       const canDevice = device.canDevice
@@ -99,6 +103,7 @@ export default async function main(
       someipMap.set(key, client)
     }
   }
+  global.startTs = getTsUs()
   return { canBaseMap, linBaseMap, ethBaseMap, pwmBaseMap, serialBaseMap, someipMap }
 }
 

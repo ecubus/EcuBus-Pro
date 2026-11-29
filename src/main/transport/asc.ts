@@ -1,3 +1,4 @@
+import fs from 'fs'
 import { getTsUs } from '../share/can'
 import winston, { format } from 'winston'
 import {
@@ -71,6 +72,7 @@ class FileTransport extends winston.transports.File {
   devices: string[]
   isinit = false
   closed = false
+  private closePromise?: Promise<void>
 
   constructor(opts: winston.transports.FileTransportOptions, devices: string[]) {
     super(opts)
@@ -93,14 +95,52 @@ class FileTransport extends winston.transports.File {
     }
   }
 
+  public waitForClose(): Promise<void> {
+    return this.closePromise ?? Promise.resolve()
+  }
+
   public close(): void {
-    if (this.isinit && super.log) {
+    if (this.closed) {
+      return
+    }
+    this.closed = true
+    if (super.log) {
+      if (!this.isinit) {
+        const header = formatAscHeader(new Date(getMeasurementStartMs()))
+        super.log({ level: 'info', [Symbol.for('message')]: header }, () => {})
+        this.isinit = true
+      }
       super.log({ level: 'info', [Symbol.for('message')]: ASC_END }, () => {})
     }
+    const self = this as unknown as { _dest?: fs.WriteStream; _opening?: boolean }
+    this.closePromise = new Promise<void>((resolve) => {
+      let settled = false
+      const finish = () => {
+        if (!settled) {
+          settled = true
+          resolve()
+        }
+      }
+      const waitDest = (dest?: fs.WriteStream) => {
+        if (dest && !dest.closed && !dest.destroyed) {
+          dest.once('close', finish)
+          dest.once('error', finish)
+        } else {
+          setImmediate(finish)
+        }
+      }
+      if (self._dest) {
+        waitDest(self._dest)
+      } else if (self._opening) {
+        this.once('open', () => waitDest(self._dest))
+        this.once('error', finish)
+      } else {
+        setImmediate(finish)
+      }
+    })
     if (super.close) {
       super.close()
     }
-    this.closed = true
   }
 }
 

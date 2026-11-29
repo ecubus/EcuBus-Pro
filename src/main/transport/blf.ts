@@ -123,7 +123,7 @@ class BlfWriter {
       flags: 'w',
       highWaterMark: 256 * 1024
     })
-    this._dest.on('error', (err) => global.sysLog.error('BLF write error:', err))
+    this._dest.on('error', (err) => global.sysLog?.error('BLF write error:', err))
 
     // Write initial header placeholder
     const header = this.buildHeader(
@@ -445,6 +445,7 @@ class BlfTransport extends Transport {
   devices: string[]
   private channelOrder: string[]
   closed = false
+  private closePromise?: Promise<void>
 
   constructor(
     filePath: string,
@@ -494,19 +495,28 @@ class BlfTransport extends Transport {
     callback()
   }
 
+  waitForClose(): Promise<void> {
+    return this.closePromise ?? Promise.resolve()
+  }
+
   close(cb?: () => void): void {
     if (this.closed) {
-      cb?.()
+      if (cb) {
+        void this.waitForClose().then(() => cb())
+      }
       return
     }
     this.closed = true
-    this.writer.stop(() => {
-      this.emit('flush')
-      this.emit('closed')
-      cb?.()
-      if (typeof super.close === 'function') {
-        super.close()
-      }
+    this.closePromise = new Promise<void>((resolve) => {
+      this.writer.stop(() => {
+        this.emit('flush')
+        this.emit('closed')
+        cb?.()
+        if (typeof super.close === 'function') {
+          super.close()
+        }
+        resolve()
+      })
     })
   }
 }

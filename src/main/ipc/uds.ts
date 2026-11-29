@@ -234,7 +234,7 @@ ipcMain.handle('ipc-run-test', async (event, ...arg) => {
   } catch (err: any) {
     null
   }
-  node.close()
+  await node.closeAsync()
 })
 ipcMain.handle('ipc-get-test-report', async (event, ...arg) => {
   const testId = arg[0] as string

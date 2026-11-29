@@ -204,12 +204,12 @@ function createWindow(): void {
     }
   })
 
-  ipcMain.on('close', (event, id) => {
+  ipcMain.on('close', async (event, id) => {
     if (id) {
       closeWindow(id)
     } else {
       logQ.stopTimer()
-      globalStop()
+      await globalStop()
       closeAllWindows()
       mainWindow.close()
     }

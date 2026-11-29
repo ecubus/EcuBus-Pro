@@ -102,6 +102,11 @@ export async function removeDeviceTransportAsync(id: string): Promise<void> {
   }
 }
 
+export async function removeAllDeviceTransportsAsync(): Promise<void> {
+  const ids = deviceTransport.map((t) => t.id)
+  await Promise.all(ids.map((id) => removeDeviceTransportAsync(id)))
+}
+
 class DeviceTransportRouter extends Transport {
   constructor() {
     super({ level: 'debug' })

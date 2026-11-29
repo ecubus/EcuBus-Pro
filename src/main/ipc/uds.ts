@@ -40,7 +40,13 @@ import { getParamBuffer, getTxPdu, UdsAddress, UdsDevice } from '../share/uds'
 import { TesterInfo } from '../share/tester'
 import log from 'electron-log'
 import Transport from 'winston-transport'
-import { addDeviceTransport, removeDeviceTransport, UdsLOG, VarLOG } from '../log'
+import {
+  addDeviceTransport,
+  removeAllDeviceTransportsAsync,
+  removeDeviceTransportAsync,
+  UdsLOG,
+  VarLOG
+} from '../log'
 import { clientTcp, DOIP, getEthDevices } from './../doip'
 import { EthAddr, EthBaseInfo } from '../share/doip'
 import { createPwmDevice, getValidPwmDevices, PwmBase } from '../pwm'
@@ -199,7 +205,7 @@ ipcMain.handle('ipc-run-test', async (event, ...arg) => {
   const last = testMap.get(test.id)
   if (last) {
     try {
-      last.close()
+      await last.closeAsync()
     } catch (err) {
       null
     }
@@ -249,8 +255,8 @@ ipcMain.handle('ipc-stop-test', async (event, ...arg) => {
   const testId = arg[0] as string
   const worker = testMap.get(testId)
   if (worker) {
-    worker.close()
     testMap.delete(testId)
+    await worker.closeAsync()
   }
 })
 
@@ -309,6 +315,7 @@ interface Subscription {
 
 interface NodeItemA {
   close: () => void
+  closeAsync?: () => Promise<void>
 }
 
 const canBaseMap = new Map<string, CanBase>()
@@ -810,10 +817,8 @@ ipcMain.handle('ipc-global-start', async (event, ...arg) => {
 
     logQ.signalSession = arg[2]
     global.dataSet = data
-    for (const t of exTransportList) {
-      removeDeviceTransport(t)
-    }
-    exTransportList.splice(0, exTransportList.length)
+    const prevTransports = exTransportList.splice(0, exTransportList.length)
+    await Promise.all(prevTransports.map((t) => removeDeviceTransportAsync(t)))
 
     //can signal as proxy
     Object.values(global.dataSet.database.can).forEach((db) => {
@@ -973,105 +978,117 @@ interface timerType {
 const timerMap = new Map<string, timerType>()
 const someipPeriodMap = new Map<string, { clientKey: string }>()
 
-export function globalStop(emit = false) {
-  startController?.abort(new Error('Measurement start cancelled'))
-  trackEvent('app_stop')
-  stopPlugins()
-  //clear all replay
-  replayMap.forEach((value) => {
-    value.stop()
-  })
-  replayMap.clear()
-  //clear all timer
-  clearTimeout(timer)
-  udsTesterMap.forEach((value) => {
-    value.close()
-  })
-  udsTesterMap.clear()
+let globalStopPromise: Promise<void> | undefined
 
-  timerMap.forEach((value) => {
-    if (value.timer) {
-      clearTimeout(value.timer)
-    }
-    if (value.taskId) {
-      value.socket.stopPeriodSend?.(value.taskId)
-    }
-    value.socket.close()
-  })
-  timerMap.clear()
-  someipPeriodMap.forEach((value, key) => {
-    const client = someipMap.get(value.clientKey)
-    if (client) {
-      void client.stopPeriodicMessage(key)
-    }
-  })
-  someipPeriodMap.clear()
-
-  //testMap
-  testMap.forEach((value) => {
-    value.close()
-  })
-  testMap.clear()
-  canBaseMap.forEach((value) => {
-    value.close()
-    sysLog.info(`stop can device ${value.info.vendor}-${value.info.handle}`)
-  })
-  canBaseMap.clear()
-
-  schMap.clear()
-  // ethBaseMap.clear()
-  linBaseMap.forEach((value) => {
-    value.stopSch()
-    value.close()
-  })
-  linBaseMap.clear()
-  pwmBaseMap.forEach((value) => {
-    value.close()
-  })
-  pwmBaseMap.clear()
-  serialBaseMap.forEach((value) => {
-    value.close()
-    sysLog.info(`stop serial device ${value.info.vendor}-${value.info.device.handle}`)
-  })
-  serialBaseMap.clear()
-
-  nodeMap.forEach((value) => {
-    value.close()
-  })
-  nodeMap.clear()
-  cantps.forEach((value) => {
-    value.close()
-  })
-  cantps = []
-
-  doips.forEach((value) => {
-    value.close()
-  })
-  doips = []
-
-  someipMap.forEach((e) => {
-    e.stop()
-  })
-  stopRouterCounter()
-  someipMap.clear()
-
-  ortiMap.forEach((value) => {
-    value.close()
-  })
-  ortiMap.clear()
-
-  for (const t of exTransportList) {
-    removeDeviceTransport(t)
+export function globalStop(emit = false): Promise<void> {
+  if (globalStopPromise) {
+    return globalStopPromise
   }
-  exTransportList.splice(0, exTransportList.length)
-
-  if (emit) {
-    BrowserWindow.getAllWindows().forEach((win) => {
-      win.webContents.send('ipc-global-stop')
+  globalStopPromise = (async () => {
+    startController?.abort(new Error('Measurement start cancelled'))
+    trackEvent('app_stop')
+    stopPlugins()
+    //clear all replay
+    replayMap.forEach((value) => {
+      value.stop()
     })
-  }
+    replayMap.clear()
+    //clear all timer
+    clearTimeout(timer)
+    udsTesterMap.forEach((value) => {
+      value.close()
+    })
+    udsTesterMap.clear()
 
-  monitor?.disable()
+    timerMap.forEach((value) => {
+      if (value.timer) {
+        clearTimeout(value.timer)
+      }
+      if (value.taskId) {
+        value.socket.stopPeriodSend?.(value.taskId)
+      }
+      value.socket.close()
+    })
+    timerMap.clear()
+    someipPeriodMap.forEach((value, key) => {
+      const client = someipMap.get(value.clientKey)
+      if (client) {
+        void client.stopPeriodicMessage(key)
+      }
+    })
+    someipPeriodMap.clear()
+
+    // Snapshot and gracefully close all test/script nodes so Util.End() runs and active loggers flush to disk
+    const testsToClose = [...testMap.values()]
+    testMap.clear()
+    const nodesToClose = [...nodeMap.values()]
+    nodeMap.clear()
+    await Promise.allSettled([
+      ...testsToClose.map((value) => value.closeAsync()),
+      ...nodesToClose.map((value) =>
+        value.closeAsync ? value.closeAsync() : Promise.resolve(value.close())
+      )
+    ])
+
+    canBaseMap.forEach((value) => {
+      value.close()
+      sysLog.info(`stop can device ${value.info.vendor}-${value.info.handle}`)
+    })
+    canBaseMap.clear()
+
+    schMap.clear()
+    // ethBaseMap.clear()
+    linBaseMap.forEach((value) => {
+      value.stopSch()
+      value.close()
+    })
+    linBaseMap.clear()
+    pwmBaseMap.forEach((value) => {
+      value.close()
+    })
+    pwmBaseMap.clear()
+    serialBaseMap.forEach((value) => {
+      value.close()
+      sysLog.info(`stop serial device ${value.info.vendor}-${value.info.device.handle}`)
+    })
+    serialBaseMap.clear()
+
+    cantps.forEach((value) => {
+      value.close()
+    })
+    cantps = []
+
+    doips.forEach((value) => {
+      value.close()
+    })
+    doips = []
+
+    someipMap.forEach((e) => {
+      e.stop()
+    })
+    stopRouterCounter()
+    someipMap.clear()
+
+    ortiMap.forEach((value) => {
+      value.close()
+    })
+    ortiMap.clear()
+
+    exTransportList.splice(0, exTransportList.length)
+    await removeAllDeviceTransportsAsync()
+
+    if (emit) {
+      BrowserWindow.getAllWindows().forEach((win) => {
+        win.webContents.send('ipc-global-stop')
+      })
+    }
+
+    monitor?.disable()
+  })().finally(() => {
+    globalStopPromise = undefined
+  })
+
+  return globalStopPromise
 }
 
 ipcMain.handle('ipc-global-stop', async (event, ...arg) => {

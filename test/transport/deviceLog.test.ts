@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   addDeviceTransport,
   CanLOG,
+  removeAllDeviceTransportsAsync,
   removeDeviceTransport,
   removeDeviceTransportAsync
 } from '../../src/main/log'
@@ -303,6 +304,26 @@ describe('device file logging', () => {
       const emptyContent = await fs.readFile(emptyAscPath, 'utf8')
       expect(emptyContent).toContain('Begin Triggerblock')
       expect(emptyContent).toContain('End TriggerBlock')
+
+      // removeAllDeviceTransportsAsync flushes and closes multiple open ASC + BLF transports together
+      const allAscPath = path.join(tempDir, 'all.asc')
+      const allBlfPath = path.join(tempDir, 'all.blf')
+      addDeviceTransport(() => ascTransport(allAscPath, ['dev-dyn'], ['canBase']))
+      addDeviceTransport(() => blfTransport(allBlfPath, ['dev-dyn'], ['canBase'], -1))
+      canLog.canBase(createCanMessage(0x33))
+      await removeAllDeviceTransportsAsync()
+
+      expect(await fs.readFile(allAscPath, 'utf8')).toContain('End TriggerBlock')
+      const allBlfReader = new BlfReader(allBlfPath, 0)
+      allBlfReader.init()
+      const allFrames = []
+      let f = await allBlfReader.readFrame()
+      while (f) {
+        allFrames.push(f)
+        f = await allBlfReader.readFrame()
+      }
+      allBlfReader.close()
+      expect(allFrames.map((item) => item.id)).toEqual([0x33])
     } finally {
       if (id1) removeDeviceTransport(id1)
       if (id2) removeDeviceTransport(id2)

@@ -96,6 +96,29 @@ Util.On('Can.DiagRequest.send', (msg) => {
 })
 ```
 
+#### runUdsSeq 进度
+
+`runUdsSeq` 运行一个已配置的序列（`TesterName.SequenceName`）。不带回调的调用保持不变。传入 `onProgress` 可获知当前正在运行的是哪个已启用项以及整体百分比。该回调在项开始时（`phase: 'start'`）运行，并在项完成时（`phase: 'finish'`）再次运行。
+
+`index` 是已启用项中从 0 开始的位置，`total` 是将要运行的这些项的总数，`pct` 从第一个开始时的 `0` 变化到最后一次完成后的 `100`。禁用的项会被跳过。如果某项失败并导致序列停止，该项只有 `start` 事件，并且 promise 会被拒绝。抛出异常或返回被拒绝 promise 的回调会被记录，且不会停止序列。不会等待回调完成。
+
+```typescript
+import { runUdsSeq } from 'ECB'
+
+await runUdsSeq('Tester.Seq0', {
+  onProgress(info) {
+    console.log(`${info.phase} ${info.index + 1}/${info.total} ${info.name} ${info.pct}%`)
+  }
+})
+
+// 设备名称与进度一起
+await runUdsSeq('Tester.Seq0', 'Device1', {
+  onProgress(info) {
+    console.log(info.serviceId, info.pct)
+  }
+})
+```
+
 ## 示例
 
 :::details 在脚本初始化时发送10条CAN消息，然后在30秒延时后发送另一条消息{open}

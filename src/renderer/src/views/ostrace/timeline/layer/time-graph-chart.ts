@@ -5,7 +5,12 @@ import {
 } from '../components/time-graph-annotation'
 import { TimeGraphComponent } from '../components/time-graph-component'
 import { TimeGraphRectangle } from '../components/time-graph-rectangle'
-import { TimeGraphRow, TimeGraphRowStyle } from '../components/time-graph-row'
+import {
+  BatchedCpuLoadPoint,
+  BatchedStateEntry,
+  TimeGraphRow,
+  TimeGraphRowStyle
+} from '../components/time-graph-row'
 import { TimeGraphStateComponent, TimeGraphStateStyle } from '../components/time-graph-state'
 import { TimelineChart } from '../time-graph-model'
 import { TimeGraphRowController } from '../time-graph-row-controller'
@@ -134,6 +139,8 @@ export class TimeGraphChart extends TimeGraphChartLayer {
   private _multiClickTime: number = 500
   private _mouseClicks = 0
   private _multiClickTimer: DebouncedFunc<() => void> = debounce(() => {}, 0)
+  private _hoveredStateModel: TimelineChart.TimeGraphState | undefined
+  private _hoveredRowComponent: TimeGraphRow | undefined
 
   constructor(
     id: string,
@@ -143,6 +150,10 @@ export class TimeGraphChart extends TimeGraphChartLayer {
   ) {
     super(id, rowController)
     this.isNavigating = false
+    this._multiClickTimer = debounce(() => {
+      this._mouseClicks = 0
+      this._recentlyClickedGlobal = null
+    }, this._multiClickTime)
   }
 
   adjustZoom(zoomPosition: number | undefined, hasZoomedIn: boolean) {
@@ -619,6 +630,7 @@ export class TimeGraphChart extends TimeGraphChartLayer {
         viewRange.end > rowComponent.providedModel.range.end || // This logic can be updated for pre-rendering before we reach the end.
         !isEqual(worldRange, rowComponent.providedModel.range) ||
         resolution < rowComponent.providedModel.resolution ||
+        resolution > rowComponent.providedModel.resolution * 1.05 ||
         !isEqual(rowComponent.providedModel.filterExpressionsMap, this._filterExpressionsMap)
       )
     })
@@ -897,6 +909,68 @@ export class TimeGraphChart extends TimeGraphChartLayer {
       'click',
       ((e: PIXI.InteractionEvent) => {
         this.selectRow(row)
+        const worldX =
+          (e.data.global.x - this.stateController.positionOffset.x) /
+          this.stateController.scaleFactor
+        const hit = rowComponent.findStateAtWorldX(worldX)
+        if (hit && !this.mousePanning && !this.mouseZooming) {
+          this.selectState(hit.model)
+          if (this._recentlyClickedGlobal && this._recentlyClickedGlobal.equals(e.data.global)) {
+            this._mouseClicks++
+          } else {
+            this._multiClickTimer.cancel()
+            this._mouseClicks = 1
+            this._recentlyClickedGlobal = cloneDeep(e.data.global)
+          }
+          this._multiClickTimer()
+          if (this.mouseInteractions && this.mouseInteractions.click) {
+            const handle = { id: hit.model.id, model: hit.model, row: rowComponent } as any
+            this.mouseInteractions.click(handle, e, this._mouseClicks)
+          }
+        }
+      }).bind(this)
+    )
+    rowComponent.displayObject.on(
+      'mousemove',
+      ((e: PIXI.InteractionEvent) => {
+        if (!this.mouseInteractions?.mouseover && !this.mouseInteractions?.mouseout) return
+        const worldX =
+          (e.data.global.x - this.stateController.positionOffset.x) /
+          this.stateController.scaleFactor
+        const hit = rowComponent.findStateAtWorldX(worldX)
+        if (hit?.model !== this._hoveredStateModel) {
+          if (this._hoveredStateModel && this.mouseInteractions.mouseout) {
+            const prevHandle = {
+              id: this._hoveredStateModel.id,
+              model: this._hoveredStateModel,
+              row: this._hoveredRowComponent
+            } as any
+            this.mouseInteractions.mouseout(prevHandle, e)
+          }
+          this._hoveredStateModel = hit?.model
+          this._hoveredRowComponent = hit ? rowComponent : undefined
+          if (hit && this.mouseInteractions.mouseover) {
+            const handle = { id: hit.model.id, model: hit.model, row: rowComponent } as any
+            this.mouseInteractions.mouseover(handle, e)
+          }
+        }
+      }).bind(this)
+    )
+    rowComponent.displayObject.on(
+      'mouseout',
+      ((e: PIXI.InteractionEvent) => {
+        if (this._hoveredStateModel && this._hoveredRowComponent === rowComponent) {
+          if (this.mouseInteractions?.mouseout) {
+            const prevHandle = {
+              id: this._hoveredStateModel.id,
+              model: this._hoveredStateModel,
+              row: rowComponent
+            } as any
+            this.mouseInteractions.mouseout(prevHandle, e)
+          }
+          this._hoveredStateModel = undefined
+          this._hoveredRowComponent = undefined
+        }
       }).bind(this)
     )
     this.addChild(rowComponent)
@@ -918,25 +992,36 @@ export class TimeGraphChart extends TimeGraphChartLayer {
       filterExpressionsMap?: { [key: number]: string[] }
     }
   ) {
-    let lastX: number | undefined
-    let lastTime: bigint | undefined
-    let lastBlank = false
-    row.states.forEach((stateModel: TimelineChart.TimeGraphState) => {
-      const x = this.getWorldPixel(stateModel.range.start)
-      if (stateModel.data?.style) {
-        const el = this.createNewState(stateModel, rowComponent)
-        if (el) {
-          this.addElementInteractions(el)
-          rowComponent.addState(el)
-        }
+    // Special CPU Load curve row
+    if (row.data?.rowKind === 'CPU_LOAD' && Array.isArray(row.data.cpuLoadPoints)) {
+      const absStart = BigInt(row.data.absoluteStart || 0)
+      const pts: BatchedCpuLoadPoint[] = row.data.cpuLoadPoints.map(
+        (p: { tsUs: number; loadPct: number }) => ({
+          x: this.getWorldPixel(BigInt(Math.trunc(p.tsUs)) - absStart, true),
+          loadPct: p.loadPct
+        })
+      )
+      rowComponent.setBatchedStates([], this.stateController.scaleFactor, pts)
+    } else {
+      const batchedEntries: BatchedStateEntry[] = []
+      for (let i = 0; i < row.states.length; i++) {
+        const stateModel = row.states[i]
+        if (!stateModel.data?.style) continue
+        const xStart = this.getWorldPixel(stateModel.range.start, true)
+        const xEnd = this.getWorldPixel(stateModel.range.end, true)
+        const elementStyle = this.providers.stateStyleProvider
+          ? this.providers.stateStyleProvider(stateModel)
+          : undefined
+        batchedEntries.push({
+          model: stateModel,
+          xStart,
+          xEnd,
+          style: elementStyle || { color: 0xfffa66, height: 14 }
+        })
       }
-      if (row.gapStyle) {
-        this.updateGap(stateModel, rowComponent, row.gapStyle, x, lastX, lastTime, lastBlank)
-      }
-      lastX = Math.max(x + 1, this.getWorldPixel(stateModel.range.end))
-      lastTime = stateModel.range.end
-      lastBlank = stateModel.data?.style === undefined
-    })
+      rowComponent.setBatchedStates(batchedEntries, this.stateController.scaleFactor)
+    }
+
     if (
       this.rowController.selectedRow &&
       this.unitController.selectionRange &&
@@ -1041,11 +1126,6 @@ export class TimeGraphChart extends TimeGraphChartLayer {
   protected addElementInteractions(el: TimeGraphComponent<any>) {
     el.displayObject.interactive = true
 
-    this._multiClickTimer = debounce(() => {
-      this._mouseClicks = 0
-      this._recentlyClickedGlobal = null
-    }, this._multiClickTime)
-
     el.displayObject.on(
       'click',
       ((e: PIXI.InteractionEvent) => {
@@ -1143,8 +1223,41 @@ export class TimeGraphChart extends TimeGraphChartLayer {
       if (state) {
         break
       }
+      const batched = rowComponent.getBatchedStateHandle(id)
+      if (batched) {
+        return batched as unknown as TimeGraphStateComponent
+      }
     }
     return state
+  }
+
+  /**
+   * Snaps a timestamp to the nearest visible state start/end edge within `maxPixelDist` pixels.
+   */
+  snapTimeToNearestEdge(time: bigint, maxPixelDist = 8): bigint {
+    if (!this.stateController || this.stateController.zoomFactor <= 0) return time
+    const maxTimeDist = BigInt(
+      Math.max(1, Math.round(maxPixelDist / this.stateController.zoomFactor))
+    )
+    let bestTime = time
+    let bestDist = maxTimeDist + 1n
+    for (const rowComponent of this.rowComponents.values()) {
+      const entries = rowComponent.getBatchedEntries()
+      for (let i = 0; i < entries.length; i++) {
+        const { start, end } = entries[i].model.range
+        const ds = start >= time ? start - time : time - start
+        if (ds < bestDist) {
+          bestDist = ds
+          bestTime = start
+        }
+        const de = end >= time ? end - time : time - end
+        if (de < bestDist) {
+          bestDist = de
+          bestTime = end
+        }
+      }
+    }
+    return bestTime
   }
 
   selectRow(row: TimelineChart.TimeGraphRowModel | undefined) {
@@ -1171,6 +1284,7 @@ export class TimeGraphChart extends TimeGraphChartLayer {
     if (this.selectedStateModel) {
       delete this.selectedStateModel.selected
       this.updateStateStyle(this.selectedStateModel)
+      this.rowComponents.forEach((rc) => rc.setSelectedStateId(undefined))
     }
     if (model) {
       const state = this.getStateById(model.id)
@@ -1179,6 +1293,7 @@ export class TimeGraphChart extends TimeGraphChartLayer {
         if (row) {
           state.model.selected = true
           this.updateStateStyle(state.model)
+          row.setSelectedStateId(state.model.id)
           this.selectRow(row.model)
         }
       }
@@ -1332,6 +1447,7 @@ export class TimeGraphChart extends TimeGraphChartLayer {
 
   protected scaleComponents() {
     this.rowComponents.forEach((rowComponent) => {
+      rowComponent.scaleBatchedLabels(this.stateController.scaleFactor)
       const row = rowComponent.model
       row?.states.forEach((state: TimelineChart.TimeGraphState) => {
         const el = rowComponent.getStateById(state.id)

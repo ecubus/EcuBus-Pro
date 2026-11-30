@@ -7,15 +7,30 @@ CAN/CAN-FD 是一种行业标准的车辆总线协议，专为汽车应用中可
 
 支持的硬件：
 
-| 制造商     | 协议                                   |
-| ------- | ------------------------------------ |
-| 模拟      | CAN、CAN-FD — [软件虚拟总线](./simulate.md) |
-| PEAK    | CAN, CAN-FD                          |
-| KVASER  | CAN, CAN-FD                          |
-| ZLG     | CAN, CAN-FD                          |
-| Toomoss | CAN, CAN-FD                          |
-| VECTOR  | CAN, CAN-FD                          |
-| SLCAN   | CAN, CAN-FD                          |
+| 制造商     | 协议                                     |
+| ------- | -------------------------------------- |
+| 模拟      | CAN、CAN-FD — [软件虚拟总线](./simulate.md)   |
+| PEAK    | CAN, CAN-FD                            |
+| KVASER  | CAN, CAN-FD                            |
+| ZLG     | CAN, CAN-FD                            |
+| Toomoss | CAN, CAN-FD                            |
+| VECTOR  | CAN, CAN-FD                            |
+| SLCAN   | CAN, CAN-FD                            |
+| Renode  | CAN、CAN-FD — 用于 Renode CANHub 的外部控制客户端 |
+
+## Renode
+
+Renode 设备是 Renode 1.17 或更高版本的 TCP 客户端。它通过 `CANExternalControlBus` 加入 `CANHub`。
+
+默认值为主机 `127.0.0.1`、端口 `1234`、机器 `machine-0` 和总线 `sysbus.can_external`。比特率会被忽略；时序由模拟控制器负责。一个通道可看到该 hub 上的所有控制器，因此同一 hub 上的 `can0` 和 `can1` 共享该通道。大于 `0x7FF` 的 id 表示扩展帧。有效载荷长度超过 8 字节的帧为 CAN FD。经典 CAN 控制器会丢弃长度超过 8 字节的帧。该 API 没有远程帧位，因此仅发送数据帧。
+
+板级脚本必须在 EcuBus 连接前发布该 hub：
+
+```
+can_external: CAN.CANExternalControlBus @ sysbus
+emulation CreateExternalControlServer "server" 1234
+connector Connect sysbus.can_external canHub
+```
 
 ## SLCAN 特殊说明
 

@@ -31,7 +31,12 @@ export enum TaskType {
   HOOK = 4,
   SERVICE = 5,
   RUNABLE = 6,
+  OVERFLOW = 7,
   LINE = -1
+}
+
+export enum OverflowStatus {
+  GAP = 0
 }
 
 export enum SpinlockStatus {
@@ -97,7 +102,8 @@ export const taskTypeRecord: Record<TaskType, string> = {
   [TaskType.HOOK]: 'Hook',
   [TaskType.SERVICE]: 'Service',
   [TaskType.LINE]: 'Line',
-  [TaskType.RUNABLE]: 'Runable'
+  [TaskType.RUNABLE]: 'Runable',
+  [TaskType.OVERFLOW]: 'Overflow'
 }
 export const isrStatusRecord: Record<IsrStatus, string> = {
   [IsrStatus.START]: 'Start',
@@ -107,6 +113,10 @@ export const isrStatusRecord: Record<IsrStatus, string> = {
 export const runableStatusRecord: Record<RunableStatus, string> = {
   [RunableStatus.INVOCATION]: 'Invocation',
   [RunableStatus.TERMINATION]: 'Termination'
+}
+
+export const overflowStatusRecord: Record<OverflowStatus, string> = {
+  [OverflowStatus.GAP]: 'Packet Loss'
 }
 
 export function parseInfo(type: TaskType, status: number, br?: string): string {
@@ -121,6 +131,15 @@ export function parseInfo(type: TaskType, status: number, br?: string): string {
     case TaskType.RUNABLE:
       str = `Runable: ${runableStatusRecord[status as RunableStatus]}`
       break
+    case TaskType.SPINLOCK:
+      str = `Spinlock: ${status === SpinlockStatus.LOCKED ? 'Locked' : 'Unlocked'}`
+      break
+    case TaskType.RESOURCE:
+      str = `Resource: ${status === ResourceStatus.START ? 'Acquire' : 'Release'}`
+      break
+    case TaskType.OVERFLOW:
+      str = `Overflow: ${overflowStatusRecord[status as OverflowStatus] || 'Gap'}`
+      break
     default:
       return ''
   }
@@ -128,6 +147,19 @@ export function parseInfo(type: TaskType, status: number, br?: string): string {
     str += br
   }
   return str
+}
+
+export interface TimingConstraint {
+  coreId: number
+  type: TaskType
+  id: number
+  name?: string
+  periodUs?: number
+  deadlineUs?: number
+  maxCetUs?: number
+  maxGetUs?: number
+  maxRtUs?: number
+  maxIptUs?: number
 }
 
 // Unified event structure to reduce computational overhead
@@ -139,6 +171,12 @@ export interface OsEvent {
   status: number
   coreId: number
   ts: number
+  /** Optional sub-microsecond timestamp in nanoseconds for high-frequency CPUs */
+  tsNs?: number
+  /** For OVERFLOW events: previous timestamp before the loss gap */
+  prevTs?: number
+  /** For OVERFLOW events: estimated number of dropped frames */
+  lostCount?: number
   comment: string
   children?: Record<number, OsEvent[]>
 }

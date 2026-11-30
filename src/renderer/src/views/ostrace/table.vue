@@ -36,12 +36,25 @@
             <Icon icon="mdi:microsoft-excel" style="font-size: 16px" />
           </el-button>
         </el-tooltip>
+        <template v-if="selectionSummary">
+          <el-divider direction="vertical" />
+          <el-radio-group v-model="statsScope" size="small">
+            <el-radio-button value="full">Full</el-radio-button>
+            <el-radio-button value="selection">
+              Selection ({{ selectionSpanLabel }})
+            </el-radio-button>
+          </el-radio-group>
+        </template>
       </div>
     </div>
 
     <div class="main">
       <el-tabs v-model="activeTab" type="border-card" class="category-tabs">
-        <el-tab-pane v-for="category in categoryData" :key="category.type" :name="category.type">
+        <el-tab-pane
+          v-for="category in displayedCategoryData"
+          :key="category.type"
+          :name="category.type"
+        >
           <template #label>
             <span>{{ category.label }}</span>
           </template>
@@ -56,7 +69,15 @@
               :key="column.field"
               #[`default_${column.field}`]="{ row: dataRow }"
             >
-              {{ dataRow[column.field] }}
+              <span
+                v-if="isJumpableMetric(category.type, column.field, dataRow)"
+                class="jump-cell"
+                title="Click to jump to worst-case instance on timeline"
+                @click.stop="jumpToWorstCase(category.type, column.field, dataRow)"
+              >
+                {{ dataRow[column.field] }}
+              </span>
+              <span v-else>{{ dataRow[column.field] }}</span>
             </template>
           </VxeGrid>
         </el-tab-pane>
@@ -70,15 +91,18 @@ import playIcon from '@iconify/icons-material-symbols/play-circle-outline'
 import { ref, onMounted, computed, onUnmounted, watch, nextTick, watchEffect } from 'vue'
 import { Icon } from '@iconify/vue'
 import { VxeGrid, VxeGridProps } from 'vxe-table'
-import { useGlobalStart } from '@r/stores/runtime'
+import { useGlobalStart, useRuntimeStore } from '@r/stores/runtime'
 import { useDataStore } from '@r/stores/data'
 import { TaskType } from 'nodeCan/osEvent'
+import type { RangeAnalysisResult } from './timingAnalyzer'
 import ExcelJS from 'exceljs'
 import { ElLoading } from 'element-plus'
 
 const isPaused = ref(false)
 const showWarning = ref(true)
 const activeTab = ref<CategoryType>('cpu')
+const statsScope = ref<'full' | 'selection'>('full')
+const runtimeStore = useRuntimeStore()
 
 const props = defineProps<{
   height: number
@@ -89,7 +113,7 @@ const dataStore = useDataStore()
 const orti = computed(() => dataStore.database.orti[props.editIndex.replace('_trace', '')])
 const height = computed(() => props.height)
 
-type CategoryType = 'task' | 'isr' | 'hook' | 'resource' | 'service' | 'cpu'
+type CategoryType = 'task' | 'isr' | 'hook' | 'resource' | 'spinlock' | 'service' | 'cpu'
 
 type TaskTableRow = {
   id: string
@@ -167,8 +191,9 @@ const categoryData = ref<CategoryData[]>([
   { type: 'cpu', label: 'CPU', tableData: [] },
   { type: 'task', label: 'Tasks', tableData: [] },
   { type: 'isr', label: 'ISRs', tableData: [] },
-  { type: 'hook', label: 'Hooks', tableData: [] },
+  { type: 'spinlock', label: 'Spinlocks', tableData: [] },
   { type: 'resource', label: 'Resources', tableData: [] },
+  { type: 'hook', label: 'Hooks', tableData: [] },
   { type: 'service', label: 'Services', tableData: [] }
 ])
 
@@ -176,10 +201,196 @@ const gridRefs = ref<Record<CategoryType, any>>({
   cpu: null,
   task: null,
   isr: null,
+  spinlock: null,
   hook: null,
   resource: null,
   service: null
 })
+
+const selectionSummary = computed<RangeAnalysisResult | null>(() => {
+  const sel = runtimeStore.osTraceSelection
+  if (!sel || !orti.value || sel.instance !== orti.value.name || !sel.stats) return null
+  return sel.stats as RangeAnalysisResult
+})
+
+const selectionSpanLabel = computed(() => {
+  const s = selectionSummary.value
+  if (!s) return ''
+  return s.spanUs >= 1000 ? `${(s.spanUs / 1000).toFixed(2)}ms` : `${Math.round(s.spanUs)}us`
+})
+
+watch(selectionSummary, (val) => {
+  if (!val) statsScope.value = 'full'
+})
+
+const displayedCategoryData = computed<CategoryData[]>(() => {
+  if (statsScope.value !== 'selection' || !selectionSummary.value) {
+    return categoryData.value
+  }
+  const s = selectionSummary.value
+  return [
+    {
+      type: 'cpu',
+      label: 'CPU',
+      tableData: s.cores.map((c) => ({
+        id: `sel_core_${c.coreId}`,
+        name: `Core ${c.coreId}`,
+        coreId: c.coreId,
+        loadPercent: c.loadPercent,
+        totalTime: (c.totalUs / 1000).toFixed(2),
+        overflowCount: c.overflowCount,
+        lostFrames: c.lostFrames
+      }))
+    },
+    {
+      type: 'task',
+      label: 'Tasks',
+      tableData: s.tasks.map((t) => ({
+        id: `sel_task_${t.coreId}_${t.id}`,
+        coreId: t.coreId,
+        entityId: t.id,
+        name: t.name,
+        status: '--',
+        activeCount: t.activeCount,
+        startCount: t.startCount,
+        executionTimeMin: t.cetMinUs,
+        executionTimeMax: t.cetMaxUs,
+        executionTimeAvg: t.cetAvgUs,
+        executionTimeMaxTs: t.maxCetTsUs,
+        getMin: t.getMinUs,
+        getMax: t.getMaxUs,
+        getAvg: t.getAvgUs,
+        getMaxTs: t.maxGetTsUs,
+        rtMin: t.rtMinUs,
+        rtMax: t.rtMaxUs,
+        rtAvg: t.rtAvgUs,
+        rtMaxTs: t.maxRtTsUs,
+        activationIntervalMin: t.actIntMinUs,
+        activationIntervalMax: t.actIntMaxUs,
+        activationIntervalAvg: t.actIntAvgUs,
+        delayTimeMin: t.iptMinUs,
+        delayTimeMax: t.iptMaxUs,
+        delayTimeAvg: t.iptAvgUs,
+        delayTimeMaxTs: t.maxIptTsUs,
+        taskLost: t.taskLostPct,
+        jitterMax: t.jitterPct,
+        jitterMin: '--',
+        jitter: t.jitterPct
+      }))
+    },
+    {
+      type: 'isr',
+      label: 'ISRs',
+      tableData: s.isrs.map((isr) => ({
+        id: `sel_isr_${isr.coreId}_${isr.id}`,
+        coreId: isr.coreId,
+        entityId: isr.id,
+        name: isr.name,
+        status: '--',
+        runCount: isr.runCount,
+        executionTimeMin: isr.cetMinUs,
+        executionTimeMax: isr.cetMaxUs,
+        executionTimeAvg: isr.cetAvgUs,
+        executionTimeMaxTs: isr.maxCetTsUs,
+        callIntervalMin: isr.callIntMinUs,
+        callIntervalMax: isr.callIntMaxUs,
+        callIntervalAvg: isr.callIntAvgUs
+      }))
+    },
+    {
+      type: 'spinlock',
+      label: 'Spinlocks',
+      tableData: s.locks
+        .filter((l) => l.type === TaskType.SPINLOCK)
+        .map((l) => ({
+          id: `sel_spl_${l.coreId}_${l.id}`,
+          coreId: l.coreId,
+          entityId: l.id,
+          name: l.name,
+          status: '--',
+          acquireCount: l.acquireCount,
+          releaseCount: l.releaseCount,
+          holdTimeMin: l.holdMinUs,
+          holdTimeMax: l.holdMaxUs,
+          holdTimeAvg: l.holdAvgUs,
+          holdTimeMaxTs: l.maxHoldTsUs
+        }))
+    },
+    {
+      type: 'resource',
+      label: 'Resources',
+      tableData: s.locks
+        .filter((l) => l.type === TaskType.RESOURCE)
+        .map((l) => ({
+          id: `sel_res_${l.coreId}_${l.id}`,
+          coreId: l.coreId,
+          entityId: l.id,
+          name: l.name,
+          status: '--',
+          acquireCount: l.acquireCount,
+          releaseCount: l.releaseCount,
+          holdTimeMin: l.holdMinUs,
+          holdTimeMax: l.holdMaxUs,
+          holdTimeAvg: l.holdAvgUs,
+          holdTimeMaxTs: l.maxHoldTsUs
+        }))
+    },
+    ...categoryData.value.filter((c) => c.type === 'hook' || c.type === 'service')
+  ]
+})
+
+const tsFieldForMetric: Record<string, string> = {
+  executionTimeMax: 'executionTimeMaxTs',
+  getMax: 'getMaxTs',
+  rtMax: 'rtMaxTs',
+  delayTimeMax: 'delayTimeMaxTs',
+  holdTimeMax: 'holdTimeMaxTs'
+}
+
+const isJumpableMetric = (type: CategoryType, field: string, row: any): boolean => {
+  const tsField = tsFieldForMetric[field]
+  if (!tsField) return false
+  if (type !== 'task' && type !== 'isr' && type !== 'spinlock' && type !== 'resource') return false
+  const tsVal = Number(row[tsField])
+  return Number.isFinite(tsVal) && tsVal > 0
+}
+
+const jumpToWorstCase = (type: CategoryType, field: string, row: any) => {
+  if (!orti.value) return
+  const tsField = tsFieldForMetric[field]
+  const tsUs = Number(row[tsField])
+  if (!Number.isFinite(tsUs) || tsUs <= 0) return
+
+  let coreId = row.coreId
+  let entityId = row.entityId
+  let taskType = TaskType.TASK
+  if (type === 'isr') taskType = TaskType.ISR
+  else if (type === 'spinlock') taskType = TaskType.SPINLOCK
+  else if (type === 'resource') taskType = TaskType.RESOURCE
+
+  if (coreId === undefined || entityId === undefined) {
+    // Parse from key: OsTrace.{ortiId}.{Type}.{type}_{id}_{coreId}
+    const tail =
+      String(row.id || '')
+        .split('.')
+        .at(-1) || ''
+    const parts = tail.split('_').map(Number)
+    if (parts.length >= 3 && parts.every((n) => Number.isFinite(n))) {
+      taskType = parts[0] as TaskType
+      entityId = parts[1]
+      coreId = parts[2]
+    }
+  }
+  if (coreId === undefined || entityId === undefined) return
+  runtimeStore.setOsTraceJump({
+    instance: orti.value.name,
+    coreId,
+    type: taskType,
+    id: entityId,
+    tsUs,
+    metric: field
+  })
+}
 
 const setGridRef = (type: CategoryType, el: any) => {
   if (el) {
@@ -191,26 +402,34 @@ const getColumns = (type: CategoryType) => {
   switch (type) {
     case 'cpu':
       return [
-        { field: 'name', title: 'Core Name', minWidth: 150 },
-        { field: 'coreId', title: 'Core ID', width: 100 },
-        { field: 'loadPercent', title: 'Load (%)', width: 120 },
-        { field: 'totalTime', title: 'Total Time (ms)', width: 150 }
+        { field: 'name', title: 'Core Name', minWidth: 130 },
+        { field: 'coreId', title: 'Core ID', width: 90 },
+        { field: 'loadPercent', title: 'Load (%)', width: 110 },
+        { field: 'totalTime', title: 'Total Time (ms)', width: 130 },
+        { field: 'overflowCount', title: 'Overflows', width: 100 },
+        { field: 'lostFrames', title: 'Lost Frames', width: 110 }
       ]
     case 'task':
       return [
-        { field: 'name', title: 'Name', minWidth: 100 },
-        { field: 'status', title: 'Status', width: 100 },
-        { field: 'activeCount', title: 'Active Count', width: 100 },
-        { field: 'startCount', title: 'Start Count', width: 100 },
-        { field: 'executionTimeMin', title: 'Exec Min (μs)', width: 100 },
-        { field: 'executionTimeMax', title: 'Exec Max (μs)', width: 100 },
-        { field: 'executionTimeAvg', title: 'Exec Avg (μs)', width: 100 },
-        { field: 'activationIntervalMin', title: 'Act Int Min (μs)', width: 100 },
-        { field: 'activationIntervalMax', title: 'Act Int Max (μs)', width: 100 },
-        { field: 'activationIntervalAvg', title: 'Act Int Avg (μs)', width: 100 },
-        { field: 'delayTimeMin', title: 'Delay Min (μs)', width: 100 },
-        { field: 'delayTimeMax', title: 'Delay Max (μs)', width: 100 },
-        { field: 'delayTimeAvg', title: 'Delay Avg (μs)', width: 100 },
+        { field: 'name', title: 'Name', minWidth: 110 },
+        { field: 'status', title: 'Status', width: 90 },
+        { field: 'activeCount', title: 'Active', width: 80 },
+        { field: 'startCount', title: 'Start', width: 80 },
+        { field: 'executionTimeMin', title: 'CET Min (μs)', width: 100 },
+        { field: 'executionTimeMax', title: 'CET Max (μs)', width: 100 },
+        { field: 'executionTimeAvg', title: 'CET Avg (μs)', width: 100 },
+        { field: 'getMin', title: 'GET Min (μs)', width: 100 },
+        { field: 'getMax', title: 'GET Max (μs)', width: 100 },
+        { field: 'getAvg', title: 'GET Avg (μs)', width: 100 },
+        { field: 'rtMin', title: 'RT Min (μs)', width: 95 },
+        { field: 'rtMax', title: 'RT Max (μs)', width: 95 },
+        { field: 'rtAvg', title: 'RT Avg (μs)', width: 95 },
+        { field: 'delayTimeMin', title: 'IPT Min (μs)', width: 95 },
+        { field: 'delayTimeMax', title: 'IPT Max (μs)', width: 95 },
+        { field: 'delayTimeAvg', title: 'IPT Avg (μs)', width: 95 },
+        { field: 'activationIntervalMin', title: 'Act Int Min (μs)', width: 110 },
+        { field: 'activationIntervalMax', title: 'Act Int Max (μs)', width: 110 },
+        { field: 'activationIntervalAvg', title: 'Act Int Avg (μs)', width: 110 },
         { field: 'taskLost', title: 'Task Lost (%)', width: 100 },
         { field: 'jitterMax', title: 'Jitter Max (%)', width: 100 },
         { field: 'jitterMin', title: 'Jitter Min (%)', width: 100 },
@@ -220,20 +439,24 @@ const getColumns = (type: CategoryType) => {
       return [
         { field: 'name', title: 'Name', minWidth: 150 },
         { field: 'status', title: 'Status', width: 100 },
-        { field: 'runCount', title: 'Run Count', width: 120 },
-        { field: 'executionTimeMin', title: 'Exec Min (μs)', width: 120 },
-        { field: 'executionTimeMax', title: 'Exec Max (μs)', width: 120 },
-        { field: 'executionTimeAvg', title: 'Exec Avg (μs)', width: 120 },
-        { field: 'callIntervalMin', title: 'Call Int Min (μs)', width: 140 },
-        { field: 'callIntervalMax', title: 'Call Int Max (μs)', width: 140 },
-        { field: 'callIntervalAvg', title: 'Call Int Avg (μs)', width: 140 }
+        { field: 'runCount', title: 'Run Count', width: 110 },
+        { field: 'executionTimeMin', title: 'CET Min (μs)', width: 110 },
+        { field: 'executionTimeMax', title: 'CET Max (μs)', width: 110 },
+        { field: 'executionTimeAvg', title: 'CET Avg (μs)', width: 110 },
+        { field: 'callIntervalMin', title: 'Call Int Min (μs)', width: 130 },
+        { field: 'callIntervalMax', title: 'Call Int Max (μs)', width: 130 },
+        { field: 'callIntervalAvg', title: 'Call Int Avg (μs)', width: 130 }
       ]
+    case 'spinlock':
     case 'resource':
       return [
-        { field: 'name', title: 'Name', minWidth: 150 },
-        { field: 'status', title: 'Status', width: 100 },
-        { field: 'acquireCount', title: 'Acquire Count', width: 140 },
-        { field: 'releaseCount', title: 'Release Count', width: 140 }
+        { field: 'name', title: 'Name', minWidth: 140 },
+        { field: 'status', title: 'Status', width: 95 },
+        { field: 'acquireCount', title: 'Acquire Count', width: 115 },
+        { field: 'releaseCount', title: 'Release Count', width: 115 },
+        { field: 'holdTimeMin', title: 'Hold Min (μs)', width: 110 },
+        { field: 'holdTimeMax', title: 'Hold Max (μs)', width: 110 },
+        { field: 'holdTimeAvg', title: 'Hold Avg (μs)', width: 110 }
       ]
     case 'service':
       return [
@@ -274,8 +497,11 @@ const getCellClassName = (val: any): string => {
     return ''
   }
 
-  // CPU Load > 70%
+  // CPU Load > 70% or packet loss
   if (field === 'loadPercent' && numValue > 70) {
+    return 'cell-warning'
+  }
+  if ((field === 'overflowCount' || field === 'lostFrames') && numValue > 0) {
     return 'cell-warning'
   }
 
@@ -367,18 +593,30 @@ const formatValue = (value: number | string): string => {
 const metricMap: Record<string, string> = {
   LoadPercent: 'loadPercent',
   TotalTime: 'totalTime',
+  OverflowCount: 'overflowCount',
+  LostFrames: 'lostFrames',
   Status: 'status',
   ActiveCount: 'activeCount',
   StartCount: 'startCount',
   ExecutionTimeMin: 'executionTimeMin',
   ExecutionTimeMax: 'executionTimeMax',
   ExecutionTimeAvg: 'executionTimeAvg',
+  ExecutionTimeMaxTs: 'executionTimeMaxTs',
+  GetMin: 'getMin',
+  GetMax: 'getMax',
+  GetAvg: 'getAvg',
+  GetMaxTs: 'getMaxTs',
+  RtMin: 'rtMin',
+  RtMax: 'rtMax',
+  RtAvg: 'rtAvg',
+  RtMaxTs: 'rtMaxTs',
   ActivationIntervalMin: 'activationIntervalMin',
   ActivationIntervalMax: 'activationIntervalMax',
   ActivationIntervalAvg: 'activationIntervalAvg',
   DelayTimeMin: 'delayTimeMin',
   DelayTimeMax: 'delayTimeMax',
   DelayTimeAvg: 'delayTimeAvg',
+  DelayTimeMaxTs: 'delayTimeMaxTs',
   TaskLost: 'taskLost',
   JitterMax: 'jitterMax',
   JitterMin: 'jitterMin',
@@ -389,6 +627,10 @@ const metricMap: Record<string, string> = {
   CallIntervalAvg: 'callIntervalAvg',
   AcquireCount: 'acquireCount',
   ReleaseCount: 'releaseCount',
+  HoldTimeMin: 'holdTimeMin',
+  HoldTimeMax: 'holdTimeMax',
+  HoldTimeAvg: 'holdTimeAvg',
+  HoldTimeMaxTs: 'holdTimeMaxTs',
   Count: 'count',
   LastStatus: 'lastStatus',
   LastTriggerTime: 'lastTriggerTime'
@@ -436,7 +678,9 @@ const flushUpdates = () => {
             coreId: 0,
             loadPercent: '--',
             executionTime: '--',
-            totalTime: '--'
+            totalTime: '--',
+            overflowCount: 0,
+            lostFrames: 0
           })
           break
         case 'task':
@@ -447,6 +691,12 @@ const flushUpdates = () => {
             executionTimeMin: '--',
             executionTimeMax: '--',
             executionTimeAvg: '--',
+            getMin: '--',
+            getMax: '--',
+            getAvg: '--',
+            rtMin: '--',
+            rtMax: '--',
+            rtAvg: '--',
             activationIntervalMin: '--',
             activationIntervalMax: '--',
             activationIntervalAvg: '--',
@@ -471,11 +721,15 @@ const flushUpdates = () => {
             callIntervalAvg: '--'
           })
           break
+        case 'spinlock':
         case 'resource':
           Object.assign(row, {
             status: '--',
             acquireCount: 0,
-            releaseCount: 0
+            releaseCount: 0,
+            holdTimeMin: '--',
+            holdTimeMax: '--',
+            holdTimeAvg: '--'
           })
           break
         case 'service':
@@ -586,7 +840,8 @@ const initializeData = () => {
       [TaskType.HOOK]: 'Hook',
       [TaskType.SPINLOCK]: 'Spinlock',
       [TaskType.LINE]: 'Line',
-      [TaskType.RUNABLE]: 'Runable'
+      [TaskType.RUNABLE]: 'Runable',
+      [TaskType.OVERFLOW]: 'Overflow'
     }
     return `${ortiId}.${map[type]}.${type}_${id}_${coreId}`
   }
@@ -609,10 +864,12 @@ const initializeData = () => {
         coreId: coreId,
         loadPercent: '--',
         executionTime: '--',
-        totalTime: '--'
+        totalTime: '--',
+        overflowCount: 0,
+        lostFrames: 0
       }
 
-      const keys = ['LoadPercent', 'TotalTime']
+      const keys = ['LoadPercent', 'TotalTime', 'OverflowCount', 'LostFrames']
       keys.forEach((xkey) => {
         bindKeys.push(`${key}.${xkey}`)
       })
@@ -632,6 +889,8 @@ const initializeData = () => {
 
           const row: any = {
             id: key,
+            coreId: taskConfig.coreId,
+            entityId: taskConfig.id,
             name: taskConfig.name,
             status: '--',
             activeCount: 0,
@@ -639,6 +898,12 @@ const initializeData = () => {
             executionTimeMin: '--',
             executionTimeMax: '--',
             executionTimeAvg: '--',
+            getMin: '--',
+            getMax: '--',
+            getAvg: '--',
+            rtMin: '--',
+            rtMax: '--',
+            rtAvg: '--',
             activationIntervalMin: '--',
             activationIntervalMax: '--',
             activationIntervalAvg: '--',
@@ -657,12 +922,22 @@ const initializeData = () => {
             'ExecutionTimeMin',
             'ExecutionTimeMax',
             'ExecutionTimeAvg',
+            'ExecutionTimeMaxTs',
+            'GetMin',
+            'GetMax',
+            'GetAvg',
+            'GetMaxTs',
+            'RtMin',
+            'RtMax',
+            'RtAvg',
+            'RtMaxTs',
             'ActivationIntervalMin',
             'ActivationIntervalMax',
             'ActivationIntervalAvg',
             'DelayTimeMin',
             'DelayTimeMax',
             'DelayTimeAvg',
+            'DelayTimeMaxTs',
             'TaskLost',
             'JitterMax',
             'JitterMin',
@@ -686,6 +961,8 @@ const initializeData = () => {
           const key = `OsTrace.${getKey(TaskType.ISR, isrConfig.id, isrConfig.coreId)}`
           const row: any = {
             id: key,
+            coreId: isrConfig.coreId,
+            entityId: isrConfig.id,
             name: isrConfig.name,
             status: '--',
             runCount: 0,
@@ -702,6 +979,7 @@ const initializeData = () => {
             'ExecutionTimeMin',
             'ExecutionTimeMax',
             'ExecutionTimeAvg',
+            'ExecutionTimeMaxTs',
             'CallIntervalMin',
             'CallIntervalMax',
             'CallIntervalAvg'
@@ -722,13 +1000,26 @@ const initializeData = () => {
         const key = `OsTrace.${getKey(TaskType.RESOURCE, resourceConfig.id, resourceConfig.coreId)}`
         const row: any = {
           id: key,
+          coreId: resourceConfig.coreId,
+          entityId: resourceConfig.id,
           name: resourceConfig.name,
           status: '--',
           acquireCount: 0,
-          releaseCount: 0
+          releaseCount: 0,
+          holdTimeMin: '--',
+          holdTimeMax: '--',
+          holdTimeAvg: '--'
         }
         resourceCategory.tableData.push(row)
-        const keys = ['Status', 'AcquireCount', 'ReleaseCount']
+        const keys = [
+          'Status',
+          'AcquireCount',
+          'ReleaseCount',
+          'HoldTimeMin',
+          'HoldTimeMax',
+          'HoldTimeAvg',
+          'HoldTimeMaxTs'
+        ]
         keys.forEach((xkey) => {
           bindKeys.push(`${key}.${xkey}`)
         })
@@ -922,5 +1213,13 @@ onUnmounted(() => {
 <style lang="scss" scoped>
 ::v-deep(.vxe-table .vxe-body--column.cell-warning) {
   background-color: var(--el-color-warning-light-3);
+}
+.jump-cell {
+  color: var(--el-color-primary);
+  text-decoration: underline;
+  cursor: pointer;
+}
+.jump-cell:hover {
+  font-weight: 600;
 }
 </style>

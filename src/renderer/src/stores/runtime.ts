@@ -18,6 +18,25 @@ export type TestTree = {
   parent?: TestTree
 }
 
+export interface OsTraceJumpTarget {
+  instance: string
+  coreId: number
+  type: number
+  id: number
+  /** Timestamp in microseconds (absolute in offline mode or relative+offset) */
+  tsUs: number
+  durationUs?: number
+  metric?: string
+  seq: number
+}
+
+export interface OsTraceSelectionSummary {
+  instance: string
+  startUs: number
+  endUs: number
+  stats?: any
+}
+
 export type RunTimeStatus = {
   testStates: {
     tData: TestTree[]
@@ -33,6 +52,8 @@ export type RunTimeStatus = {
   rearrangeWindows: boolean
   traceLinkId: string
   traceLinkIdBack: string
+  osTraceJump: OsTraceJumpTarget | null
+  osTraceSelection: OsTraceSelectionSummary | null
 }
 
 export const useRuntimeStore = defineStore('useRuntimeStore', {
@@ -48,7 +69,9 @@ export const useRuntimeStore = defineStore('useRuntimeStore', {
     globalStart: false,
     rearrangeWindows: false,
     traceLinkId: '',
-    traceLinkIdBack: ''
+    traceLinkIdBack: '',
+    osTraceJump: null,
+    osTraceSelection: null
   }),
 
   actions: {
@@ -69,6 +92,16 @@ export const useRuntimeStore = defineStore('useRuntimeStore', {
     },
     setTraceLinkIdBack(id: string) {
       this.traceLinkIdBack = id
+    },
+    setOsTraceJump(target: Omit<OsTraceJumpTarget, 'seq'> | null) {
+      if (!target) {
+        this.osTraceJump = null
+      } else {
+        this.osTraceJump = { ...target, seq: Date.now() + Math.random() }
+      }
+    },
+    setOsTraceSelection(sel: OsTraceSelectionSummary | null) {
+      this.osTraceSelection = sel
     }
   }
 })

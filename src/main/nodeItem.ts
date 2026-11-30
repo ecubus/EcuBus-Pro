@@ -1,12 +1,15 @@
 import path from 'path'
 import fs from 'fs'
 import { CanAddr, CanMessage, formatError, getTsUs, swapAddr } from './share/can'
+import { shouldDeliverCanFrameToNode } from './share/canScriptNotify'
 import { TesterInfo } from './share/tester'
 import UdsTester, {
   linApiBaudRateCtrl,
   linApiPowerCtrl,
   linApiStartSch,
   linApiStopSch,
+  LogApiCall,
+  XcpApiCall,
   pwmApiSetDuty,
   SerialApi,
   SomeipApiCall
@@ -16,9 +19,18 @@ import { XcpMaster, XcpTransport } from './xcp'
 import { openTransportFromConfig } from './xcp/openConfig'
 import { noteXcpWorkerClose, noteXcpWorkerOpen } from './xcp/presence'
 import { resolveXcpConnection, XcpConnectionConfig, XcpInlineAddr } from './share/xcpConfig'
-import { UdsLOG, VarLOG } from './log'
+import {
+  addDeviceTransport,
+  removeDeviceTransport,
+  removeDeviceTransportAsync,
+  UdsLOG,
+  VarLOG
+} from './log'
+import ascTransport from './transport/asc'
+import blfTransport from './transport/blf'
 import { applyBuffer, getRxPdu, getTxPdu, PwmBaseInfo, ServiceItem, UdsDevice } from './share/uds'
 import { findService, UDSTesterMain } from './docan/uds'
+import { forwardUdsSeqProgress } from './share/udsSeqProgress'
 import { cloneDeep } from 'lodash'
 
 import { NodeItem } from 'src/preload/data'
@@ -37,7 +49,6 @@ import { PwmBase } from './pwm'
 import { SerialBase } from './serial'
 import { SerialMessage } from './share/serial'
 import { setSignal } from './util'
-import { injectSimulateControllerError } from '../cli/rpc/lifecycle'
 import { VSomeIP_Client } from './vsomeip'
 import { SomeipMessage, SomeipMessageType, VsomeipAvailabilityInfo } from './share/someip'
 type TestTree = {
@@ -144,6 +155,7 @@ export class NodeClass {
     string,
     { master: XcpMaster; transport: XcpTransport; configId?: string }
   > = new Map()
+  private activeLogIds = new Set<string>()
   private linBaseId: string[] = []
   private canBaseId: string[] = []
   private ethBaseId: string[] = []
@@ -310,6 +322,7 @@ export class NodeClass {
       this.pool.registerHandler('pwmApi', this.pwmApi.bind(this))
       this.pool.registerHandler('serialApi', this.serialApi.bind(this))
       this.pool.registerHandler('someipApi', this.someipApi.bind(this))
+      this.pool.registerHandler('logApi', this.logApi.bind(this))
 
       //cantp
       for (const tester of Object.values(this.testers)) {
@@ -1086,41 +1099,30 @@ export class NodeClass {
       return { data: Array.from(result.data), ts: result.ts }
     }
 
-    if (op === 'injectError') {
-      const base = findCanBase(data.device)
-      if (base.info.vendor !== 'simulate') {
-        throw new Error(
-          `CAN error injection only supports simulate devices, got ${base.info.vendor}`
-        )
-      }
-      return injectSimulateControllerError({
-        errorState: String(data.errorState ?? ''),
-        txErrorCounter: data.txErrorCounter,
-        rxErrorCounter: data.rxErrorCounter
-      })
-    }
-
     throw new Error(`unknown canApi op: ${op}`)
   }
 
   /**
-   * Worker RPC: XCP-on-CAN master operations.
+   * Worker RPC: XCP master operations over CAN, UDP or TCP.
    *
    * Ops:
-   * - `createConnection` — open an {@link XcpMaster} bound to an {@link XcpCanTransport}.
+   * - `createConnection` — open an {@link XcpMaster} for a saved connection name or an inline address.
    * - `closeConnection` — dispose a previously opened connection.
    * - `command` — invoke a whitelisted {@link XcpMaster} method by name with args.
+   *
+   * CAN connections only use CAN devices attached to this node in the Network view.
    */
-  async xcpApi(data: any): Promise<any> {
+  async xcpApi(data: XcpApiCall): Promise<any> {
     const { op } = data
 
     const findCanBase = (device?: string) => {
-      if (device != undefined) {
+      const name = device?.trim()
+      if (name) {
         for (const channelId of this.canBaseId) {
           const item = this.canBaseMap.get(channelId)
-          if (item && item.info.name == device) return item
+          if (item && item.info.name == name) return item
         }
-        throw new Error(`CAN device '${device}' not found`)
+        throw new Error(`CAN device '${name}' is not attached to this node`)
       }
       if (this.canBaseId.length > 0) {
         const item = this.canBaseMap.get(this.canBaseId[0])
@@ -1148,26 +1150,44 @@ export class NodeClass {
     if (op === 'closeConnection') {
       const entry = this.xcpMasterMap.get(data.handle)
       if (!entry) throw new Error(`XCP handle '${data.handle}' not found`)
-      noteXcpWorkerClose(entry.configId)
-      entry.master.close()
       this.xcpMasterMap.delete(data.handle)
+      this.disposeXcp(entry)
       return
     }
 
     if (op === 'command') {
       const entry = this.xcpMasterMap.get(data.handle)
       if (!entry) throw new Error(`XCP handle '${data.handle}' not found`)
-      const method = data.method as string
-      if (!XCP_ALLOWED_METHODS.has(method)) {
+      const method = data.method
+      if (typeof method !== 'string' || !XCP_ALLOWED_METHODS.has(method)) {
         throw new Error(`unknown or forbidden xcp command: ${method}`)
       }
+      const args = data.args ?? []
+      if (!Array.isArray(args)) throw new Error('xcp command args must be an array')
       const fn = (entry.master as any)[method]
-      const result = await fn.apply(entry.master, data.args ?? [])
+      const result = await fn.apply(entry.master, args)
       // Normalize Buffers to plain number arrays so they survive worker RPC cleanly.
       return Buffer.isBuffer(result) ? Array.from(result) : result
     }
 
-    throw new Error(`unknown xcpApi op: ${op}`)
+    throw new Error(`unknown xcpApi op: ${(data as { op: string }).op}`)
+  }
+
+  private disposeXcp(entry: { master: XcpMaster; configId?: string }) {
+    try {
+      entry.master.close()
+    } catch (e) {
+      sysLog.warn(`close xcp connection failed: ${e}`)
+    } finally {
+      noteXcpWorkerClose(entry.configId)
+    }
+  }
+
+  /** Close every XCP handle this node's worker still holds. */
+  private closeAllXcp() {
+    const entries = [...this.xcpMasterMap.values()]
+    this.xcpMasterMap.clear()
+    for (const entry of entries) this.disposeXcp(entry)
   }
 
   private resolveSomeipClient(channel?: string): VSomeIP_Client {
@@ -1261,6 +1281,174 @@ export class NodeClass {
     }
 
     throw new Error(`unsupported someipApi op: ${(data as any).op}`)
+  }
+
+  /**
+   * Worker RPC: start/stop main-process ASC or BLF bus log recording.
+   */
+  async logApi(data: LogApiCall): Promise<any> {
+    if (data.op === 'stop') {
+      if (!data.id || !this.activeLogIds.has(data.id)) {
+        return
+      }
+      this.activeLogIds.delete(data.id)
+      await removeDeviceTransportAsync(data.id)
+      return
+    }
+
+    if (data.op === 'stopAll') {
+      const ids = [...this.activeLogIds]
+      this.activeLogIds.clear()
+      await Promise.all(ids.map((id) => removeDeviceTransportAsync(id)))
+      return
+    }
+
+    if (data.op === 'start') {
+      const rawPath = typeof data.path === 'string' ? data.path.trim() : ''
+      if (!rawPath) {
+        throw new Error('Log file path is required')
+      }
+
+      const ext = path.extname(rawPath).toLowerCase()
+      let format: 'asc' | 'blf'
+      if (data.format !== undefined) {
+        if (data.format !== 'asc' && data.format !== 'blf') {
+          throw new Error(`Unsupported log format: ${String(data.format)}. Expected 'asc' or 'blf'`)
+        }
+        if (
+          (ext === '.asc' && data.format !== 'asc') ||
+          (ext === '.blf' && data.format !== 'blf')
+        ) {
+          throw new Error(`Log file extension '${ext}' does not match format '${data.format}'`)
+        }
+        format = data.format
+      } else if (ext === '.asc') {
+        format = 'asc'
+      } else if (ext === '.blf') {
+        format = 'blf'
+      } else {
+        throw new Error(
+          `Cannot infer log format from path '${rawPath}'. Specify format ('asc' | 'blf') or use a .asc / .blf extension`
+        )
+      }
+
+      const targetPath = ext ? rawPath : `${rawPath}.${format}`
+      const resolvedPath = path.isAbsolute(targetPath)
+        ? targetPath
+        : path.resolve(this.projectPath, targetPath)
+
+      const canMethods = ['canBase', 'canError']
+      const linMethods = ['linBase', 'linError', 'linEvent']
+
+      let enableCan: boolean
+      let enableLin: boolean
+      if (format === 'blf') {
+        if (data.lin === true) {
+          throw new Error('BLF format does not support LIN logging')
+        }
+        if (data.can === false) {
+          throw new Error('BLF format requires CAN logging to be enabled')
+        }
+        enableCan = true
+        enableLin = false
+      } else {
+        if (data.can === undefined && data.lin === undefined) {
+          enableCan = true
+          enableLin = true
+        } else if (data.can !== undefined && data.lin !== undefined) {
+          enableCan = data.can
+          enableLin = data.lin
+        } else if (data.can !== undefined) {
+          enableCan = data.can
+          enableLin = !data.can
+        } else {
+          enableLin = data.lin!
+          enableCan = !data.lin!
+        }
+      }
+
+      if (!enableCan && !enableLin) {
+        throw new Error('At least one of can or lin logging must be enabled')
+      }
+
+      const methods: string[] = [...(enableCan ? canMethods : []), ...(enableLin ? linMethods : [])]
+
+      if (data.compression !== undefined) {
+        if (
+          typeof data.compression !== 'number' ||
+          !Number.isInteger(data.compression) ||
+          data.compression < -1 ||
+          data.compression > 9
+        ) {
+          throw new Error(
+            `Invalid BLF compression level: ${String(data.compression)}. Expected -1 (default) or 0-9`
+          )
+        }
+      }
+
+      const resolveDeviceId = (nameOrId: string): string | undefined => {
+        if (this.canBaseMap.has(nameOrId)) return nameOrId
+        for (const [id, base] of this.canBaseMap) {
+          if (base.info.name === nameOrId) return id
+        }
+        if (this.linBaseMap.has(nameOrId)) return nameOrId
+        for (const [id, base] of this.linBaseMap) {
+          if (base.info.name === nameOrId) return id
+        }
+        return undefined
+      }
+
+      let targetDevices: string[]
+      if (data.devices !== undefined) {
+        if (!Array.isArray(data.devices) || data.devices.length === 0) {
+          throw new Error('Log devices must be a non-empty array')
+        }
+        const resolved = new Set<string>()
+        for (const entry of data.devices) {
+          const deviceId = resolveDeviceId(entry)
+          if (!deviceId) {
+            throw new Error(`Log device '${entry}' not found`)
+          }
+          resolved.add(deviceId)
+        }
+        targetDevices = [...resolved]
+      } else {
+        const attached = [
+          ...(enableCan ? this.canBaseId : []),
+          ...(enableLin ? this.linBaseId : [])
+        ]
+        targetDevices =
+          attached.length > 0
+            ? attached
+            : [
+                ...(enableCan ? [...this.canBaseMap.keys()] : []),
+                ...(enableLin ? [...this.linBaseMap.keys()] : [])
+              ]
+      }
+
+      if (targetDevices.length === 0) {
+        const busLabel = enableCan && enableLin ? 'CAN/LIN' : enableCan ? 'CAN' : 'LIN'
+        throw new Error(`No active ${busLabel} devices available for logging`)
+      }
+
+      await fsP.mkdir(path.dirname(resolvedPath), { recursive: true })
+
+      const id =
+        format === 'blf'
+          ? addDeviceTransport(() =>
+              blfTransport(resolvedPath, targetDevices, methods, data.compression)
+            )
+          : addDeviceTransport(() => ascTransport(resolvedPath, targetDevices, methods))
+
+      this.activeLogIds.add(id)
+      return {
+        id,
+        path: resolvedPath,
+        format
+      }
+    }
+
+    throw new Error(`unsupported logApi op: ${(data as any).op}`)
   }
 
   async sendFrame(frame: CanMessage | LinMsg | SomeipMessage): Promise<number> {
@@ -1546,7 +1734,8 @@ export class NodeClass {
     }
     return 0
   }
-  async runUdsSeq(data: { name: string; device?: string }) {
+  async runUdsSeq(data: { name: string; device?: string; progressId?: number }) {
+    const onProgress = forwardUdsSeqProgress(this.pool, data.progressId)
     let targetDevice: UdsDevice | undefined
     if (this.nodeItem.channel.length > 0) {
       for (const id of this.nodeItem.channel) {
@@ -1599,7 +1788,7 @@ export class NodeClass {
           if (canBase) {
             uds.setCanBase(this.canBaseMap.get(targetDevice.canDevice.id))
             this.udsTesterMap.set(data.name, uds)
-            await uds.runSequence(seqIndex, cycle)
+            await uds.runSequence(seqIndex, cycle, onProgress)
           } else {
             throw new Error(
               `can device ${targetDevice.canDevice.vendor}-${targetDevice.canDevice.handle} not found`
@@ -1611,7 +1800,7 @@ export class NodeClass {
           if (ethBase) {
             uds.setDoip(ethBase)
             this.udsTesterMap.set(data.name, uds)
-            await uds.runSequence(seqIndex, cycle)
+            await uds.runSequence(seqIndex, cycle, onProgress)
           } else {
             throw new Error(
               `eth device ${targetDevice.ethDevice.vendor}-${targetDevice.ethDevice.device.handle} not found`
@@ -1623,7 +1812,7 @@ export class NodeClass {
           if (linBase) {
             uds.setLinBase(linBase)
             this.udsTesterMap.set(data.name, uds)
-            await uds.runSequence(seqIndex, cycle)
+            await uds.runSequence(seqIndex, cycle, onProgress)
           } else {
             throw new Error(
               `lin device ${targetDevice.linDevice.vendor}-${targetDevice.linDevice.device.handle} not found`
@@ -1639,6 +1828,17 @@ export class NodeClass {
       uds.cancel()
       this.udsTesterMap.delete(data.name)
     }
+  }
+  /**
+   * Gracefully stop the worker (allowing `Util.End` hooks to run), flush any active
+   * ASC/BLF log recordings to disk, and release all node resources.
+   */
+  async closeAsync(): Promise<void> {
+    if (this.pool) {
+      await this.pool.stop()
+    }
+    await this.logApi({ op: 'stopAll' })
+    this.close()
   }
   close() {
     if (this.pool) {
@@ -1683,11 +1883,11 @@ export class NodeClass {
       tp.close(false)
     }
     this.cantpSocketMap.clear()
-    for (const { master, configId } of this.xcpMasterMap.values()) {
-      noteXcpWorkerClose(configId)
-      master.close()
+    this.closeAllXcp()
+    for (const logId of this.activeLogIds) {
+      removeDeviceTransport(logId)
     }
-    this.xcpMasterMap.clear()
+    this.activeLogIds.clear()
     this.lintp.forEach((tp) => {
       tp.close(false)
     })
@@ -1742,7 +1942,9 @@ export class NodeClass {
       this.log?.scriptMsg(e.toString(), getTsUs(), 'error')
     }
     if ('msgType' in frame) {
-      if (frame.msgType.uuid != this.nodeItem.id) {
+      // IA TX is logged as can-frame with no node uuid, so OnSignal sees it like an RX frame.
+      // A script's own output() is stamped with this node id and is not echoed back.
+      if (shouldDeliverCanFrameToNode(frame, this.nodeItem.id)) {
         void this.pool?.triggerCanFrame(frame).catch(reportAsyncError)
       }
     } else if ('dir' in frame) {

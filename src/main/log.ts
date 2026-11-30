@@ -77,7 +77,8 @@ const instanceFormat = format((info, opts: any) => {
   return info
 })
 const externalTransport: { id: string; t: () => Transport }[] = []
-const deviceTransport: { id: string; devices: string[]; logger: Logger }[] = []
+const deviceTransport: { id: string; devices: string[]; logger: Logger; transport: Transport }[] =
+  []
 export function addTransport(t: () => Transport): string {
   const id = v4()
   externalTransport.push({ id, t })
@@ -88,7 +89,7 @@ export function addDeviceTransport(t: () => Transport): string {
   const transport = t()
   const devices = (transport as Transport & { devices?: string[] }).devices ?? []
   const logger = createLogger({ transports: [transport] })
-  deviceTransport.push({ id, devices, logger })
+  deviceTransport.push({ id, devices, logger, transport })
   return id
 }
 
@@ -100,12 +101,36 @@ export function removeDeviceTransport(id: string) {
   }
 }
 
+export async function removeDeviceTransportAsync(id: string): Promise<void> {
+  const index = deviceTransport.findIndex((t) => t.id == id)
+  if (index == -1) {
+    return
+  }
+  const [target] = deviceTransport.splice(index, 1)
+  // Allow any already-queued entries in the logger stream to reach the transport before closing
+  await new Promise<void>((resolve) => setImmediate(resolve))
+  target.logger.close()
+  const transport = target.transport as Transport & { waitForClose?: () => Promise<void> }
+  if (typeof transport.waitForClose === 'function') {
+    await transport.waitForClose()
+  }
+}
+
+export async function removeAllDeviceTransportsAsync(): Promise<void> {
+  const ids = deviceTransport.map((t) => t.id)
+  await Promise.all(ids.map((id) => removeDeviceTransportAsync(id)))
+}
+
 class DeviceTransportRouter extends Transport {
   constructor() {
     super({ level: 'debug' })
   }
 
   log(info: any, callback: () => void) {
+    if (deviceTransport.length === 0) {
+      callback()
+      return
+    }
     const message = typeof info.message === 'object' ? info.message : undefined
     const deviceId = message?.deviceId
 
@@ -122,7 +147,7 @@ class DeviceTransportRouter extends Transport {
 }
 
 function getDeviceTransportRouters(): Transport[] {
-  return deviceTransport.length > 0 ? [new DeviceTransportRouter()] : []
+  return [new DeviceTransportRouter()]
 }
 export function removeTransport(id: string) {
   const index = externalTransport.findIndex((t) => t.id == id)
@@ -941,6 +966,15 @@ export class ReplayLOG {
     if (this.closeFlag) return
     this.log.error({
       method: 'replayError',
+      replayId: this.replayId,
+      data: { msg }
+    })
+  }
+
+  warn(msg: string) {
+    if (this.closeFlag) return
+    this.log.warn({
+      method: 'replayWarn',
       replayId: this.replayId,
       data: { msg }
     })

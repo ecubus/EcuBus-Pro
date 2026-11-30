@@ -25,22 +25,28 @@ import {
 } from '../docan/uds'
 import {
   CAN_ID_TYPE,
-  CanDB,
   CanInterAction,
-  Message as CanDbMessage,
   Signal as CanSignal,
   formatError,
   getTsUs,
   swapAddr,
   CanMessage
 } from '../share/can'
+import { buildCanInterPayload, interactionPayloadLength } from '../share/canIaData'
+import { ASC_END, ASC_EOL, formatAscHeader, formatCanError, formatCanMessage } from '../share/asc'
 import { CAN_SOCKET, CanBase } from '../docan/base'
 import { CAN_TP, TpError } from '../docan/cantp'
 import { getParamBuffer, getTxPdu, UdsAddress, UdsDevice } from '../share/uds'
 import { TesterInfo } from '../share/tester'
 import log from 'electron-log'
 import Transport from 'winston-transport'
-import { addDeviceTransport, removeDeviceTransport, UdsLOG, VarLOG } from '../log'
+import {
+  addDeviceTransport,
+  removeAllDeviceTransportsAsync,
+  removeDeviceTransportAsync,
+  UdsLOG,
+  VarLOG
+} from '../log'
 import { clientTcp, DOIP, getEthDevices } from './../doip'
 import { EthAddr, EthBaseInfo } from '../share/doip'
 import { createPwmDevice, getValidPwmDevices, PwmBase } from '../pwm'
@@ -65,9 +71,10 @@ import { LinMode } from '../share/lin'
 import { LIN_TP } from '../dolin/lintp'
 import { TpError as LinTpError } from '../dolin/lintp'
 
-import { getMessageData } from 'src/renderer/src/database/dbc/calc'
+import { linkRawHexToSignals, writePeriodRowEncode } from 'src/renderer/src/database/dbc/calc'
 import { NodeClass } from '../nodeItem'
-import { getJsPath } from '../util'
+import { isRunnableScriptNode } from '../share/nodeEnable'
+import { getJsPath, onCanSignalChanged } from '../util'
 import UdsTester from '../workerClient'
 import { serviceDetail } from '../uds/service'
 import { getAllSysVar } from '../share/sysVar'
@@ -85,7 +92,6 @@ import {
 
 import TraceItem from '../ostrace/item'
 import { startPlugins, stopPlugins } from './plugin'
-import { setProjectSimulateCount } from 'src/cli/rpc/lifecycle'
 import { resetXcpWorkerPresence } from '../xcp/presence'
 import Replay, { ReplayReader } from '../replay'
 import { BlfReader } from '../replay/blfReader'
@@ -200,7 +206,7 @@ ipcMain.handle('ipc-run-test', async (event, ...arg) => {
   const last = testMap.get(test.id)
   if (last) {
     try {
-      last.close()
+      await last.closeAsync()
     } catch (err) {
       null
     }
@@ -235,7 +241,7 @@ ipcMain.handle('ipc-run-test', async (event, ...arg) => {
   } catch (err: any) {
     null
   }
-  node.close()
+  await node.closeAsync()
 })
 ipcMain.handle('ipc-get-test-report', async (event, ...arg) => {
   const testId = arg[0] as string
@@ -250,8 +256,8 @@ ipcMain.handle('ipc-stop-test', async (event, ...arg) => {
   const testId = arg[0] as string
   const worker = testMap.get(testId)
   if (worker) {
-    worker.close()
     testMap.delete(testId)
+    await worker.closeAsync()
   }
 })
 
@@ -310,6 +316,7 @@ interface Subscription {
 
 interface NodeItemA {
   close: () => void
+  closeAsync?: () => Promise<void>
 }
 
 const canBaseMap = new Map<string, CanBase>()
@@ -414,6 +421,15 @@ async function globalStart(
         const canDevice = device.canDevice
         activeKey = canDevice.name
         const canBase = openCanDevice(canDevice)
+        if (canBase?.ready) {
+          try {
+            await waitForStart(canBase.ready, signal)
+            signal.throwIfAborted()
+          } catch (error) {
+            canBase.close()
+            throw error
+          }
+        }
 
         sysLog.info(`start can device ${canDevice.vendor}-${canDevice.handle} success`)
         if (canBase) {
@@ -708,7 +724,7 @@ async function globalStart(
   for (const key in data.nodes) {
     signal.throwIfAborted()
     const node = data.nodes[key]
-    if (node.isTest) {
+    if (!isRunnableScriptNode(node)) {
       continue
     }
     const nodeItem = new NodeClass(node, projectInfo.path, projectInfo.name)
@@ -754,9 +770,6 @@ async function globalStart(
     data.tester,
     signal
   )
-  signal.throwIfAborted()
-  const simulateCount = [...canBaseMap.values()].filter((b) => b.info.vendor === 'simulate').length
-  await setProjectSimulateCount(simulateCount)
   signal.throwIfAborted()
   canBaseMap.forEach((base) => {
     base.resetStartTs?.()
@@ -818,10 +831,8 @@ ipcMain.handle('ipc-global-start', async (event, ...arg) => {
 
     logQ.signalSession = arg[2]
     global.dataSet = data
-    for (const t of exTransportList) {
-      removeDeviceTransport(t)
-    }
-    exTransportList.splice(0, exTransportList.length)
+    const prevTransports = exTransportList.splice(0, exTransportList.length)
+    await Promise.all(prevTransports.map((t) => removeDeviceTransportAsync(t)))
 
     //can signal as proxy
     Object.values(global.dataSet.database.can).forEach((db) => {
@@ -884,12 +895,12 @@ ipcMain.handle('ipc-global-start', async (event, ...arg) => {
       if (v.value) {
         const parentName: string[] = []
 
-        // 递归查找所有父级名称
+        // 閫掑綊鏌ユ壘鎵€鏈夌埗绾у悕绉?
         let currentVar = v
         while (currentVar.parentId) {
           const parent = vars[currentVar.parentId]
           if (parent) {
-            parentName.unshift(parent.name) // 将父级名称添加到数组开头
+            parentName.unshift(parent.name) // 灏嗙埗绾у悕绉版坊鍔犲埌鏁扮粍寮€澶?
             currentVar = parent
           } else {
             break
@@ -981,109 +992,119 @@ interface timerType {
 const timerMap = new Map<string, timerType>()
 const someipPeriodMap = new Map<string, { clientKey: string }>()
 
-export function globalStop(emit = false) {
-  startController?.abort(new Error('Measurement start cancelled'))
-  trackEvent('app_stop')
-  stopPlugins()
-  //clear all replay
-  replayMap.forEach((value) => {
-    value.stop()
-  })
-  replayMap.clear()
-  //clear all timer
-  clearTimeout(timer)
-  udsTesterMap.forEach((value) => {
-    value.close()
-  })
-  udsTesterMap.clear()
+let globalStopPromise: Promise<void> | undefined
 
-  timerMap.forEach((value) => {
-    if (value.timer) {
-      clearTimeout(value.timer)
-    }
-    if (value.taskId) {
-      value.socket.stopPeriodSend?.(value.taskId)
-    }
-    value.socket.close()
-  })
-  timerMap.clear()
-  someipPeriodMap.forEach((value, key) => {
-    const client = someipMap.get(value.clientKey)
-    if (client) {
-      void client.stopPeriodicMessage(key)
-    }
-  })
-  someipPeriodMap.clear()
-
-  //testMap
-  testMap.forEach((value) => {
-    value.close()
-  })
-  testMap.clear()
-  // Queued with the next start so the port is free before listen.
-  void setProjectSimulateCount(0)
-  canBaseMap.forEach((value) => {
-    value.close()
-    sysLog.info(`stop can device ${value.info.vendor}-${value.info.handle}`)
-  })
-  canBaseMap.clear()
-
-  schMap.clear()
-  // ethBaseMap.clear()
-  linBaseMap.forEach((value) => {
-    value.stopSch()
-    value.close()
-  })
-  linBaseMap.clear()
-  pwmBaseMap.forEach((value) => {
-    value.close()
-  })
-  pwmBaseMap.clear()
-  serialBaseMap.forEach((value) => {
-    value.close()
-    sysLog.info(`stop serial device ${value.info.vendor}-${value.info.device.handle}`)
-  })
-  serialBaseMap.clear()
-
-  nodeMap.forEach((value) => {
-    value.close()
-  })
-  nodeMap.clear()
-  // Worker XCP transports are closed with their node. Clear any leftover presence.
-  resetXcpWorkerPresence()
-  cantps.forEach((value) => {
-    value.close()
-  })
-  cantps = []
-
-  doips.forEach((value) => {
-    value.close()
-  })
-  doips = []
-
-  someipMap.forEach((e) => {
-    e.stop()
-  })
-  stopRouterCounter()
-  someipMap.clear()
-
-  ortiMap.forEach((value) => {
-    value.close()
-  })
-  ortiMap.clear()
-
-  for (const t of exTransportList) {
-    removeDeviceTransport(t)
+export function globalStop(emit = false): Promise<void> {
+  if (globalStopPromise) {
+    return globalStopPromise
   }
-  exTransportList.splice(0, exTransportList.length)
-
-  if (emit) {
-    BrowserWindow.getAllWindows().forEach((win) => {
-      win.webContents.send('ipc-global-stop')
+  globalStopPromise = (async () => {
+    startController?.abort(new Error('Measurement start cancelled'))
+    trackEvent('app_stop')
+    stopPlugins()
+    //clear all replay
+    replayMap.forEach((value) => {
+      value.stop()
     })
-  }
+    replayMap.clear()
+    //clear all timer
+    clearTimeout(timer)
+    udsTesterMap.forEach((value) => {
+      value.close()
+    })
+    udsTesterMap.clear()
 
-  monitor?.disable()
+    timerMap.forEach((value) => {
+      if (value.timer) {
+        clearTimeout(value.timer)
+      }
+      if (value.taskId) {
+        value.socket.stopPeriodSend?.(value.taskId)
+      }
+      value.socket.close()
+    })
+    timerMap.clear()
+    someipPeriodMap.forEach((value, key) => {
+      const client = someipMap.get(value.clientKey)
+      if (client) {
+        void client.stopPeriodicMessage(key)
+      }
+    })
+    someipPeriodMap.clear()
+
+    // Snapshot and gracefully close all test/script nodes so Util.End() runs and active loggers flush to disk
+    const testsToClose = [...testMap.values()]
+    testMap.clear()
+    const nodesToClose = [...nodeMap.values()]
+    nodeMap.clear()
+    await Promise.allSettled([
+      ...testsToClose.map((value) => value.closeAsync()),
+      ...nodesToClose.map((value) =>
+        value.closeAsync ? value.closeAsync() : Promise.resolve(value.close())
+      )
+    ])
+    // Worker XCP transports are closed with their node. Clear any leftover presence.
+    resetXcpWorkerPresence()
+
+    canBaseMap.forEach((value) => {
+      value.close()
+      sysLog.info(`stop can device ${value.info.vendor}-${value.info.handle}`)
+    })
+    canBaseMap.clear()
+
+    schMap.clear()
+    // ethBaseMap.clear()
+    linBaseMap.forEach((value) => {
+      value.stopSch()
+      value.close()
+    })
+    linBaseMap.clear()
+    pwmBaseMap.forEach((value) => {
+      value.close()
+    })
+    pwmBaseMap.clear()
+    serialBaseMap.forEach((value) => {
+      value.close()
+      sysLog.info(`stop serial device ${value.info.vendor}-${value.info.device.handle}`)
+    })
+    serialBaseMap.clear()
+
+    cantps.forEach((value) => {
+      value.close()
+    })
+    cantps = []
+
+    doips.forEach((value) => {
+      value.close()
+    })
+    doips = []
+
+    someipMap.forEach((e) => {
+      e.stop()
+    })
+    stopRouterCounter()
+    someipMap.clear()
+
+    ortiMap.forEach((value) => {
+      value.close()
+    })
+    ortiMap.clear()
+
+    exTransportList.splice(0, exTransportList.length)
+    await removeAllDeviceTransportsAsync()
+
+    if (emit) {
+      BrowserWindow.getAllWindows().forEach((win) => {
+        win.webContents.send('ipc-global-stop')
+      })
+    }
+
+    monitor?.disable()
+  })().finally(() => {
+    globalStopPromise = undefined
+  })
+
+  return globalStopPromise
 }
 
 ipcMain.handle('ipc-global-stop', async (event, ...arg) => {
@@ -1218,56 +1239,12 @@ ipcMain.on('ipc-pwm-set-duty', async (event, ...arg) => {
   }
 })
 
-function getLenByDlc(dlc: number, canFd: boolean) {
-  const map: Record<number, number> = {
-    0: 0,
-    1: 1,
-    2: 2,
-    3: 3,
-    4: 4,
-    5: 5,
-    6: 6,
-    7: 7,
-    8: 8,
-    9: 8,
-    10: 8,
-    11: 8,
-    12: 8,
-    13: 8,
-    14: 8,
-    15: 8
-  }
-  const mapFd: Record<number, number> = {
-    0: 0,
-    1: 1,
-    2: 2,
-    3: 3,
-    4: 4,
-    5: 5,
-    6: 6,
-    7: 7,
-    8: 8,
-    9: 12,
-    10: 16,
-    11: 20,
-    12: 24,
-    13: 32,
-    14: 48,
-    15: 64
-  }
-  if (canFd) {
-    return mapFd[dlc] || 0
-  } else {
-    return map[dlc] || 0
-  }
-}
 ipcMain.on('ipc-send-can', (event, ...arg) => {
   const ia = arg[0] as CanInterAction
 
   const canBase = canBaseMap.get(ia.channel)
   if (canBase) {
     const fd = ia.type.includes('fd')
-    const len = getLenByDlc(ia.dlc, fd)
     if (fd) {
       if (canBase.info.canfd == false) {
         sysLog.error(`can device ${canBase.info.vendor}-${canBase.info.handle} not enable canfd`)
@@ -1289,22 +1266,8 @@ ipcMain.on('ipc-send-can', (event, ...arg) => {
         name: ia.name
       }
     )
-    let b: Buffer = Buffer.alloc(len)
-    let db: CanDB | undefined
-    let message: CanDbMessage | undefined
-    if (ia.database) {
-      db = global.dataSet.database.can[ia.database]
-      if (db) {
-        message = db.messages.find((msg) => msg.id == parseInt(ia.id, 16))
-        if (message) {
-          b = getMessageData(message)
-        }
-      }
-    } else {
-      for (const [index, d] of ia.data.entries()) {
-        b[index] = parseInt(d, 16)
-      }
-    }
+    // Decode the row into DBC signals, then send the encode so the bus matches both editors.
+    const b = linkedPayload(ia)
 
     socket
       .write(b)
@@ -1325,42 +1288,44 @@ ipcMain.on('ipc-send-can', (event, ...arg) => {
 //     return info
 // })
 
-function send(id: string, send: boolean): Buffer | null {
-  const item = timerMap.get(id)
-  if (!item) return null
-  let db: CanDB | undefined
-  let message: CanDbMessage | undefined
-  if (item.ia.database) {
-    db = global.dataSet.database.can[item.ia.database]
-    if (db) {
-      message = db.messages.find((msg) => msg.id == parseInt(item.ia.id, 16))
+function runWithoutPeriodRefresh(fn: () => void) {
+  deferPeriodRefresh++
+  try {
+    fn()
+  } finally {
+    deferPeriodRefresh--
+    if (deferPeriodRefresh === 0) {
+      const ids = [...deferredPeriodIds]
+      deferredPeriodIds.clear()
+      for (const pending of ids) refreshPeriodPayload(pending)
     }
   }
+}
 
-  if (message) {
-    const data = getMessageData(message)
-    if (send) {
-      item.socket.write(data).catch(() => {
-        null
-      })
-    } else {
-      return data
-    }
-  } else {
-    const len = getLenByDlc(item.ia.dlc, item.ia.type.includes('fd'))
-    const b = Buffer.alloc(len)
-    for (const [index, d] of item.ia.data.entries()) {
-      b[index] = parseInt(d, 16)
-    }
-    if (send) {
-      item.socket.write(b).catch(() => {
-        null
-      })
-    } else {
-      return b
-    }
-  }
-  return null
+/** Decode ia.data into DBC signals and return the canonical payload those signals encode. */
+function linkedPayload(ia: CanInterAction): Buffer {
+  const db = ia.database ? global.dataSet.database.can[ia.database] : undefined
+  if (!db) return buildCanInterPayload(ia)
+  let canonical: string[] | undefined
+  runWithoutPeriodRefresh(() => {
+    canonical = linkRawHexToSignals(
+      db,
+      parseInt(ia.id, 16),
+      ia.data,
+      interactionPayloadLength(ia.dlc, ia.type.includes('fd'))
+    )
+  })
+  if (!canonical) return buildCanInterPayload(ia)
+  ia.data = canonical
+  return buildCanInterPayload(ia)
+}
+
+function send(id: string) {
+  const item = timerMap.get(id)
+  if (!item) return
+  item.socket.write(buildCanInterPayload(item.ia)).catch(() => {
+    null
+  })
 }
 ipcMain.on('ipc-update-can-signal', (event, ...arg) => {
   const dbName = arg[0] as string
@@ -1380,19 +1345,57 @@ ipcMain.on('ipc-update-can-signal', (event, ...arg) => {
     }
   }
 })
-export function refreshCanPeriodData(messageId: number) {
-  for (const [index, d] of timerMap.entries()) {
-    if (parseInt(d.ia.id, 16) == messageId) {
-      if (d.socket.changePeriodData) {
-        const data = send(index, false)
-        if (data && data.compare(d.data!) != 0) {
-          d.socket.changePeriodData(d.taskId!, data)
-          d.data = data
-        }
-      }
-    }
+function pushPeriodPayload(item: timerType, data: Buffer) {
+  const changed = !item.data || data.compare(item.data) != 0
+  item.data = data
+  if (changed && item.taskId && item.socket.changePeriodData) {
+    item.socket.changePeriodData(item.taskId, data)
   }
 }
+
+const deferredPeriodIds = new Set<number>()
+let deferPeriodRefresh = 0
+
+function refreshPeriodPayload(messageId: number) {
+  for (const [, d] of timerMap.entries()) {
+    if (parseInt(d.ia.id, 16) != messageId) continue
+    const db = d.ia.database ? global.dataSet.database.can[d.ia.database] : undefined
+    const message = db?.messages.find((msg) => msg.id == parseInt(d.ia.id, 16))
+    if (!message) continue
+    // Signal edits, raw edits, and setSignal all end as signal values. The row
+    // payload follows that encode so the next interval tick matches the editors.
+    writePeriodRowEncode(d.ia, message)
+    pushPeriodPayload(d, buildCanInterPayload(d.ia))
+  }
+}
+
+export function refreshCanPeriodData(messageId: number) {
+  if (deferPeriodRefresh > 0) {
+    deferredPeriodIds.add(messageId)
+    return
+  }
+  refreshPeriodPayload(messageId)
+}
+
+// Script setSignal does not rely on the measurement-start signal Proxy.
+onCanSignalChanged((messageId) => {
+  refreshCanPeriodData(messageId)
+})
+
+ipcMain.on(
+  'ipc-sync-can-message-signals',
+  (event, dbName: string, id: number, signals: CanSignal[]) => {
+    const db = global.dataSet.database.can[dbName]
+    const message = db?.messages.find((msg) => msg.id === id)
+    if (!message || !Array.isArray(signals)) return
+    runWithoutPeriodRefresh(() => {
+      for (const signal of signals) {
+        const target = message.signals.find((item) => item.name === signal.name)
+        if (target) Object.assign(target, signal)
+      }
+    })
+  }
+)
 
 ipcMain.on('ipc-update-can-period', (event, ...arg) => {
   const id = arg[0] as string
@@ -1401,6 +1404,7 @@ ipcMain.on('ipc-update-can-period', (event, ...arg) => {
   const item = timerMap.get(id)
   if (item) {
     item.ia = ia
+    pushPeriodPayload(item, linkedPayload(item.ia))
   }
 })
 ipcMain.on('ipc-send-can-period', (event, ...arg) => {
@@ -1440,18 +1444,13 @@ ipcMain.on('ipc-send-can-period', (event, ...arg) => {
         timer.socket.stopPeriodSend?.(timer.taskId)
       }
       timer.socket.close()
+      timerMap.delete(id)
     }
     let taskId: string | undefined
     let newTimer: NodeJS.Timeout | undefined
-    let dataSent: Buffer | null = null
+    // Link raw bytes to signals before the first tick so interval and hardware periods match.
+    const dataSent: Buffer | null = linkedPayload(ia)
     if (socket.startPeriodSend) {
-      dataSent = send(id, false)
-      if (dataSent == undefined) {
-        dataSent = Buffer.alloc(getLenByDlc(ia.dlc, fd))
-        for (const [index, d] of ia.data.entries()) {
-          dataSent[index] = parseInt(d, 16)
-        }
-      }
       const initMsg: CanMessage = {
         id: parseInt(ia.id, 16),
         name: ia.name,
@@ -1468,7 +1467,7 @@ ipcMain.on('ipc-send-can-period', (event, ...arg) => {
       taskId = socket.startPeriodSend(initMsg, ia.trigger.period || 10)
     } else {
       newTimer = setInterval(() => {
-        send(id, true)
+        send(id)
       }, ia.trigger.period || 10)
     }
 
@@ -1697,7 +1696,8 @@ type TraceFileFrame = {
   ts: number
   id: number
   dir: string
-  msgType: { idType: string; brs: boolean; canfd: boolean; remote: boolean }
+  msgType: { idType: string; brs: boolean; canfd: boolean; remote: boolean; esi?: boolean }
+  dlc?: number
   data: number[]
   isError?: boolean
 }
@@ -1745,8 +1745,10 @@ ipcMain.handle(
           idType: frame.msgType.idType,
           brs: frame.msgType.brs,
           canfd: frame.msgType.canfd,
-          remote: frame.msgType.remote
+          remote: frame.msgType.remote,
+          esi: frame.msgType.esi
         },
+        dlc: frame.dlc,
         data: Array.from(frame.data),
         isError: frame.isError
       })
@@ -1785,6 +1787,26 @@ ipcMain.handle(
     }
   }
 )
+
+// Export every frame of an opened trace file, keeping its channels and measurement start
+ipcMain.handle('ipc-trace-file-export-asc', async (_event, sessionId: string): Promise<string> => {
+  const session = traceFileSessions.get(sessionId)
+  if (!session) throw new Error('Session not found')
+
+  const start = session.measurementStartTimeMs > 0 ? session.measurementStartTimeMs : Date.now()
+  const lines = [formatAscHeader(new Date(start))]
+  for (const frame of session.frames) {
+    const seconds = frame.ts / 1000_000
+    if (frame.isError) {
+      lines.push(formatCanError(frame.channel, seconds))
+    } else {
+      const msg = { ...frame, data: Buffer.from(frame.data) } as CanMessage
+      lines.push(formatCanMessage(msg, frame.channel, seconds))
+    }
+  }
+  lines.push(ASC_END, '')
+  return lines.join(ASC_EOL)
+})
 
 ipcMain.handle('ipc-trace-file-close', async (_event, sessionId: string) => {
   traceFileSessions.delete(sessionId)

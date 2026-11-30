@@ -13,6 +13,7 @@ import { TestEvent } from 'node:test/reporters'
 import { UdsAddress } from './share/uds'
 import { SomeipMessage } from 'nodeCan/someip'
 import { VsomeipAvailabilityInfo } from './share/someip'
+import type { XcpInlineAddr } from './share/xcpConfig'
 import { error } from 'electron-log'
 import fs from 'fs'
 
@@ -31,17 +32,18 @@ type HandlerMap = {
       | { method: 'setVar'; name: string; value: number | number[] | string }
       | { method: 'setVars'; vars: Array<{ name: string; value: number | number[] | string }> }
   ) => void
-  runUdsSeq: (data: { name: string; device?: string }) => void
+  runUdsSeq: (data: { name: string; device?: string; progressId?: number }) => void
   stopUdsSeq: (data: { name: string; device?: string }) => void
   linApi: (
     data: linApiStartSch | linApiStopSch | linApiPowerCtrl | linApiBaudRateCtrl
   ) => void | Promise<number> | Promise<void>
   pwmApi: (data: pwmApiSetDuty) => void
   canApi: (data: any) => Promise<any>
-  xcpApi: (data: any) => Promise<any>
+  xcpApi: (data: XcpApiCall) => Promise<any>
   pluginEvent: (data: { name: string; data: any }) => void
   serialApi: (data: SerialApi) => Promise<number>
   someipApi: (data: SomeipApiCall) => Promise<any>
+  logApi: (data: LogApiCall) => Promise<any>
 }
 
 /** Device-bound serial write request from a script node to {@link NodeClass.serialApi}. */
@@ -124,6 +126,47 @@ export type SomeipApiCall =
       timeout: number
     }
 
+/** Payload from worker log script helpers to {@link NodeClass.logApi}. */
+export type LogApiCall =
+  | {
+      op: 'start'
+      path: string
+      format?: 'asc' | 'blf'
+      devices?: string[]
+      can?: boolean
+      lin?: boolean
+      compression?: number
+    }
+  | {
+      op: 'stop'
+      id: string
+    }
+  | {
+      op: 'stopAll'
+    }
+
+/** Payload from worker XCP script helpers to {@link NodeClass.xcpApi}. */
+export type XcpApiCall =
+  | {
+      op: 'createConnection'
+      /** Saved connection name. */
+      name?: string
+      /** Inline CAN / UDP / TCP address. */
+      addr?: XcpInlineAddr
+      /** CAN device name override. */
+      device?: string
+    }
+  | {
+      op: 'closeConnection'
+      handle: string
+    }
+  | {
+      op: 'command'
+      handle: string
+      method: string
+      args?: unknown[]
+    }
+
 type EventHandlerMap = {
   [K in keyof HandlerMap]: HandlerMap[K]
 }
@@ -142,6 +185,7 @@ export interface TestData {
 export default class UdsTester {
   worker: Worker
   selfStop = false
+  private stopping = false
   log: UdsLOG
   testEvents: TestEvent[] = []
   getInfoPromise?: { resolve: (v: any[]) => void; reject: (e: any) => void }
@@ -558,30 +602,36 @@ export default class UdsTester {
     })
   }
   async stop(error = false) {
-    if (this.selfStop) {
+    if (this.selfStop || this.stopping) {
       return // 避免重复调用
     }
 
-    this.selfStop = true
+    this.stopping = true
 
     globalThis.keyEvent?.off('keydown', this.cb)
     globalThis.varEvent?.off('update', this.varCb)
     if (this.getInfoPromise) {
       this.getInfoPromise.reject(new Error('worker terminated'))
     }
-    const pList = []
     if (!error) {
-      // 尝试优雅地结束worker
-      pList.push(this.workerEmit('__end', []))
+      // 尝试优雅地结束worker（必须在 selfStop = true 之前发送，否则 workerEmit 会直接短路）
+      let timer: NodeJS.Timeout | undefined
+      const timeoutPromise = new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, 5000)
+        timer.unref?.()
+      })
+      try {
+        await Promise.any([this.workerEmit('__end', []), timeoutPromise])
+      } catch (e) {
+        null
+      } finally {
+        if (timer) {
+          clearTimeout(timer)
+        }
+      }
     }
-    pList.push(new Promise((resolve) => setTimeout(resolve, 1000)))
 
-    // 任意一个promise完成就结束
-    try {
-      await Promise.any(pList)
-    } catch (e) {
-      null
-    }
+    this.selfStop = true
 
     try {
       await this.worker.terminate()

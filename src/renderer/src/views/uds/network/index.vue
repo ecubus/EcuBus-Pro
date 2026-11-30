@@ -98,6 +98,7 @@ import {
   Node as UdsNode,
   Replay as UdsReplay,
   XcpNode,
+  getCeilInstance,
   getCeilInstanceAs
 } from './udsView'
 import { useGlobalStart } from '@r/stores/runtime'
@@ -1126,6 +1127,7 @@ watchEffect(() => {
       if (dataBase.nodes[key].isTest) {
         udsView.changeName(key, dataBase.nodes[key].name)
       }
+      getCeilInstance(key)?.setEnable(!dataBase.nodes[key].disabled)
     }
     //check link
     for (const from of Object.keys(dataBase.ia)) {

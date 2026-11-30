@@ -42,6 +42,7 @@ EcuBus-Pro是商业汽车诊断工具（如`CAN-OE`）的开源替代品。它�
   - **VECTOR**: CAN、CAN-FD、LIN
   - **SLCAN**: CAN、CAN-FD [详情](https://app.whyengineer.com/zh/docs/um/can/can.html#slcan-special)
   - **GS_USB (CANDLE)**: CAN、CAN-FD [详情](https://app.whyengineer.com/zh/docs/um/can/can.html#gs-usb)
+  - **CANsub**: CAN、CAN-FD [详情](https://app.whyengineer.com/zh/docs/um/can/can.html#cansub)
 - 🛠️ 全面的诊断功能
   - **诊断协议**: CAN/CAN-FD、DoIP、LIN
 - 🌐 **SOME/IP**: SOME/IP协议支持 - [详情](https://app.whyengineer.com/zh/docs/um/someip/index.html)

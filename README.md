@@ -42,6 +42,7 @@ EcuBus-Pro is an open-source alternative to commercial automotive diagnostic too
   - **VECTOR**: CAN, CAN-FD, LIN
   - **SLCAN**: CAN, CAN-FD [Detail](https://app.whyengineer.com/docs/um/can/can.html#slcan-special)
   - **GS_USB (CANDLE)**: CAN, CAN-FD [Detail](https://app.whyengineer.com/docs/um/can/can.html#gs-usb)
+  - **CANsub**: CAN, CAN-FD [Detail](https://app.whyengineer.com/docs/um/can/can.html#cansub)
 - 🛠️ Comprehensive diagnostic capabilities
   - **Diagnostic Protocols**: CAN/CAN-FD, DoIP, LIN
 - 🌐 **SOME/IP**: SOME/IP protocol support - [Details](https://app.whyengineer.com/docs/um/someip/index.html)

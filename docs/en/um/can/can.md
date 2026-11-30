@@ -17,6 +17,7 @@ Supported Hardware:
 | VECTOR | CAN, CAN-FD |
 | SLCAN | CAN, CAN-FD |
 | Renode | CAN, CAN-FD — External Control client for a Renode CANHub |
+| CANsub | CAN, CAN-FD — CSS Electronics CANsub.2 / CANsub.4 over USB or Ethernet |
 
 ## Renode
 
@@ -31,6 +32,12 @@ can_external: CAN.CANExternalControlBus @ sysbus
 emulation CreateExternalControlServer "server" 1234
 connector Connect sysbus.can_external canHub
 ```
+
+## CANsub
+
+The CANsub device connects to a CSS Electronics [CANsub.2](https://www.csselectronics.com/products/can-fd-usb-interface-ethernet-cansub-2) or [CANsub.4](https://www.csselectronics.com/products/can-bus-interface-usb-ethernet-cansub-4) through its REST API and WebSocket stream, over USB or Ethernet. No driver is needed.
+
+Set `Host` to the device address: `<device id>-usb.local` over USB, or the hostname or IP over Ethernet. `Device` selects the channel (the CANsub.2 has CAN1 and CAN2). The CAN clock is 80 MHz. Timestamps come from the device, and a transmitted frame is reported once the device confirms it. A channel serves one client at a time, so disconnect it in webCAN or other tools first.
 
 ## SLCAN Special
 

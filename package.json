@@ -18,17 +18,20 @@
         "vector",
         "slcan",
         "ecubus",
-        "candle"
+        "candle",
+        "cansub"
       ],
       "linux": [
         "simulate",
         "renode",
-        "slcan"
+        "slcan",
+        "cansub"
       ],
       "darwin": [
         "simulate",
         "renode",
-        "slcan"
+        "slcan",
+        "cansub"
       ]
     }
   },
@@ -74,6 +77,7 @@
     "prepare": "husky"
   },
   "dependencies": {
+    "@csselectronics/node-client": "^0.2.0",
     "@electron-toolkit/preload": "^3.0.0",
     "@electron-toolkit/utils": "^3.0.0",
     "@element-plus/icons-vue": "^2.3.1",

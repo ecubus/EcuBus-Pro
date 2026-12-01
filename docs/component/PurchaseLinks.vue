@@ -3,7 +3,7 @@
     <h3 class="purchase-title">Purchase EcuBus LinCable</h3>
     <p class="purchase-subtitle">Choose your preferred platform to purchase LinCable</p>
 
-    <div class="purchase-options">
+    <div class="purchase-options purchase-options-domestic">
       <div class="purchase-option">
         <div class="platform-info">
           <div class="platform-icon taobao">
@@ -30,9 +30,14 @@
           在淘宝购买
         </a>
       </div>
+    </div>
+
+    <h4 class="intl-section-title">国际链接</h4>
+    <p class="intl-section-subtitle">International purchase links</p>
+    <div class="purchase-options purchase-options-intl">
       <div class="purchase-option">
         <div class="platform-info">
-          <div class="platform-icon aliexpress">
+          <div class="platform-icon tindie">
             <svg width="32" height="32" viewBox="0 0 24 24" fill="currentColor">
               <path
                 d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-2 15l-5-5 1.41-1.41L10 14.17l7.59-7.59L19 8l-9 9z"
@@ -40,20 +45,21 @@
             </svg>
           </div>
           <div class="platform-details">
-            <h4>AliExpress</h4>
-            <p>Global shipping available</p>
+            <h4>Tindie</h4>
+            <p>International marketplace</p>
           </div>
         </div>
-        <button class="purchase-button aliexpress-button disabled" disabled>
+        <a
+          href="https://www.tindie.com/products/frankiezeng0/ecubus-lincable-v2-usb-c-to-lin-adapter/"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="purchase-button tindie-button"
+        >
           <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor">
             <path d="M10 6L8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z" />
           </svg>
-          Buy on AliExpress
-        </button>
-        <div class="intl-note">
-          Coming soon. For inquiries, please
-          <a href="/docs/about/contact.html" target="_blank">contact EcuBus</a>.
-        </div>
+          Buy on Tindie
+        </a>
       </div>
     </div>
 
@@ -160,8 +166,35 @@
   background: linear-gradient(135deg, #ff6b35 0%, #f7931e 100%);
 }
 
-.platform-icon.aliexpress {
-  background: linear-gradient(135deg, #ff6b35 0%, #f7931e 100%);
+.platform-icon.tindie {
+  background: linear-gradient(135deg, #14b8a6 0%, #0d9488 100%);
+}
+
+.intl-section-title {
+  font-size: 18px;
+  font-weight: 600;
+  color: #1e293b;
+  margin: 24px 0 4px 0;
+  text-align: center;
+}
+
+.intl-section-subtitle {
+  font-size: 14px;
+  color: #64748b;
+  margin: 0 0 20px 0;
+  text-align: center;
+}
+
+.purchase-options-domestic {
+  grid-template-columns: 1fr;
+  max-width: 400px;
+  margin-bottom: 8px;
+}
+
+.purchase-options-intl {
+  grid-template-columns: 1fr;
+  max-width: 400px;
+  margin-bottom: 0;
 }
 
 .platform-details h4 {
@@ -225,23 +258,14 @@
   box-shadow: 0 4px 12px rgba(255, 107, 53, 0.3);
 }
 
-.aliexpress-button {
-  background: linear-gradient(135deg, #ff6b35 0%, #f7931e 100%);
+.tindie-button {
+  background: linear-gradient(135deg, #14b8a6 0%, #0d9488 100%);
 }
 
-.aliexpress-button:hover {
-  background: linear-gradient(135deg, #e55a2b 0%, #e0851a 100%);
+.tindie-button:hover {
+  background: linear-gradient(135deg, #0d9488 0%, #0f766e 100%);
   transform: translateY(-1px);
-  box-shadow: 0 4px 12px rgba(255, 107, 53, 0.3);
-}
-
-.disabled {
-  opacity: 0.5;
-  cursor: not-allowed !important;
-  pointer-events: none;
-  background: #cbd5e1 !important;
-  color: #64748b !important;
-  border: none !important;
+  box-shadow: 0 4px 12px rgba(13, 148, 136, 0.3);
 }
 
 .purchase-features {
@@ -261,18 +285,6 @@
 
 .feature svg {
   color: #059669;
-}
-
-.intl-note {
-  margin-top: 10px;
-  font-size: 13px;
-  color: #f59e42;
-  text-align: center;
-}
-.intl-note a {
-  color: #3b82f6;
-  text-decoration: underline;
-  font-weight: 600;
 }
 
 @media (min-width: 1200px) {
@@ -407,11 +419,6 @@
     font-size: 14px;
     border-radius: 8px;
   }
-
-  .intl-note {
-    font-size: 12px;
-    margin-top: 8px;
-  }
 }
 
 @media (max-width: 360px) {
@@ -459,8 +466,12 @@
     border: 1px solid #2d3748 !important;
   }
   .purchase-title,
-  .purchase-subtitle {
+  .purchase-subtitle,
+  .intl-section-title {
     color: #f1f5f9 !important;
+  }
+  .intl-section-subtitle {
+    color: #a0aec0 !important;
   }
   .purchase-option {
     background: #181a20 !important;
@@ -495,8 +506,12 @@
   border: 1px solid #2d3748 !important;
 }
 .dark .purchase-title,
-.dark .purchase-subtitle {
+.dark .purchase-subtitle,
+.dark .intl-section-title {
   color: #f1f5f9 !important;
+}
+.dark .intl-section-subtitle {
+  color: #a0aec0 !important;
 }
 .dark .purchase-option {
   background: #181a20 !important;

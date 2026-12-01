@@ -61,31 +61,6 @@
           Buy on Tindie
         </a>
       </div>
-      <div class="purchase-option">
-        <div class="platform-info">
-          <div class="platform-icon aliexpress">
-            <svg width="32" height="32" viewBox="0 0 24 24" fill="currentColor">
-              <path
-                d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-2 15l-5-5 1.41-1.41L10 14.17l7.59-7.59L19 8l-9 9z"
-              />
-            </svg>
-          </div>
-          <div class="platform-details">
-            <h4>AliExpress</h4>
-            <p>Global shipping available</p>
-          </div>
-        </div>
-        <button class="purchase-button aliexpress-button disabled" disabled>
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor">
-            <path d="M10 6L8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z" />
-          </svg>
-          Buy on AliExpress
-        </button>
-        <div class="intl-note">
-          Coming soon. For inquiries, please
-          <a href="/docs/about/contact.html" target="_blank">contact EcuBus</a>.
-        </div>
-      </div>
     </div>
 
     <!-- <div class="purchase-features">
@@ -191,10 +166,6 @@
   background: linear-gradient(135deg, #ff6b35 0%, #f7931e 100%);
 }
 
-.platform-icon.aliexpress {
-  background: linear-gradient(135deg, #ff6b35 0%, #f7931e 100%);
-}
-
 .platform-icon.tindie {
   background: linear-gradient(135deg, #14b8a6 0%, #0d9488 100%);
 }
@@ -221,6 +192,8 @@
 }
 
 .purchase-options-intl {
+  grid-template-columns: 1fr;
+  max-width: 400px;
   margin-bottom: 0;
 }
 
@@ -285,16 +258,6 @@
   box-shadow: 0 4px 12px rgba(255, 107, 53, 0.3);
 }
 
-.aliexpress-button {
-  background: linear-gradient(135deg, #ff6b35 0%, #f7931e 100%);
-}
-
-.aliexpress-button:hover {
-  background: linear-gradient(135deg, #e55a2b 0%, #e0851a 100%);
-  transform: translateY(-1px);
-  box-shadow: 0 4px 12px rgba(255, 107, 53, 0.3);
-}
-
 .tindie-button {
   background: linear-gradient(135deg, #14b8a6 0%, #0d9488 100%);
 }
@@ -303,15 +266,6 @@
   background: linear-gradient(135deg, #0d9488 0%, #0f766e 100%);
   transform: translateY(-1px);
   box-shadow: 0 4px 12px rgba(13, 148, 136, 0.3);
-}
-
-.disabled {
-  opacity: 0.5;
-  cursor: not-allowed !important;
-  pointer-events: none;
-  background: #cbd5e1 !important;
-  color: #64748b !important;
-  border: none !important;
 }
 
 .purchase-features {
@@ -331,18 +285,6 @@
 
 .feature svg {
   color: #059669;
-}
-
-.intl-note {
-  margin-top: 10px;
-  font-size: 13px;
-  color: #f59e42;
-  text-align: center;
-}
-.intl-note a {
-  color: #3b82f6;
-  text-decoration: underline;
-  font-weight: 600;
 }
 
 @media (min-width: 1200px) {
@@ -476,11 +418,6 @@
     padding: 12px 18px;
     font-size: 14px;
     border-radius: 8px;
-  }
-
-  .intl-note {
-    font-size: 12px;
-    margin-top: 8px;
   }
 }
 

@@ -525,6 +525,9 @@ const clipboard = ref<{
 }>({ type: null, data: null })
 
 const xcpOpen = ref(new Set<string>())
+let unsubXcpStatus: (() => void) | undefined
+let isUnmounted = false
+const trackedDeviceMeta = new Map<string, { type: string; name: string }>()
 
 // Context menu state
 const contextMenu = ref<{
@@ -915,10 +918,12 @@ onMounted(() => {
   loading.value = true
   window.logBus.on('replayStop', replayCallback)
   window.logBus.on('replayProgress', replayCallback)
-  window.electron.ipcRenderer.on('xcp-connection-status', onXcpStatus)
+  unsubXcpStatus = window.electron.ipcRenderer.on('xcp-connection-status', onXcpStatus)
   window.electron.ipcRenderer
     .invoke('ipc-xcp-get-status')
-    .then((rows: XcpConnectionStatus[]) => applyXcpOpen(rows ?? []))
+    .then((rows: XcpConnectionStatus[]) => {
+      if (!isUnmounted) applyXcpOpen(rows ?? [])
+    })
     .catch(() => undefined)
   window.jQuery('#networkShift').resizable({
     handles: 'e',
@@ -1102,15 +1107,32 @@ watchEffect(() => {
               item.channel.splice(index, 1)
             }
           }
+          //clear device reference in xcp
+          const deletedMeta = trackedDeviceMeta.get(el.getId())
+          trackedDeviceMeta.delete(el.getId())
+          if (deletedMeta && dataBase.xcp) {
+            for (const cfg of Object.values(dataBase.xcp)) {
+              const matchesType =
+                (deletedMeta.type === 'can' && cfg.transport === 'can') ||
+                (deletedMeta.type === 'eth' && cfg.transport !== 'can')
+              if (matchesType && cfg.device === deletedMeta.name) {
+                cfg.device = ''
+              }
+            }
+          }
         }
       }
     }
     for (const key of Object.keys(dataBase.devices)) {
       udsView.addDevice(key, dataBase.devices[key])
       if (dataBase.devices[key].type == 'can' && dataBase.devices[key].canDevice) {
-        udsView.changeName(key, dataBase.devices[key].canDevice.name)
+        const newName = dataBase.devices[key].canDevice.name
+        updateXcpDeviceOnRename(key, 'can', newName)
+        udsView.changeName(key, newName)
       } else if (dataBase.devices[key].type == 'eth' && dataBase.devices[key].ethDevice) {
-        udsView.changeName(key, dataBase.devices[key].ethDevice.name)
+        const newName = dataBase.devices[key].ethDevice.name
+        updateXcpDeviceOnRename(key, 'eth', newName)
+        udsView.changeName(key, newName)
       } else if (dataBase.devices[key].type == 'lin' && dataBase.devices[key].linDevice) {
         udsView.changeName(key, dataBase.devices[key].linDevice.name)
       } else if (dataBase.devices[key].type == 'someip' && dataBase.devices[key].someipDevice) {
@@ -1209,13 +1231,35 @@ watchEffect(() => {
   }
 })
 
-function applyXcpOpen(rows: XcpConnectionStatus[]) {
-  xcpOpen.value = new Set(rows.filter((row) => row.open).map((row) => row.id))
+function updateXcpDeviceOnRename(id: string, type: 'can' | 'eth', newName: string) {
+  const prev = trackedDeviceMeta.get(id)
+  if (prev && prev.type === type && prev.name && prev.name !== newName && dataBase.xcp) {
+    for (const cfg of Object.values(dataBase.xcp)) {
+      const matchesType =
+        (type === 'can' && cfg.transport === 'can') || (type === 'eth' && cfg.transport !== 'can')
+      if (matchesType && cfg.device === prev.name) {
+        cfg.device = newName
+      }
+    }
+  }
+  trackedDeviceMeta.set(id, { type, name: newName })
+}
+
+function refreshXcpOpen() {
   for (const key of Object.keys(dataBase.xcp ?? {})) {
     const cell = udsView.ceilMap.get(key)
     if (cell instanceof XcpNode) cell.setOpen(xcpOpen.value.has(key))
   }
 }
+
+function applyXcpOpen(rows: XcpConnectionStatus[]) {
+  xcpOpen.value = new Set(rows.filter((row) => row.open).map((row) => row.id))
+}
+
+watch([xcpOpen, () => Object.keys(dataBase.xcp ?? {}).join('|'), initDone], () => {
+  if (!initDone.value) return
+  refreshXcpOpen()
+})
 
 function syncXcp() {
   const xcp = dataBase.xcp ?? {}
@@ -1235,14 +1279,19 @@ function syncXcp() {
       if (to !== deviceId) udsView.removeLink(key, to)
     }
     if (deviceId && dataBase.devices[deviceId]) udsView.addLink(key, deviceId)
-    const cell = udsView.ceilMap.get(key)
-    if (cell instanceof XcpNode) cell.setOpen(xcpOpen.value.has(key))
   }
 }
 
 function buildView() {
+  trackedDeviceMeta.clear()
   for (const key of Object.keys(dataBase.devices)) {
     udsView.addDevice(key, dataBase.devices[key])
+    const dev = dataBase.devices[key]
+    if (dev.type === 'can' && dev.canDevice?.name) {
+      trackedDeviceMeta.set(key, { type: 'can', name: dev.canDevice.name })
+    } else if (dev.type === 'eth' && dev.ethDevice?.name) {
+      trackedDeviceMeta.set(key, { type: 'eth', name: dev.ethDevice.name })
+    }
   }
   for (const key of Object.keys(dataBase.ia)) {
     udsView.addIg(key, dataBase.ia[key])
@@ -1577,12 +1626,14 @@ function fitPater() {
 }
 
 onUnmounted(() => {
+  isUnmounted = true
   udsView.clear()
   layout.off(`max:network`, fitPater)
   paper.remove()
   window.logBus.off('replayStop', replayCallback)
   window.logBus.off('replayProgress', replayCallback)
-  window.electron.ipcRenderer.removeListener('xcp-connection-status', onXcpStatus)
+  unsubXcpStatus?.()
+  unsubXcpStatus = undefined
   document.removeEventListener('keydown', handleKeyboardEvent)
 })
 </script>

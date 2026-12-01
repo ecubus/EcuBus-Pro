@@ -166,8 +166,8 @@ export const useProjectStore = defineStore('project', {
                 markRaw(rdata.data.database.can[key])
               }
             }
-            if (rdata.data?.xcp) rdata.data.xcp = normalizeXcpProject(rdata.data.xcp)
             assign(ss, rdata.data)
+            ss.xcp = normalizeXcpProject(ss.xcp)
             upgradeLegacyPanels(ss)
           })
           this.project = rdata.project
@@ -237,8 +237,8 @@ export const useProjectStore = defineStore('project', {
                   delete rdata.data.database.can
                 }
 
-                if (rdata.data?.xcp) rdata.data.xcp = normalizeXcpProject(rdata.data.xcp)
                 merge(ss, rdata.data)
+                ss.xcp = normalizeXcpProject(ss.xcp)
                 upgradeLegacyPanels(ss)
 
                 if (canData) {

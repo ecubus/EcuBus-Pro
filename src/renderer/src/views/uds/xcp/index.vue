@@ -45,13 +45,19 @@
     </div>
     <div :id="`${winKey}Shift`" class="shift" />
     <div class="right">
-      <xcpConfig v-if="activeTree" :index="activeTree.id" :height="h" @change="nodeChange" />
+      <xcpConfig
+        v-if="activeTree"
+        :key="activeTree.id"
+        :index="activeTree.id"
+        :height="h"
+        @change="nodeChange"
+      />
     </div>
   </div>
 </template>
 
 <script lang="ts" setup>
-import { nextTick, onMounted, ref, toRef, watch } from 'vue'
+import { inject, nextTick, onMounted, onUnmounted, ref, toRef, watch } from 'vue'
 import { Icon } from '@iconify/vue'
 import { ElMessageBox } from 'element-plus'
 import circlePlusFilled from '@iconify/icons-ep/circle-plus-filled'
@@ -61,6 +67,7 @@ import { useDataStore } from '@r/stores/data'
 import { useGlobalStart } from '@r/stores/runtime'
 import { defaultXcpConnection, type XcpTransportKind } from 'nodeCan/xcpConfig'
 import i18next from 'i18next'
+import type { Layout } from '../layout'
 import xcpConfig from './config.vue'
 
 const props = defineProps<{ height: number; width: number; editIndex?: string }>()
@@ -71,6 +78,7 @@ const leftWidth = ref(200)
 const treeRef = ref()
 const db = useDataStore()
 const globalStart = useGlobalStart()
+const layout = inject<Layout | undefined>('layout', undefined)
 if (!db.xcp) db.xcp = {}
 
 interface TreeNode {
@@ -83,13 +91,15 @@ interface TreeNode {
 
 const tData = ref<TreeNode[]>([])
 const activeTree = ref<TreeNode>()
+let pendingSelectId: string | undefined
 
 function nodeClick(data: TreeNode, node: { parent?: { data?: { append?: boolean } } }) {
   if (activeTree.value?.id === data.id) return
-  activeTree.value = undefined
-  nextTick(() => {
-    if (node.parent?.data?.append === true) activeTree.value = data
-  })
+  if (node.parent?.data?.append === true) {
+    activeTree.value = data
+  } else {
+    activeTree.value = undefined
+  }
 }
 
 function nodeChange(id: string, name: string) {
@@ -111,7 +121,6 @@ function removeConnection(data: TreeNode) {
   )
     .then(() => {
       delete db.xcp![data.id]
-      treeRef.value?.remove(data.id)
       if (activeTree.value?.id === data.id) activeTree.value = undefined
     })
     .catch(() => {
@@ -132,20 +141,8 @@ function uniqueName(type: XcpTransportKind): string {
 function addConnection(node: TreeNode) {
   const id = v4()
   const name = uniqueName(node.type)
+  pendingSelectId = id
   db.xcp![id] = defaultXcpConnection({ id, name, transport: node.type })
-  treeRef.value?.append(
-    {
-      label: name,
-      append: false,
-      id,
-      type: node.type
-    },
-    node.id
-  )
-  nextTick(() => {
-    activeTree.value = treeRef.value?.getNode(id)?.data
-    treeRef.value?.setCurrentKey(id)
-  })
 }
 
 function buildTree() {
@@ -188,6 +185,14 @@ function selectId(id?: string) {
   return true
 }
 
+function onWinShow(win: { id?: string; options?: { params?: Record<string, unknown> } }) {
+  if (win?.id !== winKey) return
+  const editId = win.options?.params?.['edit-index']
+  if (typeof editId === 'string' && editId) {
+    nextTick(() => selectId(editId))
+  }
+}
+
 onMounted(() => {
   window.jQuery(`#${winKey}Shift`).resizable({
     handles: 'e',
@@ -197,10 +202,15 @@ onMounted(() => {
     maxWidth: 400,
     minWidth: 150
   })
+  layout?.on('show', onWinShow)
   buildTree()
   nextTick(() => {
     if (!selectId(props.editIndex)) selectFirst()
   })
+})
+
+onUnmounted(() => {
+  layout?.off('show', onWinShow)
 })
 
 watch(
@@ -216,10 +226,13 @@ watch(
       .map((item) => `${item.id}:${item.name}:${item.transport}`)
       .join('|'),
   () => {
-    const current = activeTree.value?.id
+    const target = pendingSelectId ?? activeTree.value?.id
+    pendingSelectId = undefined
     buildTree()
     nextTick(() => {
-      if (!selectId(current)) selectId(props.editIndex)
+      if (target && selectId(target)) return
+      activeTree.value = undefined
+      treeRef.value?.setCurrentKey(undefined)
     })
   }
 )

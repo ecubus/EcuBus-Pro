@@ -1,8 +1,5 @@
 /**
  * Shared XCP-on-CAN test slave and session assertions.
- *
- * Used by both the in-process `simulate` backend tests and the SocketCAN tests
- * so the command/response vectors stay identical across transports.
  */
 import { expect, it } from 'vitest'
 import { CAN_SOCKET, CanBase } from 'src/main/docan/base'
@@ -19,16 +16,27 @@ export const xcpCanMsgType: CanMsgType = {
   remote: false
 }
 
+export interface StartXcpSlaveOptions {
+  cmdId?: number
+  respId?: number
+  msgType?: CanMsgType
+  onRequest?: (data: Buffer) => void
+}
+
 /**
- * Minimal simulated XCP slave: reads command frames on CMD_ID and writes canned
- * responses on RESP_ID.
+ * Minimal simulated XCP slave: reads command frames on cmdId and writes canned
+ * responses on respId.
  */
-export function startXcpSlave(base: CanBase): () => void {
-  const reqSock = new CAN_SOCKET(base, XCP_CMD_ID, xcpCanMsgType)
-  const respSock = new CAN_SOCKET(base, XCP_RESP_ID, xcpCanMsgType)
+export function startXcpSlave(base: CanBase, opts: StartXcpSlaveOptions = {}): () => void {
+  const cmdId = opts.cmdId ?? XCP_CMD_ID
+  const respId = opts.respId ?? XCP_RESP_ID
+  const msgType = opts.msgType ?? xcpCanMsgType
+  const reqSock = new CAN_SOCKET(base, cmdId, msgType)
+  const respSock = new CAN_SOCKET(base, respId, msgType)
   let running = true
 
   const handle = (req: Buffer): Buffer => {
+    opts.onRequest?.(req)
     const pid = req[0]
     switch (pid) {
       case 0xff: // CONNECT -> resources + INTEL byte order, MAX_CTO 255, MAX_DTO 1500
@@ -74,7 +82,7 @@ export function startXcpSlave(base: CanBase): () => void {
 }
 
 export function defineXcpCanSessionTests(getMaster: () => XcpMaster) {
-  it('CONNECT negotiates slave properties over CAN', async () => {
+  it.sequential('CONNECT negotiates slave properties over CAN', async () => {
     const res = await getMaster().connect()
     expect(res.maxCto).toBe(255)
     expect(res.maxDto).toBe(1500)
@@ -82,22 +90,22 @@ export function defineXcpCanSessionTests(getMaster: () => XcpMaster) {
     expect(getMaster().slaveProperties.byteOrder).toBe(0) // INTEL
   })
 
-  it('GET_STATUS round-trips over CAN', async () => {
+  it.sequential('GET_STATUS round-trips over CAN', async () => {
     const status = await getMaster().getStatus()
     expect(status.resourceProtectionStatus.pgm).toBe(true)
     expect(status.sessionConfigurationId).toBe(0)
   })
 
-  it('SHORT_UPLOAD returns slave memory over CAN', async () => {
+  it.sequential('SHORT_UPLOAD returns slave memory over CAN', async () => {
     const data = await getMaster().shortUpload(4, 0x1000, 0)
     expect(Array.from(data)).toEqual([1, 2, 3, 4])
   })
 
-  it('SET_MTA acknowledges over CAN', async () => {
+  it.sequential('SET_MTA acknowledges over CAN', async () => {
     await expect(getMaster().setMta(0x12345678, 0)).resolves.toBeInstanceOf(Buffer)
   })
 
-  it('DISCONNECT completes over CAN', async () => {
+  it.sequential('DISCONNECT completes over CAN', async () => {
     await expect(getMaster().disconnect()).resolves.toBeInstanceOf(Buffer)
     expect(getMaster().connected).toBe(false)
   })

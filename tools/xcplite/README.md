@@ -1,42 +1,43 @@
 # XCPlite integration
 
 [XCPlite](https://github.com/vectorgrp/XCPlite) (Vector, MIT) is an XCP slave used to test
-EcuBus-Pro's XCP master. It speaks **XCP-on-Ethernet only** (UDP or TCP). It has no CAN
-transport and no public hook a CAN adapter can register, so this tree does not patch it.
+EcuBus-Pro's XCP master. It speaks **XCP-on-Ethernet only** (UDP or TCP); `XcpUdpTransport`
+and `XcpTcpTransport` drive the stock examples, tests, and the dedicated `ecubus_slave`
+harness.
 
-Two ways the same `XcpMaster` reaches it:
-
-1. **UDP or TCP.** `XcpUdpTransport` / `XcpTcpTransport` talk to the stock examples and tests.
-2. **Simulate CAN-FD over JSON-RPC.** The XCP master (and a GUI/worker script) stays on the
-   project simulate device. `XcpliteCanBridge` (test-only) does not open `SIMULATE_CAN` itself.
-   It connects to the TCP JSON-RPC listener that starts when that device is open
-   (`setProjectSimulateCount`, default `127.0.0.1:17320`) and joins a free handle with
-   `Can.Init` / `Can.SetControllerMode` / `Can.Write` / `Can.MainFunction_Read`. Each XCP
-   packet is one CAN-FD frame. CONNECT's `MAX_CTO` / `MAX_DTO` are clamped to 64.
+XCPlite's transport layer is not patched (it has no CAN transport). The only local patch is
+`patches/c_demo-server-status.patch`, which `build.sh` applies idempotently after fetching
+the pinned commit to avoid a startup race where `examples/c_demo` checks
+`XcpEthServerStatus()` before its transmit thread marks itself running.
 
 Addresses for the suite come from `test/xcp/a2lParse.ts`. That reader is test-only.
 The application does not parse A2L files or load a seed & key DLL. `XcpGetSeed` and
 `XcpUnlock` remain as plain protocol commands.
 
 Sources are fetched by `tools/xcplite/build.sh` (pinned commit, see the script) into
-`tools/xcplite/upstream/`, which is gitignored. They are not part of the Electron bundle.
-The MIT notice is `tools/xcplite/UPSTREAM_LICENSE`.
+`tools/xcplite/upstream/`, which is gitignored. Neither `tools/` nor `test/` is packaged
+into the Electron app (`electron-builder.yml`). The MIT notice is
+`tools/xcplite/UPSTREAM_LICENSE`.
+
+## Platform support
+
+This harness is **Linux/macOS-only**. Building requires `bash`, `git`, `cmake`, a C/C++
+toolchain with libstdc++ (`g++` or `libstdc++-dev` on Linux; Xcode CLT on macOS), and
+`libatomic` on Linux.
 
 ## Build and test
 
 ```bash
 npm run xcplite:build          # or: bash tools/xcplite/build.sh
-npm run test -- --run test/xcp
+ECUBUS_RUN_XCPLITE=1 npm run test -- --run test/xcp/xcpXcplite.test.ts
 ```
 
-Needs a C++ toolchain with libstdc++ (`g++` or `libstdc++-dev`) and `libatomic`.
-The vitest file `test/xcp/xcpXcplite.test.ts` builds XCPlite if it is missing, then drives
-every XCPlite program that is an XCP slave. `test/xcp/scripts/xcplite-can.ts` is a user
-script compiled against `resources/lib/js` (run `npm run worker:js` after worker API changes).
+- `ECUBUS_RUN_XCPLITE=1` is required to enable `test/xcp/xcpXcplite.test.ts`. Without it,
+  the suite is skipped so Windows, offline, and CI test runs do not require native builds.
+- `test/xcp/xcpXcplite.test.ts` never invokes `build.sh` or fetches from the network; run
+  `npm run xcplite:build` beforehand.
+- Set `XCPLITE_REPORT_DIR=/path/to/dir` if you want the suite to write
+  `xcplite-report.json` and `xcplite-report.md` after the run.
 
 `PROGRAM_START` is rejected by XCPlite (programming and seed/key are compiled out). The
 suite records that as unsupported.
-
-`examples/c_demo` checks `XcpEthServerStatus()` before its transmit thread has marked
-itself running, then exits. `patches/c_demo-server-status.patch` waits briefly for that
-flag. `build.sh` applies the patch after fetching the pinned commit.

@@ -93,6 +93,7 @@ import {
 import TraceItem from '../ostrace/item'
 import { startPlugins, stopPlugins } from './plugin'
 import { resetXcpWorkerPresence } from '../xcp/presence'
+import { closeActiveXcpProbes } from './xcp'
 import Replay, { ReplayReader } from '../replay'
 import { BlfReader } from '../replay/blfReader'
 import { AscReader } from '../replay/ascReader'
@@ -234,7 +235,12 @@ ipcMain.handle('ipc-run-test', async (event, ...arg) => {
     serialBaseMap,
     testers
   )
-  await node.start(testControl)
+  try {
+    await node.start(testControl)
+  } catch (err) {
+    await node.closeAsync().catch(() => undefined)
+    throw err
+  }
   testMap.set(test.id, node)
   try {
     await node.getTestInfo()
@@ -720,6 +726,9 @@ async function globalStart(
     replayMap.set(key, replayItem)
   }
 
+  // Set startTs before script nodes run Util.Init so early logs get relative timestamps.
+  global.startTs = getTsUs()
+
   //nodes
   for (const key in data.nodes) {
     signal.throwIfAborted()
@@ -808,8 +817,6 @@ async function globalStart(
       lastTs = now
     }, 200)
   }
-
-  global.startTs = getTsUs()
 }
 
 const exTransportList: string[] = []
@@ -1043,6 +1050,7 @@ export function globalStop(emit = false): Promise<void> {
         value.closeAsync ? value.closeAsync() : Promise.resolve(value.close())
       )
     ])
+    closeActiveXcpProbes()
     // Worker XCP transports are closed with their node. Clear any leftover presence.
     resetXcpWorkerPresence()
 

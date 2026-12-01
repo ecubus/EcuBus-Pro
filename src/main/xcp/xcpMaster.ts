@@ -74,6 +74,10 @@ export class XcpMaster {
     supportsSlaveBlockMode: false
   }
   connected = false
+  /** Maximum block size (MAX_BS) reported by GET_COMM_MODE_INFO, 0 if unknown. */
+  private maxBs = 0
+  /** Number of packets sent in the current master block transfer. */
+  private blockPacketCount = 0
 
   constructor(transport: XcpTransport, timeout = 1000) {
     this.transport = transport
@@ -84,29 +88,51 @@ export class XcpMaster {
     return this.slaveProperties.byteOrder
   }
 
+  private get ag(): P.AddressGranularity {
+    return this.slaveProperties.addressGranularity
+  }
+
   /** Bytes per address element from the CONNECT address granularity. */
   private elementSize(): number {
-    switch (this.slaveProperties.addressGranularity) {
-      case P.AddressGranularity.WORD:
-        return 2
-      case P.AddressGranularity.DWORD:
-        return 4
-      default:
-        return 1
+    return P.addressGranularitySize(this.ag)
+  }
+
+  private validateUploadCount(count: number, cmdName: string): void {
+    if (!Number.isInteger(count) || count < 0 || count > 255) {
+      throw new Error(`XCP ${cmdName} count must be an integer from 0 to 255, got ${count}`)
+    }
+    const gran = this.elementSize()
+    const maxElements = Math.floor((this.slaveProperties.maxCto - gran) / gran)
+    if (count > maxElements) {
+      throw new Error(
+        `XCP ${cmdName} count ${count} exceeds MAX_CTO (${this.slaveProperties.maxCto}) for address granularity ${gran} (max ${maxElements} elements)`
+      )
+    }
+  }
+
+  private validatePacketLength(packet: Buffer, cmdName: string): void {
+    if (packet.length > this.slaveProperties.maxCto) {
+      throw new Error(
+        `XCP ${cmdName} packet length ${packet.length} exceeds MAX_CTO (${this.slaveProperties.maxCto})`
+      )
     }
   }
 
   /**
-   * Keep only the bytes the command asked for.
+   * Keep only the bytes the command asked for, skipping the `AG - 1` alignment
+   * bytes that follow the RES PID for WORD / DWORD address granularity.
    * CAN and CAN-FD frames are padded up to the DLC, so the raw response is
    * longer than the XCP payload.
    */
   private trimUpload(payload: Buffer, count: number): Buffer {
-    const bytes = count * this.elementSize()
-    if (payload.length < bytes) {
-      throw new Error(`XCP upload shorter than requested (${payload.length} < ${bytes})`)
+    const gran = this.elementSize()
+    const align = gran - 1
+    const bytes = count * gran
+    const needed = align + bytes
+    if (payload.length < needed) {
+      throw new Error(`XCP upload shorter than requested (${payload.length} < ${needed})`)
     }
-    return Buffer.from(payload.subarray(0, bytes))
+    return Buffer.from(payload.subarray(align, needed))
   }
 
   private async request(packet: Buffer): Promise<Buffer> {
@@ -130,6 +156,8 @@ export class XcpMaster {
       supportsSlaveBlockMode: parsed.commModeBasic.slaveBlockMode
     }
     this.connected = true
+    this.maxBs = 0
+    this.blockPacketCount = 0
     return parsed
   }
 
@@ -138,6 +166,7 @@ export class XcpMaster {
     const resp = await this.request(P.buildDisconnect())
     const payload = P.checkResponse(resp)
     this.connected = false
+    this.blockPacketCount = 0
     return Buffer.from(payload)
   }
 
@@ -161,7 +190,9 @@ export class XcpMaster {
   /** GET_COMM_MODE_INFO: optional communication modes and timing. */
   async getCommModeInfo(): Promise<P.GetCommModeInfoResponse> {
     const resp = await this.request(P.buildGetCommModeInfo())
-    return P.parseGetCommModeInfoResponse(resp)
+    const parsed = P.parseGetCommModeInfoResponse(resp)
+    this.maxBs = parsed.maxBs
+    return parsed
   }
 
   /** GET_VERSION: protocol and transport layer versions. */
@@ -221,6 +252,7 @@ export class XcpMaster {
 
   /** UPLOAD: read `count` elements starting at the current MTA. */
   async upload(count: number): Promise<Buffer> {
+    this.validateUploadCount(count, 'UPLOAD')
     const resp = await this.request(P.buildUpload(count))
     return this.trimUpload(P.checkResponse(resp), count)
   }
@@ -231,12 +263,17 @@ export class XcpMaster {
    */
   async uploadBytes(totalBytes: number): Promise<Buffer> {
     const gran = this.elementSize()
-    if (totalBytes < 0 || totalBytes % gran !== 0) {
+    if (!Number.isInteger(totalBytes) || totalBytes < 0 || totalBytes % gran !== 0) {
       throw new Error(
         `upload length ${totalBytes} is not a multiple of address granularity ${gran}`
       )
     }
-    const maxElements = Math.max(1, Math.floor((this.slaveProperties.maxCto - 1) / gran))
+    const maxElements = Math.min(255, Math.floor((this.slaveProperties.maxCto - gran) / gran))
+    if (maxElements < 1) {
+      throw new Error(
+        `MAX_CTO (${this.slaveProperties.maxCto}) is too small for address granularity ${gran}`
+      )
+    }
     const parts: Buffer[] = []
     let left = totalBytes / gran
     while (left > 0) {
@@ -249,6 +286,7 @@ export class XcpMaster {
 
   /** SHORT_UPLOAD: read `count` elements from an explicit address in one command. */
   async shortUpload(count: number, address: number, addressExtension = 0): Promise<Buffer> {
+    this.validateUploadCount(count, 'SHORT_UPLOAD')
     const resp = await this.request(P.buildShortUpload(count, address, addressExtension, this.bo))
     return this.trimUpload(P.checkResponse(resp), count)
   }
@@ -271,23 +309,119 @@ export class XcpMaster {
     return Buffer.from(P.checkResponse(resp))
   }
 
+  private async sendBlockStart(
+    cmdName: string,
+    totalElements: number,
+    data: number[] | Buffer,
+    build: (n: number, d: Buffer, ag: P.AddressGranularity) => Buffer
+  ): Promise<Buffer> {
+    const d = Buffer.from(data as number[])
+    const gran = this.elementSize()
+    if (d.length % gran !== 0) {
+      throw new Error(
+        `XCP ${cmdName} payload length ${d.length} is not a multiple of address granularity ${gran}`
+      )
+    }
+    const elementsInPacket = d.length / gran
+    if (
+      !Number.isInteger(totalElements) ||
+      totalElements < elementsInPacket ||
+      totalElements > 255
+    ) {
+      throw new Error(
+        `XCP ${cmdName} element count must be an integer from ${elementsInPacket} to 255, got ${totalElements}`
+      )
+    }
+    const packet = build(totalElements, d, this.ag)
+    this.validatePacketLength(packet, cmdName)
+    if (totalElements > elementsInPacket) {
+      if (this.maxBs > 0 && this.maxBs < 2) {
+        throw new Error(`XCP ${cmdName} block mode exceeds slave MAX_BS (${this.maxBs})`)
+      }
+      this.blockPacketCount = 1
+      await this.transport.send(packet)
+      return Buffer.alloc(0)
+    }
+    this.blockPacketCount = 0
+    const resp = await this.request(packet)
+    return Buffer.from(P.checkResponse(resp))
+  }
+
+  private async sendBlockNext(
+    cmdName: string,
+    remainingBlockLength: number,
+    data: number[] | Buffer,
+    build: (rem: number, d: Buffer, ag: P.AddressGranularity) => Buffer
+  ): Promise<Buffer> {
+    const d = Buffer.from(data as number[])
+    const gran = this.elementSize()
+    if (d.length % gran !== 0) {
+      throw new Error(
+        `XCP ${cmdName} payload length ${d.length} is not a multiple of address granularity ${gran}`
+      )
+    }
+    const elementsInPacket = d.length / gran
+    if (
+      !Number.isInteger(remainingBlockLength) ||
+      remainingBlockLength < elementsInPacket ||
+      remainingBlockLength > 255
+    ) {
+      throw new Error(
+        `XCP ${cmdName} remainingBlockLength must be an integer from ${elementsInPacket} to 255, got ${remainingBlockLength}`
+      )
+    }
+    const packet = build(remainingBlockLength, d, this.ag)
+    this.validatePacketLength(packet, cmdName)
+    const nextCount = this.blockPacketCount === 0 ? 2 : this.blockPacketCount + 1
+    const isLast = remainingBlockLength === elementsInPacket
+    if (this.maxBs > 0 && (nextCount > this.maxBs || (!isLast && nextCount >= this.maxBs))) {
+      throw new Error(`XCP ${cmdName} exceeds slave MAX_BS (${this.maxBs})`)
+    }
+    if (!isLast) {
+      this.blockPacketCount = nextCount
+      await this.transport.send(packet)
+      return Buffer.alloc(0)
+    }
+    this.blockPacketCount = 0
+    const resp = await this.request(packet)
+    return Buffer.from(P.checkResponse(resp))
+  }
+
   /* --------------------------- CAL / PAG --------------------------- */
 
   /** DOWNLOAD: write `data` to the current MTA. */
   async download(data: number[] | Buffer): Promise<Buffer> {
-    const resp = await this.request(P.buildDownload(data))
+    const packet = P.buildDownload(data, this.ag)
+    this.validatePacketLength(packet, 'DOWNLOAD')
+    this.blockPacketCount = 0
+    const resp = await this.request(packet)
     return Buffer.from(P.checkResponse(resp))
   }
 
-  /** DOWNLOAD_NEXT: write the next block of a block-mode download. */
+  /**
+   * DOWNLOAD in master block mode: send the first packet of a block of
+   * `numberOfElements` elements. Uses `transport.send()` without waiting for a
+   * response when more packets follow, and `request()` when the whole block fits
+   * in this packet.
+   */
+  async downloadBlock(numberOfElements: number, data: number[] | Buffer): Promise<Buffer> {
+    return this.sendBlockStart('DOWNLOAD', numberOfElements, data, P.buildDownloadBlock)
+  }
+
+  /**
+   * DOWNLOAD_NEXT: write the next packet of a block-mode download.
+   * Uses `transport.send()` for intermediate packets and `request()` only for
+   * the final packet of the block (`remainingBlockLength === elements in data`).
+   */
   async downloadNext(remainingBlockLength: number, data: number[] | Buffer): Promise<Buffer> {
-    const resp = await this.request(P.buildDownloadNext(remainingBlockLength, data))
-    return Buffer.from(P.checkResponse(resp))
+    return this.sendBlockNext('DOWNLOAD_NEXT', remainingBlockLength, data, P.buildDownloadNext)
   }
 
   /** DOWNLOAD_MAX: write a fixed MAX_CTO-sized block to the current MTA. */
   async downloadMax(data: number[] | Buffer): Promise<Buffer> {
-    const resp = await this.request(P.buildDownloadMax(data))
+    const packet = P.buildDownloadMax(data, this.ag)
+    this.validatePacketLength(packet, 'DOWNLOAD_MAX')
+    const resp = await this.request(packet)
     return Buffer.from(P.checkResponse(resp))
   }
 
@@ -297,7 +431,9 @@ export class XcpMaster {
     addressExtension: number,
     data: number[] | Buffer
   ): Promise<Buffer> {
-    const resp = await this.request(P.buildShortDownload(address, addressExtension, data, this.bo))
+    const packet = P.buildShortDownload(address, addressExtension, data, this.bo, this.ag)
+    this.validatePacketLength(packet, 'SHORT_DOWNLOAD')
+    const resp = await this.request(packet)
     return Buffer.from(P.checkResponse(resp))
   }
 
@@ -474,27 +610,37 @@ export class XcpMaster {
     return Buffer.from(P.checkResponse(resp))
   }
 
-  /** PROGRAM: program `data` to the current MTA. */
+  /**
+   * PROGRAM: program `data` to the current MTA. When `numberOfElements` exceeds
+   * the elements in `data`, starts a master block transfer via `transport.send()`.
+   */
   async program(numberOfElements: number, data: number[] | Buffer): Promise<Buffer> {
-    const resp = await this.request(P.buildProgram(numberOfElements, data))
-    return Buffer.from(P.checkResponse(resp))
+    return this.sendBlockStart('PROGRAM', numberOfElements, data, P.buildProgram)
   }
 
   /** PROGRAM_RESET: reset the slave after a programming sequence. */
   async programReset(): Promise<Buffer> {
     const resp = await this.request(P.buildProgramReset())
-    return Buffer.from(P.checkResponse(resp))
+    const payload = P.checkResponse(resp)
+    this.connected = false
+    this.blockPacketCount = 0
+    return Buffer.from(payload)
   }
 
-  /** PROGRAM_NEXT: program the next block of a block-mode programming sequence. */
+  /**
+   * PROGRAM_NEXT: program the next packet of a block-mode programming sequence.
+   * Uses `transport.send()` for intermediate packets and `request()` only for
+   * the final packet of the block (`remainingBlockLength === elements in data`).
+   */
   async programNext(remainingBlockLength: number, data: number[] | Buffer): Promise<Buffer> {
-    const resp = await this.request(P.buildProgramNext(remainingBlockLength, data))
-    return Buffer.from(P.checkResponse(resp))
+    return this.sendBlockNext('PROGRAM_NEXT', remainingBlockLength, data, P.buildProgramNext)
   }
 
   /** PROGRAM_MAX: program a fixed MAX_CTO-sized block. */
   async programMax(data: number[] | Buffer): Promise<Buffer> {
-    const resp = await this.request(P.buildProgramMax(data))
+    const packet = P.buildProgramMax(data, this.ag)
+    this.validatePacketLength(packet, 'PROGRAM_MAX')
+    const resp = await this.request(packet)
     return Buffer.from(P.checkResponse(resp))
   }
 
@@ -512,6 +658,8 @@ export class XcpMaster {
 
   /** Close the underlying transport. */
   close(): void {
+    this.connected = false
+    this.blockPacketCount = 0
     this.transport.close()
   }
 }

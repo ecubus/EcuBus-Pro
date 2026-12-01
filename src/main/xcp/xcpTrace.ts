@@ -79,11 +79,15 @@ export function xcpTraceName(connection: string, symbol: string): string {
   return `${who}.${symbol}`
 }
 
-/** Command PID to CONNECT, SHORT_UPLOAD, GET_VERSION, or `CMD_AB`. */
+/** Command PID to CONNECT, SHORT_UPLOAD, GET_VERSION, `CMD_C0_xx`, or `CMD_AB`. */
 export function xcpCommandName(pid: number, next?: number): string {
-  if ((pid & 0xff) === XcpCommand.GET_VERSION && next === GET_VERSION_SUB) return 'GET_VERSION'
-  const name = XcpCommand[pid & 0xff]
-  return typeof name === 'string' ? name : `CMD_${hexByte(pid)}`
+  const code = pid & 0xff
+  if (code === XcpCommand.GET_VERSION) {
+    if (next === undefined) return 'CMD_C0_TRUNCATED'
+    return (next & 0xff) === GET_VERSION_SUB ? 'GET_VERSION' : `CMD_C0_${hexByte(next)}`
+  }
+  const name = XcpCommand[code]
+  return typeof name === 'string' ? name : `CMD_${hexByte(code)}`
 }
 
 /** ERR second byte to ERR_CMD_UNKNOWN, or `ERR_3F` when the code is not standard. */
@@ -129,9 +133,28 @@ function describeDaq(
   byteOrder: ByteOrder,
   prefix: 'DAQ' | 'STIM'
 ): XcpTraceRecord {
-  const odt = packet[0] ?? 0
+  const minLen =
+    field === 'relative-word-aligned'
+      ? 4
+      : field === 'relative-word'
+        ? 3
+        : field === 'relative-byte'
+          ? 2
+          : 1
+  if (packet.length < minLen) {
+    const symbol = `${prefix}_TRUNCATED`
+    return {
+      method: 'xcpDaq',
+      kind: prefix === 'DAQ' ? 'daq' : 'stim',
+      name: xcpTraceName(connection, symbol),
+      symbol,
+      dir: prefix === 'DAQ' ? 'in' : 'out',
+      detail: `truncated ${prefix} packet (${packet.length} bytes)`
+    }
+  }
+  const odt = packet[0]
   let daqList: number | undefined
-  if (field === 'relative-byte') daqList = packet[1] ?? 0
+  if (field === 'relative-byte') daqList = packet[1]
   else if (field === 'relative-word') daqList = readWord(packet, 1, byteOrder)
   else if (field === 'relative-word-aligned') daqList = readWord(packet, 2, byteOrder)
   const symbol = daqList == undefined ? `${prefix}.ODT${odt}` : `${prefix}${daqList}.ODT${odt}`
@@ -155,15 +178,29 @@ export function describeXcpTx(
   field: XcpDaqIdField = 'absolute-odt',
   byteOrder: ByteOrder = ByteOrder.INTEL
 ): XcpTraceRecord {
-  const pid = packet[0] ?? 0
+  if (packet.length === 0) {
+    return {
+      method: 'xcpSent',
+      kind: 'cmd',
+      name: xcpTraceName(connection, 'TRUNCATED'),
+      symbol: 'TRUNCATED',
+      dir: 'out',
+      detail: 'empty packet'
+    }
+  }
+  const pid = packet[0]
   if (pid >= 0xc0) {
-    const symbol = xcpCommandName(pid, packet[1])
+    const symbol = xcpCommandName(pid, packet.length >= 2 ? packet[1] : undefined)
     return {
       method: 'xcpSent',
       kind: 'cmd',
       name: xcpTraceName(connection, symbol),
       symbol,
-      dir: 'out'
+      dir: 'out',
+      detail:
+        pid === XcpCommand.GET_VERSION && packet.length < 2
+          ? 'truncated second-level command'
+          : undefined
     }
   }
   return describeDaq(connection, packet, field, byteOrder, 'STIM')
@@ -176,7 +213,17 @@ export function describeXcpRx(
   field: XcpDaqIdField = 'absolute-odt',
   byteOrder: ByteOrder = ByteOrder.INTEL
 ): XcpTraceRecord {
-  const pid = packet[0] ?? 0
+  if (packet.length === 0) {
+    return {
+      method: 'xcpErr',
+      kind: 'err',
+      name: xcpTraceName(connection, 'TRUNCATED'),
+      symbol: 'TRUNCATED',
+      dir: 'in',
+      detail: 'empty packet'
+    }
+  }
+  const pid = packet[0]
   if (pid === XcpResponse.RES) {
     return {
       method: 'xcpRecv',
@@ -187,7 +234,17 @@ export function describeXcpRx(
     }
   }
   if (pid === XcpResponse.ERR) {
-    const code = packet[1] ?? 0
+    if (packet.length < 2) {
+      return {
+        method: 'xcpErr',
+        kind: 'err',
+        name: xcpTraceName(connection, 'ERR_TRUNCATED'),
+        symbol: 'ERR_TRUNCATED',
+        dir: 'in',
+        detail: 'truncated ERR packet'
+      }
+    }
+    const code = packet[1]
     const symbol = xcpErrorName(code)
     return {
       method: 'xcpErr',
@@ -199,7 +256,17 @@ export function describeXcpRx(
     }
   }
   if (pid === XcpResponse.EV) {
-    const symbol = xcpEventName(packet[1] ?? 0)
+    if (packet.length < 2) {
+      return {
+        method: 'xcpEvent',
+        kind: 'ev',
+        name: xcpTraceName(connection, 'EV_TRUNCATED'),
+        symbol: 'EV_TRUNCATED',
+        dir: 'in',
+        detail: 'truncated EV packet'
+      }
+    }
+    const symbol = xcpEventName(packet[1])
     return {
       method: 'xcpEvent',
       kind: 'ev',
@@ -209,7 +276,17 @@ export function describeXcpRx(
     }
   }
   if (pid === XcpResponse.SERV) {
-    const symbol = xcpServiceName(packet[1] ?? 0)
+    if (packet.length < 2) {
+      return {
+        method: 'xcpEvent',
+        kind: 'serv',
+        name: xcpTraceName(connection, 'SERV_TRUNCATED'),
+        symbol: 'SERV_TRUNCATED',
+        dir: 'in',
+        detail: 'truncated SERV packet'
+      }
+    }
+    const symbol = xcpServiceName(packet[1])
     return {
       method: 'xcpEvent',
       kind: 'serv',

@@ -981,11 +981,12 @@ export class ReplayLOG {
   }
 }
 
-function xcpTraceTs(explicit?: number): number {
+function xcpTraceTs(explicit?: number, fallbackBase = 0): number {
   if (explicit != undefined) return explicit
   const start = (global as { startTs?: number }).startTs ?? 0
   const now = getTsUs()
-  return start > 0 && now >= start ? now - start : now
+  if (start > 0 && now >= start) return now - start
+  return fallbackBase > 0 && now >= fallbackBase ? now - fallbackBase : 0
 }
 
 /**
@@ -998,6 +999,7 @@ export class XcpLOG implements XcpTraceHook {
   private pending?: number
   private byteOrder = ByteOrder.INTEL
   private daqField: XcpDaqIdField = 'absolute-odt'
+  private readonly baseTs = getTsUs()
 
   constructor(
     private connection: string,
@@ -1038,9 +1040,9 @@ export class XcpLOG implements XcpTraceHook {
   private noteResponse(packet: Buffer): void {
     if (packet[0] !== XcpResponse.RES) return
     try {
-      if (this.pending === XcpCommand.CONNECT) {
+      if (this.pending === XcpCommand.CONNECT && packet.length >= 8) {
         this.byteOrder = parseConnectResponse(packet).commModeBasic.byteOrder
-      } else if (this.pending === XcpCommand.GET_DAQ_PROCESSOR_INFO) {
+      } else if (this.pending === XcpCommand.GET_DAQ_PROCESSOR_INFO && packet.length >= 8) {
         const info = parseGetDaqProcessorInfoResponse(packet, this.byteOrder)
         this.daqField = daqIdFieldFromKeyByte(info.keyByte)
       }
@@ -1050,14 +1052,15 @@ export class XcpLOG implements XcpTraceHook {
   }
 
   private emit(record: ReturnType<typeof describeXcpTx>, packet: Buffer, ts?: number): void {
-    this.log.info({
+    const level = record.method === 'xcpDaq' ? 'debug' : 'info'
+    this.log[level]({
       method: record.method,
       id: record.name,
       data: {
         name: record.name,
         kind: record.kind,
         symbol: record.symbol,
-        ts: xcpTraceTs(ts),
+        ts: xcpTraceTs(ts, this.baseTs),
         bytes: Array.from(packet),
         detail: record.detail,
         dir: record.dir

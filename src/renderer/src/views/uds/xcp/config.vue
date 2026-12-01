@@ -13,8 +13,16 @@
       <el-form-item :label="i18next.t('uds.xcp.labels.name')" prop="name">
         <el-input v-model="data.name" />
       </el-form-item>
-      <el-form-item :label="i18next.t('uds.xcp.labels.transport')">
-        <el-input :model-value="data.transport.toUpperCase()" disabled />
+      <el-form-item :label="i18next.t('uds.xcp.labels.transport')" prop="transport">
+        <el-input
+          v-if="data.transport === 'can'"
+          :model-value="i18next.t('uds.xcp.tree.can')"
+          disabled
+        />
+        <el-select v-else v-model="data.transport">
+          <el-option :label="i18next.t('uds.xcp.tree.udp')" value="udp" />
+          <el-option :label="i18next.t('uds.xcp.tree.tcp')" value="tcp" />
+        </el-select>
       </el-form-item>
       <el-form-item :label="i18next.t('uds.xcp.labels.timeout')" prop="timeout">
         <el-input-number v-model="data.timeout" :min="1" :max="600000" controls-position="right" />
@@ -44,12 +52,12 @@
         <el-form-item label-width="0">
           <el-col :span="12">
             <el-form-item :label="i18next.t('uds.xcp.labels.canIdCmd')" prop="canIdCmd">
-              <el-input :model-value="hex(data.canIdCmd)" @change="setHex('canIdCmd', $event)" />
+              <el-input v-model="canIdCmdText" />
             </el-form-item>
           </el-col>
           <el-col :span="12">
             <el-form-item :label="i18next.t('uds.xcp.labels.canIdResp')" prop="canIdResp">
-              <el-input :model-value="hex(data.canIdResp)" @change="setHex('canIdResp', $event)" />
+              <el-input v-model="canIdRespText" />
             </el-form-item>
           </el-col>
         </el-form-item>
@@ -60,12 +68,12 @@
             </el-form-item>
           </el-col>
           <el-col :span="6">
-            <el-form-item label="CAN-FD" prop="canfd">
+            <el-form-item :label="i18next.t('uds.xcp.labels.canfd')" prop="canfd">
               <el-checkbox v-model="data.canfd" />
             </el-form-item>
           </el-col>
           <el-col :span="6">
-            <el-form-item label="BRS" prop="brs">
+            <el-form-item :label="i18next.t('uds.xcp.labels.brs')" prop="brs">
               <el-checkbox v-model="data.brs" :disabled="!data.canfd" />
             </el-form-item>
           </el-col>
@@ -78,16 +86,17 @@
         <el-form-item label-width="0">
           <el-col :span="12">
             <el-form-item :label="i18next.t('uds.xcp.labels.paddingValue')" prop="paddingValue">
-              <el-input
-                :model-value="hex(data.paddingValue)"
-                :disabled="!data.padding"
-                @change="setHex('paddingValue', $event)"
-              />
+              <el-input v-model="paddingValueText" :disabled="!data.padding" />
             </el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="DLC" prop="dlc">
-              <el-input-number v-model="data.dlc" :min="1" :max="64" controls-position="right" />
+            <el-form-item :label="i18next.t('uds.xcp.labels.dlc')" prop="dlc">
+              <el-input-number
+                v-model="data.dlc"
+                :min="1"
+                :max="maxDlc"
+                controls-position="right"
+              />
             </el-form-item>
           </el-col>
         </el-form-item>
@@ -113,12 +122,12 @@
         </el-form-item>
         <el-form-item label-width="0">
           <el-col :span="12">
-            <el-form-item label="IP" prop="ip">
+            <el-form-item :label="i18next.t('uds.xcp.labels.ip')" prop="ip">
               <el-input v-model="data.ip" />
             </el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="Port" prop="port">
+            <el-form-item :label="i18next.t('uds.xcp.labels.port')" prop="port">
               <el-input-number
                 v-model="data.port"
                 :min="1"
@@ -143,12 +152,17 @@
       </el-form-item>
     </el-form>
 
+    <el-alert
+      v-if="hasValidationError"
+      type="warning"
+      :closable="false"
+      :title="i18next.t('uds.xcp.validation.unsavedChanges')"
+      style="margin-bottom: 12px"
+    />
+
     <div class="actions">
-      <el-button type="primary" size="small" :loading="busy" @click="probe">
-        {{ i18next.t('uds.xcp.actions.connect') }}
-      </el-button>
-      <el-button size="small" :loading="busy" @click="probe">
-        {{ i18next.t('uds.xcp.actions.readEvents') }}
+      <el-button type="primary" size="small" :loading="busy" :disabled="globalStart" @click="probe">
+        {{ i18next.t('uds.xcp.actions.probe') }}
       </el-button>
     </div>
     <el-alert v-if="resultText" type="success" :closable="false">
@@ -158,7 +172,7 @@
 </template>
 
 <script lang="ts" setup>
-import { computed, onBeforeMount, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeMount, onUnmounted, ref, watch } from 'vue'
 import type { FormInstance, FormRules } from 'element-plus'
 import { ElMessage } from 'element-plus'
 import { cloneDeep } from 'lodash'
@@ -172,6 +186,8 @@ import {
   type XcpDaqEvent
 } from 'nodeCan/xcpConfig'
 
+const HEX_PATTERN = /^(0[xX][0-9a-fA-F]+|[0-9a-fA-F]+)$/
+
 const props = defineProps<{ index: string; height: number }>()
 const emit = defineEmits<{ change: [id: string, name: string] }>()
 
@@ -179,9 +195,18 @@ const db = useDataStore()
 const globalStart = useGlobalStart()
 const ruleFormRef = ref<FormInstance>()
 const data = ref<XcpConnectionConfig>(defaultXcpConnection({ id: props.index, name: '' }))
+const canIdCmdText = ref('')
+const canIdRespText = ref('')
+const paddingValueText = ref('')
 const busy = ref(false)
 const resultText = ref('')
-let stopWatch: (() => void) | undefined
+const hasValidationError = ref(false)
+
+let isLoading = false
+let unmounted = false
+let probeToken = 0
+
+const maxDlc = computed(() => (data.value.canfd ? 64 : 8))
 
 const canDevices = computed(() => {
   const list: { id: string; name: string; vendor: string }[] = []
@@ -211,15 +236,15 @@ function hex(value: number): string {
   return '0x' + (value >>> 0).toString(16)
 }
 
-function setHex(key: 'canIdCmd' | 'canIdResp' | 'paddingValue', text: string) {
+function parseHex(text: string): number | null {
   const raw = String(text).trim()
-  const value = raw.startsWith('0x') || raw.startsWith('0X') ? parseInt(raw, 16) : parseInt(raw, 10)
-  if (!Number.isInteger(value) || value < 0) return
-  data.value[key] = value
+  if (!HEX_PATTERN.test(raw)) return null
+  const value = parseInt(raw, 16)
+  return Number.isSafeInteger(value) && value >= 0 ? value : null
 }
 
 const rules = computed<FormRules>(() => ({
-  name: [{ required: true, trigger: 'blur', validator: nameCheck }],
+  name: [{ required: true, trigger: ['change', 'blur'], validator: nameCheck }],
   timeout: [{ required: true, trigger: 'change', validator: timeoutCheck }],
   device: [
     {
@@ -228,12 +253,12 @@ const rules = computed<FormRules>(() => ({
       validator: deviceCheck
     }
   ],
-  canIdCmd: [{ trigger: 'change', validator: idCheck }],
-  canIdResp: [{ trigger: 'change', validator: idCheck }],
-  paddingValue: [{ trigger: 'change', validator: paddingCheck }],
+  canIdCmd: [{ trigger: ['change', 'blur'], validator: idCheck }],
+  canIdResp: [{ trigger: ['change', 'blur'], validator: idCheck }],
+  paddingValue: [{ trigger: ['change', 'blur'], validator: paddingCheck }],
   dlc: [{ trigger: 'change', validator: dlcCheck }],
   brs: [{ trigger: 'change', validator: brsCheck }],
-  ip: [{ trigger: 'blur', validator: ipCheck }],
+  ip: [{ trigger: ['change', 'blur'], validator: ipCheck }],
   port: [{ trigger: 'change', validator: portCheck }],
   daqEvent: [{ trigger: 'change', validator: daqCheck }]
 }))
@@ -262,31 +287,44 @@ function deviceCheck(_rule: unknown, value: string, callback: (err?: Error) => v
   } else callback()
 }
 
-function idCheck(_rule: { field?: string }, value: number, callback: (err?: Error) => void) {
+function idCheck(rule: { field?: string }, _value: number, callback: (err?: Error) => void) {
   if (data.value.transport !== 'can') {
     callback()
     return
   }
+  const text = rule.field === 'canIdCmd' ? canIdCmdText.value : canIdRespText.value
+  const parsed = parseHex(text)
+  if (parsed === null) {
+    callback(new Error(i18next.t('uds.xcp.validation.hexInvalid')))
+    return
+  }
   const maxId = data.value.extended ? 0x1fffffff : 0x7ff
-  if (!Number.isInteger(value) || value < 0 || value > maxId) {
+  if (parsed < 0 || parsed > maxId) {
     callback(
       new Error(i18next.t('uds.xcp.validation.canIdRange', { max: '0x' + maxId.toString(16) }))
     )
     return
   }
-  if (data.value.canIdCmd === data.value.canIdResp) {
+  const otherText = rule.field === 'canIdCmd' ? canIdRespText.value : canIdCmdText.value
+  const otherParsed = parseHex(otherText)
+  if (otherParsed !== null && parsed === otherParsed) {
     callback(new Error(i18next.t('uds.xcp.validation.canIdDiffer')))
     return
   }
   callback()
 }
 
-function paddingCheck(_rule: unknown, value: number, callback: (err?: Error) => void) {
-  if (data.value.transport !== 'can') {
+function paddingCheck(_rule: unknown, _value: number, callback: (err?: Error) => void) {
+  if (data.value.transport !== 'can' || !data.value.padding) {
     callback()
     return
   }
-  if (!Number.isInteger(value) || value < 0 || value > 255) {
+  const parsed = parseHex(paddingValueText.value)
+  if (parsed === null) {
+    callback(new Error(i18next.t('uds.xcp.validation.hexInvalid')))
+    return
+  }
+  if (parsed < 0 || parsed > 255) {
     callback(new Error(i18next.t('uds.xcp.validation.paddingValue')))
   } else callback()
 }
@@ -296,8 +334,9 @@ function dlcCheck(_rule: unknown, value: number, callback: (err?: Error) => void
     callback()
     return
   }
-  if (!Number.isInteger(value) || value < 1 || value > 64) {
-    callback(new Error(i18next.t('uds.xcp.validation.dlc')))
+  const limit = maxDlc.value
+  if (!Number.isInteger(value) || value < 1 || value > limit) {
+    callback(new Error(i18next.t('uds.xcp.validation.dlc', { max: limit })))
   } else callback()
 }
 
@@ -332,12 +371,29 @@ function daqCheck(_rule: unknown, value: number | undefined, callback: (err?: Er
   } else callback()
 }
 
+function hasValidHexInputs(): boolean {
+  if (data.value.transport !== 'can') return true
+  if (parseHex(canIdCmdText.value) === null) return false
+  if (parseHex(canIdRespText.value) === null) return false
+  if (data.value.padding && parseHex(paddingValueText.value) === null) return false
+  return true
+}
+
 function save() {
+  if (isLoading || !db.xcp?.[data.value.id]) return
   const errors = validateXcpConnection(data.value)
   const duplicate = Object.values(db.xcp ?? {}).some(
     (item) => item.name === data.value.name && item.id !== data.value.id
   )
-  if (errors.length || duplicate || !db.xcp?.[data.value.id]) return
+  const dlcOutOfRange = data.value.transport === 'can' && data.value.dlc > maxDlc.value
+  if (errors.length || duplicate || dlcOutOfRange || !hasValidHexInputs()) {
+    hasValidationError.value = true
+    nextTick(() => {
+      ruleFormRef.value?.validate().catch(() => undefined)
+    })
+    return
+  }
+  hasValidationError.value = false
   db.xcp[data.value.id] = defaultXcpConnection(cloneDeep(data.value))
   emit('change', data.value.id, data.value.name)
 }
@@ -359,43 +415,66 @@ function formatProbe(payload: {
     .map(([name]) => name)
     .join(', ')
   const events = payload.events.map((event) => `${event.channel} ${event.name}`).join(', ')
+  const daqRunningText = payload.status.sessionStatus.daqRunning
+    ? i18next.t('uds.xcp.probe.yes')
+    : i18next.t('uds.xcp.probe.no')
   return [
     i18next.t('uds.xcp.connected'),
-    `MAX_CTO ${payload.connect.maxCto}  MAX_DTO ${payload.connect.maxDto}`,
-    `protocol ${version(payload.connect.protocolLayerVersion)}  transport ${version(payload.connect.transportLayerVersion)}`,
-    `resources ${resources || '-'}`,
-    `daqRunning ${payload.status.sessionStatus.daqRunning}`,
-    events ? `events ${events}` : ''
+    `${i18next.t('uds.xcp.probe.maxCto')} ${payload.connect.maxCto}  ${i18next.t('uds.xcp.probe.maxDto')} ${payload.connect.maxDto}`,
+    `${i18next.t('uds.xcp.probe.protocol')} ${version(payload.connect.protocolLayerVersion)}  ${i18next.t('uds.xcp.probe.transport')} ${version(payload.connect.transportLayerVersion)}`,
+    `${i18next.t('uds.xcp.probe.resources')} ${resources || '-'}`,
+    `${i18next.t('uds.xcp.probe.daqRunning')} ${daqRunningText}`,
+    events ? `${i18next.t('uds.xcp.probe.events')} ${events}` : ''
   ]
     .filter(Boolean)
     .join('\n')
 }
 
 async function probe() {
-  const errors = validateXcpConnection(data.value)
-  if (errors.length) {
-    ElMessage.error(errors[0])
+  if (globalStart.value || busy.value) return
+  try {
+    await ruleFormRef.value?.validate()
+  } catch {
+    ElMessage.error(i18next.t('uds.xcp.validation.fixErrors'))
     return
   }
+  const token = ++probeToken
   busy.value = true
   resultText.value = ''
   try {
     const payload = await window.electron.ipcRenderer.invoke('ipc-xcp-probe', cloneDeep(data.value))
+    if (unmounted || token !== probeToken || globalStart.value) return
     data.value.daqEvents = payload.events
     if (data.value.daqEvent == null && payload.events.length) {
       data.value.daqEvent = payload.events[0].channel
     }
     resultText.value = formatProbe(payload)
   } catch (err) {
-    ElMessage.error(err instanceof Error ? err.message : String(err))
+    if (unmounted || token !== probeToken) return
+    ElMessage.error(
+      i18next.t('uds.xcp.messages.probeFailed', {
+        error: err instanceof Error ? err.message : String(err)
+      })
+    )
   } finally {
-    busy.value = false
+    if (!unmounted && token === probeToken) {
+      busy.value = false
+    }
   }
 }
 
-onBeforeMount(() => {
-  const saved = db.xcp?.[props.index]
-  if (saved) data.value = defaultXcpConnection(cloneDeep(saved))
+function loadConnection(id: string) {
+  isLoading = true
+  probeToken += 1
+  busy.value = false
+  resultText.value = ''
+  hasValidationError.value = false
+
+  const saved = db.xcp?.[id]
+  data.value = saved
+    ? defaultXcpConnection(cloneDeep(saved))
+    : defaultXcpConnection({ id, name: '' })
+
   if (data.value.transport === 'can' && data.value.device) {
     const known = canDevices.value.some((item) => item.name === data.value.device)
     if (!known) data.value.device = ''
@@ -404,11 +483,97 @@ onBeforeMount(() => {
     const known = ethDevices.value.some((item) => item.name === data.value.device)
     if (!known) data.value.device = ''
   }
-  stopWatch = watch(data, () => save(), { deep: true })
+
+  canIdCmdText.value = hex(data.value.canIdCmd)
+  canIdRespText.value = hex(data.value.canIdResp)
+  paddingValueText.value = hex(data.value.paddingValue)
+
+  nextTick(() => {
+    isLoading = false
+    ruleFormRef.value?.clearValidate()
+  })
+}
+
+watch(canIdCmdText, (text) => {
+  if (isLoading) return
+  const parsed = parseHex(text)
+  if (parsed !== null) data.value.canIdCmd = parsed
+  save()
+  nextTick(() => {
+    ruleFormRef.value?.validateField(['canIdCmd', 'canIdResp']).catch(() => undefined)
+  })
+})
+
+watch(canIdRespText, (text) => {
+  if (isLoading) return
+  const parsed = parseHex(text)
+  if (parsed !== null) data.value.canIdResp = parsed
+  save()
+  nextTick(() => {
+    ruleFormRef.value?.validateField(['canIdResp', 'canIdCmd']).catch(() => undefined)
+  })
+})
+
+watch(paddingValueText, (text) => {
+  if (isLoading) return
+  const parsed = parseHex(text)
+  if (parsed !== null) data.value.paddingValue = parsed
+  save()
+  nextTick(() => {
+    ruleFormRef.value?.validateField(['paddingValue']).catch(() => undefined)
+  })
+})
+
+watch(
+  () => data.value.canfd,
+  (canfd) => {
+    if (isLoading) return
+    if (!canfd) {
+      if (data.value.brs) data.value.brs = false
+      if (data.value.dlc > 8) data.value.dlc = 8
+    }
+    nextTick(() => {
+      ruleFormRef.value?.validateField(['brs', 'dlc']).catch(() => undefined)
+    })
+  }
+)
+
+watch(
+  () => data.value.extended,
+  () => {
+    if (isLoading) return
+    nextTick(() => {
+      ruleFormRef.value?.validateField(['canIdCmd', 'canIdResp']).catch(() => undefined)
+    })
+  }
+)
+
+watch(
+  () => data.value.padding,
+  () => {
+    if (isLoading) return
+    nextTick(() => {
+      ruleFormRef.value?.validateField(['paddingValue']).catch(() => undefined)
+    })
+  }
+)
+
+watch(data, () => save(), { deep: true })
+
+watch(
+  () => props.index,
+  (id) => {
+    loadConnection(id)
+  }
+)
+
+onBeforeMount(() => {
+  loadConnection(props.index)
 })
 
 onUnmounted(() => {
-  stopWatch?.()
+  unmounted = true
+  probeToken += 1
 })
 </script>
 

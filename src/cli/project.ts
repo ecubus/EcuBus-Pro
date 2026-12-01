@@ -4,6 +4,7 @@ import fs from 'fs'
 import { cloneDeep } from 'lodash'
 import { DataSet, VarItem } from 'src/preload/data'
 import { getAllSysVar } from '../main/share/sysVar'
+import { normalizeXcpProject } from '../main/share/xcpConfig'
 
 export async function parseProject(projectPath: string): Promise<{
   data: DataSet
@@ -22,6 +23,9 @@ export async function parseProject(projectPath: string): Promise<{
     const data1 = JSON.parse(content)
     const info = path.parse(projectPath)
     global.dataSet = data1.data as DataSet
+    if (global.dataSet && global.dataSet.xcp !== undefined) {
+      global.dataSet.xcp = normalizeXcpProject(global.dataSet.xcp)
+    }
     global.vars = {}
 
     const vars: Record<string, VarItem> = cloneDeep(global.dataSet.vars)

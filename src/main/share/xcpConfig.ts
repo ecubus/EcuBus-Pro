@@ -65,6 +65,8 @@ export interface XcpEthInline {
 
 export type XcpInlineAddr = XcpCanInline | XcpEthInline
 
+const CANFD_VALID_DLCS = new Set([1, 2, 3, 4, 5, 6, 7, 8, 12, 16, 20, 24, 32, 48, 64])
+
 /** Keep slave events. Drop A2L-sourced events from older project files. */
 export function slaveDaqEvents(events: unknown): XcpDaqEvent[] {
   if (!Array.isArray(events)) return []
@@ -127,10 +129,10 @@ export function defaultXcpConnection(
  * seed & key fields load. Those fields are not kept.
  */
 export function normalizeXcpProject(xcp: unknown): Record<string, XcpConnectionConfig> {
-  if (!xcp || typeof xcp !== 'object') return {}
+  if (!xcp || typeof xcp !== 'object' || Array.isArray(xcp)) return {}
   const out: Record<string, XcpConnectionConfig> = {}
   for (const [key, raw] of Object.entries(xcp as Record<string, unknown>)) {
-    if (!raw || typeof raw !== 'object') continue
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue
     const item = raw as Partial<XcpConnectionConfig> & { id?: string; name?: string }
     const id = typeof item.id === 'string' && item.id ? item.id : key
     const name = typeof item.name === 'string' && item.name ? item.name : id
@@ -139,24 +141,78 @@ export function normalizeXcpProject(xcp: unknown): Record<string, XcpConnectionC
   return out
 }
 
+function isValidIpv4(value: string): boolean {
+  const parts = value.split('.')
+  if (parts.length !== 4) return false
+  for (const part of parts) {
+    if (!/^\d{1,3}$/.test(part)) return false
+    const num = Number(part)
+    if (num < 0 || num > 255) return false
+  }
+  return true
+}
+
+function isValidIpv6(value: string): boolean {
+  if (value.includes(':::')) return false
+  if (!/[0-9a-fA-F]/.test(value)) return false
+  const halves = value.split('::')
+  if (halves.length > 2) return false
+  const hasCompression = halves.length === 2
+
+  const parseGroups = (segment: string, allowIpv4Tail: boolean): number | null => {
+    if (!segment) return 0
+    const parts = segment.split(':')
+    let count = 0
+    for (let i = 0; i < parts.length; i++) {
+      const p = parts[i]
+      if (!p) return null
+      if (allowIpv4Tail && i === parts.length - 1 && p.includes('.')) {
+        if (!isValidIpv4(p)) return null
+        count += 2
+      } else {
+        if (!/^[0-9a-fA-F]{1,4}$/.test(p)) return null
+        count += 1
+      }
+    }
+    return count
+  }
+
+  const left = parseGroups(halves[0], !hasCompression)
+  if (left === null) return false
+  if (!hasCompression) return left === 8
+  const right = parseGroups(halves[1], true)
+  if (right === null) return false
+  return left + right <= 7
+}
+
 function isIpv4OrHost(value: string): boolean {
-  if (!value || value.length > 253) return false
-  return /^[A-Za-z0-9._:-]+$/.test(value)
+  if (typeof value !== 'string' || !value || value.length > 253) return false
+  if (value.includes(':')) {
+    return isValidIpv6(value)
+  }
+  const labels = value.split('.')
+  if (labels.some((label) => !label)) return false
+  if (labels.every((label) => /^\d+$/.test(label))) {
+    return isValidIpv4(value)
+  }
+  return labels.every((label) => /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/.test(label))
 }
 
 /** Return human-readable problems. An empty list means the config can be opened. */
-export function validateXcpConnection(raw: XcpConnectionConfig): string[] {
+export function validateXcpConnection(
+  raw: XcpConnectionConfig,
+  opts?: { allowEmptyDevice?: boolean }
+): string[] {
   const errors: string[] = []
   const cfg = raw
   if (!cfg.name || !cfg.name.trim()) errors.push('name is required')
   if (!Number.isInteger(cfg.timeout) || cfg.timeout < 1 || cfg.timeout > 600000) {
     errors.push('timeout must be an integer from 1 to 600000 ms')
   }
-  if (cfg.transport !== 'can' && cfg.transport !== 'udp' && cfg.transport !== 'tcp') {
-    errors.push('transport must be can, udp, or tcp')
-  }
   if (cfg.transport === 'can') {
-    if (!cfg.device || !cfg.device.trim()) errors.push('CAN device is required')
+    if (!opts?.allowEmptyDevice && (!cfg.device || !cfg.device.trim())) {
+      errors.push('CAN device is required')
+    }
     const maxId = cfg.extended ? 0x1fffffff : 0x7ff
     for (const [label, id] of [
       ['canIdCmd', cfg.canIdCmd],
@@ -170,18 +226,29 @@ export function validateXcpConnection(raw: XcpConnectionConfig): string[] {
     if (!Number.isInteger(cfg.paddingValue) || cfg.paddingValue < 0 || cfg.paddingValue > 255) {
       errors.push('paddingValue must be a byte')
     }
-    if (!Number.isInteger(cfg.dlc) || cfg.dlc < 1 || cfg.dlc > 64) {
-      errors.push('dlc must be a frame length from 1 to 64')
+    if (cfg.canfd) {
+      if (!Number.isInteger(cfg.dlc) || !CANFD_VALID_DLCS.has(cfg.dlc)) {
+        errors.push('dlc must be a valid CAN-FD frame length (1-8, 12, 16, 20, 24, 32, 48, or 64)')
+      }
+    } else {
+      if (!Number.isInteger(cfg.dlc) || cfg.dlc < 1 || cfg.dlc > 8) {
+        errors.push('dlc must be a frame length from 1 to 8')
+      }
     }
     if (cfg.brs && !cfg.canfd) errors.push('brs requires canfd')
-  } else {
+  } else if (cfg.transport === 'udp' || cfg.transport === 'tcp') {
     if (!isIpv4OrHost(cfg.ip)) errors.push('IP address is required')
     if (!Number.isInteger(cfg.port) || cfg.port < 1 || cfg.port > 65535) {
       errors.push('port must be an integer from 1 to 65535')
     }
+  } else {
+    errors.push('transport must be can, udp, or tcp')
   }
-  if (cfg.daqEvent != null && (!Number.isInteger(cfg.daqEvent) || cfg.daqEvent < 0)) {
-    errors.push('DAQ event channel must be a non-negative integer')
+  if (
+    cfg.daqEvent != null &&
+    (!Number.isInteger(cfg.daqEvent) || cfg.daqEvent < 0 || cfg.daqEvent > 0xffff)
+  ) {
+    errors.push('DAQ event channel must be an integer from 0 to 65535')
   }
   return errors
 }
@@ -217,10 +284,6 @@ export function xcpLinkedDeviceId(
   return undefined
 }
 
-function isEth(input: XcpInlineAddr): input is XcpEthInline {
-  return input.transport === 'udp' || input.transport === 'tcp'
-}
-
 /**
  * Turn a script argument into a connection config.
  * A string is a connection name saved by the GUI. An object is an inline address.
@@ -230,6 +293,9 @@ export function resolveXcpConnection(
   configs: Record<string, XcpConnectionConfig> | undefined,
   device?: string
 ): XcpConnectionConfig {
+  if (input == null) {
+    throw new Error('XCP connection input is required')
+  }
   if (typeof input === 'string') {
     const found = Object.values(configs ?? {}).find((item) => item.name === input)
     if (!found) throw new Error(`XCP connection '${input}' not found`)
@@ -239,31 +305,46 @@ export function resolveXcpConnection(
     if (errors.length) throw new Error(errors.join('; '))
     return cfg
   }
-  if (isEth(input)) {
-    return defaultXcpConnection({
-      id: 'inline',
-      name: input.name ?? 'inline',
-      transport: input.transport,
-      ip: input.ip,
-      port: input.port,
-      timeout: input.timeout ?? 1000
-    })
+  if (typeof input !== 'object' || Array.isArray(input)) {
+    throw new Error('XCP connection input must be a connection name or address object')
   }
-  return defaultXcpConnection({
-    id: 'inline',
-    name: input.name ?? 'inline',
-    transport: 'can',
-    device: device ?? '',
-    timeout: input.timeout ?? 1000,
-    canIdCmd: input.canIdCmd,
-    canIdResp: input.canIdResp,
-    extended: input.extended,
-    canfd: input.canfd,
-    brs: input.brs,
-    padding: input.padding,
-    paddingValue: input.paddingValue,
-    dlc: input.dlc
-  })
+  const transport = input.transport ?? 'can'
+  if (transport === 'udp' || transport === 'tcp') {
+    const eth = input as XcpEthInline
+    const cfg = defaultXcpConnection({
+      id: 'inline',
+      name: eth.name ?? 'inline',
+      transport,
+      ip: eth.ip ?? '',
+      port: eth.port ?? 0,
+      timeout: eth.timeout ?? 1000
+    })
+    const errors = validateXcpConnection(cfg)
+    if (errors.length) throw new Error(errors.join('; '))
+    return cfg
+  }
+  if (transport === 'can') {
+    const can = input as XcpCanInline
+    const cfg = defaultXcpConnection({
+      id: 'inline',
+      name: can.name ?? 'inline',
+      transport: 'can',
+      device: device ?? '',
+      timeout: can.timeout ?? 1000,
+      canIdCmd: can.canIdCmd,
+      canIdResp: can.canIdResp,
+      extended: can.extended,
+      canfd: can.canfd,
+      brs: can.brs,
+      padding: can.padding,
+      paddingValue: can.paddingValue,
+      dlc: can.dlc
+    })
+    const errors = validateXcpConnection(cfg, { allowEmptyDevice: true })
+    if (errors.length) throw new Error(errors.join('; '))
+    return cfg
+  }
+  throw new Error(`Unknown XCP transport: ${String(transport)}`)
 }
 
 export function mergeDaqEvents(base: XcpDaqEvent[], extra: XcpDaqEvent[]): XcpDaqEvent[] {

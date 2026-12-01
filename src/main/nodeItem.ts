@@ -155,6 +155,7 @@ export class NodeClass {
     string,
     { master: XcpMaster; transport: XcpTransport; configId?: string }
   > = new Map()
+  private xcpClosing = false
   private activeLogIds = new Set<string>()
   private linBaseId: string[] = []
   private canBaseId: string[] = []
@@ -240,6 +241,7 @@ export class NodeClass {
         this.testers,
         this.testOptions
       )
+      this.pool.onExit = () => this.closeAllXcp()
       if (this.testOptions) {
         this.log?.systemMsg(`START  Test Config ${this.nodeItem.name} starting`, getTsUs(), 'info')
       }
@@ -1132,6 +1134,9 @@ export class NodeClass {
     }
 
     if (op === 'createConnection') {
+      if (this.xcpClosing) {
+        throw new Error('node is closing')
+      }
       const configs = (global.dataSet?.xcp ?? {}) as Record<string, XcpConnectionConfig>
       const input = (data.name ?? data.addr) as string | XcpInlineAddr
       const cfg = resolveXcpConnection(input, configs, data.device)
@@ -1139,7 +1144,13 @@ export class NodeClass {
         cfg,
         cfg.transport === 'can' ? findCanBase : undefined
       )
-      const master = new XcpMaster(transport, cfg.timeout)
+      let master: XcpMaster
+      try {
+        master = new XcpMaster(transport, cfg.timeout)
+      } catch (err) {
+        transport.close()
+        throw err
+      }
       const handle = `xcp-${Date.now()}-${Math.random().toString(36).slice(2)}`
       const configId = cfg.id !== 'inline' ? cfg.id : undefined
       this.xcpMasterMap.set(handle, { master, transport, configId })
@@ -1165,6 +1176,9 @@ export class NodeClass {
       const args = data.args ?? []
       if (!Array.isArray(args)) throw new Error('xcp command args must be an array')
       const fn = (entry.master as any)[method]
+      if (typeof fn !== 'function') {
+        throw new Error(`unknown or forbidden xcp command: ${method}`)
+      }
       const result = await fn.apply(entry.master, args)
       // Normalize Buffers to plain number arrays so they survive worker RPC cleanly.
       return Buffer.isBuffer(result) ? Array.from(result) : result
@@ -1883,6 +1897,7 @@ export class NodeClass {
       tp.close(false)
     }
     this.cantpSocketMap.clear()
+    this.xcpClosing = true
     this.closeAllXcp()
     for (const logId of this.activeLogIds) {
       removeDeviceTransport(logId)

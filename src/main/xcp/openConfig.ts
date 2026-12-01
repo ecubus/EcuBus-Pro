@@ -13,29 +13,57 @@ export function openTransportFromConfig(
   cfg: XcpConnectionConfig,
   findCan?: (device?: string) => CanBase
 ): XcpTransport {
-  const trace = new XcpLOG(cfg.name, cfg.device || `${cfg.ip}:${cfg.port}`)
-  if (cfg.transport === 'udp') return new XcpUdpTransport(cfg.ip, cfg.port, trace)
-  if (cfg.transport === 'tcp') return new XcpTcpTransport(cfg.ip, cfg.port, trace)
-  if (!findCan) {
-    trace.close()
-    throw new Error('CAN device is not available')
+  switch (cfg.transport) {
+    case 'udp': {
+      const trace = new XcpLOG(cfg.name, `${cfg.ip}:${cfg.port}`)
+      try {
+        return new XcpUdpTransport(cfg.ip, cfg.port, trace)
+      } catch (err) {
+        trace.close()
+        throw err
+      }
+    }
+    case 'tcp': {
+      const trace = new XcpLOG(cfg.name, `${cfg.ip}:${cfg.port}`)
+      try {
+        return new XcpTcpTransport(cfg.ip, cfg.port, trace)
+      } catch (err) {
+        trace.close()
+        throw err
+      }
+    }
+    case 'can': {
+      if (!findCan) {
+        throw new Error('CAN device is not available')
+      }
+      const base = findCan(cfg.device || undefined)
+      const trace = new XcpLOG(cfg.name, cfg.device || base.info?.name || '')
+      try {
+        return new XcpCanTransport(
+          base,
+          {
+            name: cfg.name,
+            canIdCmd: cfg.canIdCmd,
+            canIdResp: cfg.canIdResp,
+            extended: cfg.extended,
+            canfd: cfg.canfd,
+            brs: cfg.brs,
+            padding: cfg.padding,
+            paddingValue: cfg.paddingValue,
+            dlc: cfg.dlc
+          },
+          trace
+        )
+      } catch (err) {
+        trace.close()
+        throw err
+      }
+    }
+    default:
+      throw new Error(
+        `Unknown XCP transport: ${String((cfg as { transport?: unknown }).transport)}`
+      )
   }
-  const base = findCan(cfg.device)
-  return new XcpCanTransport(
-    base,
-    {
-      name: cfg.name,
-      canIdCmd: cfg.canIdCmd,
-      canIdResp: cfg.canIdResp,
-      extended: cfg.extended,
-      canfd: cfg.canfd,
-      brs: cfg.brs,
-      padding: cfg.padding,
-      paddingValue: cfg.paddingValue,
-      dlc: cfg.dlc
-    },
-    trace
-  )
 }
 
 /** CONNECT is already done. Read GET_DAQ_EVENT_INFO and the event name via UPLOAD. */
@@ -44,7 +72,12 @@ export async function readSlaveDaqEvents(master: XcpMaster): Promise<XcpDaqEvent
   const count = Math.min(info.maxEvent, 32)
   const events: XcpDaqEvent[] = []
   for (let channel = 0; channel < count; channel++) {
-    const ev = await master.getDaqEventInfo(channel)
+    let ev: Awaited<ReturnType<XcpMaster['getDaqEventInfo']>>
+    try {
+      ev = await master.getDaqEventInfo(channel)
+    } catch {
+      continue
+    }
     let name = `event ${channel}`
     if (ev.nameLength > 0) {
       try {

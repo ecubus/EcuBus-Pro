@@ -6,10 +6,13 @@
 import type { XcpConnectionStatus } from '../share/xcpConfig'
 
 const counts = new Map<string, { name: string; count: number }>()
-let listener: ((rows: XcpConnectionStatus[]) => void) | undefined
+const listeners = new Set<(rows: XcpConnectionStatus[]) => void>()
 
-export function onXcpWorkerPresence(fn: (rows: XcpConnectionStatus[]) => void) {
-  listener = fn
+export function onXcpWorkerPresence(fn: (rows: XcpConnectionStatus[]) => void): () => void {
+  listeners.add(fn)
+  return () => {
+    listeners.delete(fn)
+  }
 }
 
 export function listXcpWorkerPresence(): XcpConnectionStatus[] {
@@ -21,7 +24,10 @@ export function listXcpWorkerPresence(): XcpConnectionStatus[] {
 }
 
 function publish() {
-  listener?.(listXcpWorkerPresence())
+  const snapshot = listXcpWorkerPresence()
+  for (const fn of [...listeners]) {
+    fn(snapshot)
+  }
 }
 
 /** A worker opened a saved connection. Inline addresses are not tracked. */

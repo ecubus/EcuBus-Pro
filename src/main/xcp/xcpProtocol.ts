@@ -14,153 +14,71 @@
  * @category XCP
  */
 
+import {
+  AddressGranularity,
+  BuildChecksumResponse,
+  ByteOrder,
+  ChecksumType,
+  ConnectResponse,
+  DaqElement,
+  GET_VERSION_SUB,
+  GetCommModeInfoResponse,
+  GetDaqEventInfoResponse,
+  GetDaqProcessorInfoResponse,
+  GetDaqResolutionInfoResponse,
+  GetIdResponse,
+  GetPagProcessorInfoResponse,
+  GetSeedResponse,
+  GetStatusResponse,
+  GetVersionResponse,
+  ResourceFlags,
+  StartStopDaqListResponse,
+  XcpCommand,
+  XcpErrorCode,
+  XcpResponse
+} from '../share/xcp'
+
+export * from '../share/xcp'
+
 /**
- * XCP master-to-slave command codes (the first byte / PID of a CTO request).
+ * Return the size in bytes of one address-granularity element (1, 2, or 4).
  * @category XCP
  */
-export enum XcpCommand {
-  CONNECT = 0xff,
-  DISCONNECT = 0xfe,
-  GET_STATUS = 0xfd,
-  SYNCH = 0xfc,
-  GET_COMM_MODE_INFO = 0xfb,
-  GET_ID = 0xfa,
-  SET_REQUEST = 0xf9,
-  GET_SEED = 0xf8,
-  UNLOCK = 0xf7,
-  SET_MTA = 0xf6,
-  UPLOAD = 0xf5,
-  SHORT_UPLOAD = 0xf4,
-  BUILD_CHECKSUM = 0xf3,
-  TRANSPORT_LAYER_CMD = 0xf2,
-  USER_CMD = 0xf1,
-  // Calibration / paging
-  DOWNLOAD = 0xf0,
-  DOWNLOAD_NEXT = 0xef,
-  DOWNLOAD_MAX = 0xee,
-  SHORT_DOWNLOAD = 0xed,
-  MODIFY_BITS = 0xec,
-  SET_CAL_PAGE = 0xeb,
-  GET_CAL_PAGE = 0xea,
-  GET_PAG_PROCESSOR_INFO = 0xe9,
-  GET_SEGMENT_INFO = 0xe8,
-  GET_PAGE_INFO = 0xe7,
-  SET_SEGMENT_MODE = 0xe6,
-  GET_SEGMENT_MODE = 0xe5,
-  COPY_CAL_PAGE = 0xe4,
-  // DAQ
-  CLEAR_DAQ_LIST = 0xe3,
-  SET_DAQ_PTR = 0xe2,
-  WRITE_DAQ = 0xe1,
-  SET_DAQ_LIST_MODE = 0xe0,
-  GET_DAQ_LIST_MODE = 0xdf,
-  START_STOP_DAQ_LIST = 0xde,
-  START_STOP_SYNCH = 0xdd,
-  GET_DAQ_CLOCK = 0xdc,
-  READ_DAQ = 0xdb,
-  GET_DAQ_PROCESSOR_INFO = 0xda,
-  GET_DAQ_RESOLUTION_INFO = 0xd9,
-  GET_DAQ_LIST_INFO = 0xd8,
-  GET_DAQ_EVENT_INFO = 0xd7,
-  FREE_DAQ = 0xd6,
-  ALLOC_DAQ = 0xd5,
-  ALLOC_ODT = 0xd4,
-  ALLOC_ODT_ENTRY = 0xd3,
-  // PGM
-  PROGRAM_START = 0xd2,
-  PROGRAM_CLEAR = 0xd1,
-  PROGRAM = 0xd0,
-  PROGRAM_RESET = 0xcf,
-  GET_PGM_PROCESSOR_INFO = 0xce,
-  GET_SECTOR_INFO = 0xcd,
-  PROGRAM_PREPARE = 0xcc,
-  PROGRAM_FORMAT = 0xcb,
-  PROGRAM_NEXT = 0xca,
-  PROGRAM_MAX = 0xc9,
-  PROGRAM_VERIFY = 0xc8,
-  WRITE_DAQ_MULTIPLE = 0xc7,
-  // 0xC0 introduces the second command level (sub-command in the next byte)
-  GET_VERSION = 0xc0
+export function addressGranularitySize(ag: AddressGranularity): number {
+  switch (ag) {
+    case AddressGranularity.WORD:
+      return 2
+    case AddressGranularity.DWORD:
+      return 4
+    default:
+      return 1
+  }
 }
 
-/** GET_VERSION second-level sub-command (0xC0 0x00). @category XCP */
-export const GET_VERSION_SUB = 0x00
-
-/**
- * Response / packet identifier codes (first byte of a slave DTO/CTO).
- * @category XCP
- */
-export enum XcpResponse {
-  /** Positive response. */
-  RES = 0xff,
-  /** Error response, second byte is an {@link XcpErrorCode}. */
-  ERR = 0xfe,
-  /** Event packet. */
-  EV = 0xfd,
-  /** Service request packet. */
-  SERV = 0xfc
+function downloadAlignmentBytes(ag: AddressGranularity): Buffer {
+  // DOWNLOAD / DOWNLOAD_NEXT / PROGRAM / PROGRAM_NEXT have a 2-byte header (PID + count).
+  // For AG=DWORD (4 bytes), 2 alignment bytes are inserted so data starts at offset 4.
+  return ag === AddressGranularity.DWORD ? Buffer.alloc(2) : Buffer.alloc(0)
 }
 
-/**
- * Byte order of multi-byte parameters, negotiated in the CONNECT response.
- * @category XCP
- */
-export enum ByteOrder {
-  INTEL = 0,
-  MOTOROLA = 1
+function maxAlignmentBytes(ag: AddressGranularity): Buffer {
+  // DOWNLOAD_MAX / PROGRAM_MAX have a 1-byte header (PID), followed by (AG - 1) alignment bytes.
+  const n = addressGranularitySize(ag) - 1
+  return n > 0 ? Buffer.alloc(n) : Buffer.alloc(0)
 }
 
-/**
- * Address granularity of the slave (smallest addressable element), from CONNECT.
- * @category XCP
- */
-export enum AddressGranularity {
-  BYTE = 0,
-  WORD = 1,
-  DWORD = 2
-}
-
-/**
- * Checksum algorithm returned by BUILD_CHECKSUM.
- * @category XCP
- */
-export enum ChecksumType {
-  XCP_ADD_11 = 0x01,
-  XCP_ADD_12 = 0x02,
-  XCP_ADD_14 = 0x03,
-  XCP_ADD_22 = 0x04,
-  XCP_ADD_24 = 0x05,
-  XCP_ADD_44 = 0x06,
-  XCP_CRC_16 = 0x07,
-  XCP_CRC_16_CITT = 0x08,
-  XCP_CRC_32 = 0x09,
-  XCP_USER_DEFINED = 0xff
-}
-
-/**
- * XCP standard error codes (ERR response second byte).
- * @category XCP
- */
-export enum XcpErrorCode {
-  ERR_CMD_SYNCH = 0x00,
-  ERR_CMD_BUSY = 0x10,
-  ERR_DAQ_ACTIVE = 0x11,
-  ERR_PGM_ACTIVE = 0x12,
-  ERR_CMD_UNKNOWN = 0x20,
-  ERR_CMD_SYNTAX = 0x21,
-  ERR_OUT_OF_RANGE = 0x22,
-  ERR_WRITE_PROTECTED = 0x23,
-  ERR_ACCESS_DENIED = 0x24,
-  ERR_ACCESS_LOCKED = 0x25,
-  ERR_PAGE_NOT_VALID = 0x26,
-  ERR_MODE_NOT_VALID = 0x27,
-  ERR_SEGMENT_NOT_VALID = 0x28,
-  ERR_SEQUENCE = 0x29,
-  ERR_DAQ_CONFIG = 0x2a,
-  ERR_MEMORY_OVERFLOW = 0x30,
-  ERR_GENERIC = 0x31,
-  ERR_VERIFY = 0x32,
-  ERR_RESOURCE_TEMPORARY_NOT_ACCESSIBLE = 0x33
+function countElements(data: Buffer, ag: AddressGranularity, cmdName: string): number {
+  const gran = addressGranularitySize(ag)
+  if (data.length % gran !== 0) {
+    throw new Error(
+      `XCP ${cmdName} payload length ${data.length} is not a multiple of address granularity ${gran}`
+    )
+  }
+  const elements = data.length / gran
+  if (elements > 255) {
+    throw new Error(`XCP ${cmdName} element count ${elements} exceeds maximum 255`)
+  }
+  return elements
 }
 
 const errorMessages: Record<number, string> = {
@@ -359,9 +277,13 @@ export function buildGetVersion(): Buffer {
 /* -------------------------------------------------------------------------- */
 
 /** Build a DOWNLOAD request. @category XCP */
-export function buildDownload(data: number[] | Buffer): Buffer {
+export function buildDownload(
+  data: number[] | Buffer,
+  ag: AddressGranularity = AddressGranularity.BYTE
+): Buffer {
   const d = Buffer.from(data as number[])
-  return concat(XcpCommand.DOWNLOAD, d.length, d)
+  const elements = countElements(d, ag, 'DOWNLOAD')
+  return concat(XcpCommand.DOWNLOAD, elements, downloadAlignmentBytes(ag), d)
 }
 
 /**
@@ -369,18 +291,35 @@ export function buildDownload(data: number[] | Buffer): Buffer {
  * total remaining block size rather than the payload length of this packet.
  * @category XCP
  */
-export function buildDownloadBlock(numberOfElements: number, data: number[] | Buffer): Buffer {
-  return concat(XcpCommand.DOWNLOAD, numberOfElements, Buffer.from(data as number[]))
+export function buildDownloadBlock(
+  numberOfElements: number,
+  data: number[] | Buffer,
+  ag: AddressGranularity = AddressGranularity.BYTE
+): Buffer {
+  const d = Buffer.from(data as number[])
+  countElements(d, ag, 'DOWNLOAD')
+  return concat(XcpCommand.DOWNLOAD, numberOfElements, downloadAlignmentBytes(ag), d)
 }
 
 /** Build a DOWNLOAD_NEXT request (block mode). @category XCP */
-export function buildDownloadNext(remainingBlockLength: number, data: number[] | Buffer): Buffer {
-  return concat(XcpCommand.DOWNLOAD_NEXT, remainingBlockLength, Buffer.from(data as number[]))
+export function buildDownloadNext(
+  remainingBlockLength: number,
+  data: number[] | Buffer,
+  ag: AddressGranularity = AddressGranularity.BYTE
+): Buffer {
+  const d = Buffer.from(data as number[])
+  countElements(d, ag, 'DOWNLOAD_NEXT')
+  return concat(XcpCommand.DOWNLOAD_NEXT, remainingBlockLength, downloadAlignmentBytes(ag), d)
 }
 
 /** Build a DOWNLOAD_MAX request. @category XCP */
-export function buildDownloadMax(data: number[] | Buffer): Buffer {
-  return concat(XcpCommand.DOWNLOAD_MAX, Buffer.from(data as number[]))
+export function buildDownloadMax(
+  data: number[] | Buffer,
+  ag: AddressGranularity = AddressGranularity.BYTE
+): Buffer {
+  const d = Buffer.from(data as number[])
+  countElements(d, ag, 'DOWNLOAD_MAX')
+  return concat(XcpCommand.DOWNLOAD_MAX, maxAlignmentBytes(ag), d)
 }
 
 /** Build a SHORT_DOWNLOAD request. @category XCP */
@@ -388,12 +327,14 @@ export function buildShortDownload(
   address: number,
   addressExtension: number,
   data: number[] | Buffer,
-  byteOrder = ByteOrder.INTEL
+  byteOrder = ByteOrder.INTEL,
+  ag: AddressGranularity = AddressGranularity.BYTE
 ): Buffer {
   const d = Buffer.from(data as number[])
+  const elements = countElements(d, ag, 'SHORT_DOWNLOAD')
   return concat(
     XcpCommand.SHORT_DOWNLOAD,
-    d.length,
+    elements,
     0,
     addressExtension,
     packUint(address, 4, byteOrder),
@@ -614,17 +555,6 @@ export function buildAllocOdtEntry(
   )
 }
 
-/**
- * A single element for {@link buildWriteDaqMultiple}.
- * @category XCP
- */
-export interface DaqElement {
-  bitOffset: number
-  size: number
-  address: number
-  addressExt: number
-}
-
 /** Build a WRITE_DAQ_MULTIPLE request. @category XCP */
 export function buildWriteDaqMultiple(elements: DaqElement[], byteOrder = ByteOrder.INTEL): Buffer {
   const parts: Buffer[] = [Buffer.from([XcpCommand.WRITE_DAQ_MULTIPLE, elements.length & 0xff])]
@@ -653,8 +583,14 @@ export function buildProgramClear(
 }
 
 /** Build a PROGRAM request. @category XCP */
-export function buildProgram(numberOfElements: number, data: number[] | Buffer): Buffer {
-  return concat(XcpCommand.PROGRAM, numberOfElements, Buffer.from(data as number[]))
+export function buildProgram(
+  numberOfElements: number,
+  data: number[] | Buffer,
+  ag: AddressGranularity = AddressGranularity.BYTE
+): Buffer {
+  const d = Buffer.from(data as number[])
+  countElements(d, ag, 'PROGRAM')
+  return concat(XcpCommand.PROGRAM, numberOfElements, downloadAlignmentBytes(ag), d)
 }
 
 /** Build a PROGRAM_RESET request. @category XCP */
@@ -694,13 +630,24 @@ export function buildProgramFormat(
 }
 
 /** Build a PROGRAM_NEXT request. @category XCP */
-export function buildProgramNext(remainingBlockLength: number, data: number[] | Buffer): Buffer {
-  return concat(XcpCommand.PROGRAM_NEXT, remainingBlockLength, Buffer.from(data as number[]))
+export function buildProgramNext(
+  remainingBlockLength: number,
+  data: number[] | Buffer,
+  ag: AddressGranularity = AddressGranularity.BYTE
+): Buffer {
+  const d = Buffer.from(data as number[])
+  countElements(d, ag, 'PROGRAM_NEXT')
+  return concat(XcpCommand.PROGRAM_NEXT, remainingBlockLength, downloadAlignmentBytes(ag), d)
 }
 
 /** Build a PROGRAM_MAX request. @category XCP */
-export function buildProgramMax(data: number[] | Buffer): Buffer {
-  return concat(XcpCommand.PROGRAM_MAX, Buffer.from(data as number[]))
+export function buildProgramMax(
+  data: number[] | Buffer,
+  ag: AddressGranularity = AddressGranularity.BYTE
+): Buffer {
+  const d = Buffer.from(data as number[])
+  countElements(d, ag, 'PROGRAM_MAX')
+  return concat(XcpCommand.PROGRAM_MAX, maxAlignmentBytes(ag), d)
 }
 
 /** Build a PROGRAM_VERIFY request. @category XCP */
@@ -724,6 +671,7 @@ export function buildProgramVerify(
 
 /**
  * Validate a response packet: throw {@link XcpError} on an ERR (0xFE) packet,
+ * throw an Error on an empty packet or any PID other than RES (0xFF),
  * otherwise return the payload (bytes after the response PID).
  * @category XCP
  */
@@ -734,27 +682,26 @@ export function checkResponse(response: Buffer): Buffer {
   if (response[0] === XcpResponse.ERR) {
     throw new XcpError(response[1] ?? 0, response)
   }
+  if (response[0] !== XcpResponse.RES) {
+    throw new Error(
+      `unexpected XCP response PID 0x${response[0].toString(16).padStart(2, '0')} (expected 0xFF)`
+    )
+  }
   return response.subarray(1)
 }
 
-/** Parsed CONNECT response. @category XCP */
-export interface ConnectResponse {
-  resource: { calpag: boolean; daq: boolean; stim: boolean; pgm: boolean; dbg: boolean }
-  commModeBasic: {
-    optional: boolean
-    slaveBlockMode: boolean
-    addressGranularity: AddressGranularity
-    byteOrder: ByteOrder
+function requireLength(payload: Buffer, minLen: number, cmdName: string): void {
+  if (payload.length < minLen) {
+    throw new Error(
+      `XCP ${cmdName} response too short: expected at least ${minLen} payload bytes, got ${payload.length}`
+    )
   }
-  maxCto: number
-  maxDto: number
-  protocolLayerVersion: number
-  transportLayerVersion: number
 }
 
 /** Parse a CONNECT response packet. @category XCP */
 export function parseConnectResponse(response: Buffer): ConnectResponse {
   const payload = checkResponse(response)
+  requireLength(payload, 7, 'CONNECT')
   const resourceByte = payload[0]
   const commModeBasic = payload[1]
   const byteOrder: ByteOrder = commModeBasic & 0x01 ? ByteOrder.MOTOROLA : ByteOrder.INTEL
@@ -780,14 +727,6 @@ export function parseConnectResponse(response: Buffer): ConnectResponse {
   }
 }
 
-/** Resource protection / resource availability bit field. @category XCP */
-export interface ResourceFlags {
-  calpag: boolean
-  daq: boolean
-  stim: boolean
-  pgm: boolean
-}
-
 function parseResourceFlags(byte: number): ResourceFlags {
   return {
     calpag: !!(byte & 0x01),
@@ -797,25 +736,13 @@ function parseResourceFlags(byte: number): ResourceFlags {
   }
 }
 
-/** Parsed GET_STATUS response. @category XCP */
-export interface GetStatusResponse {
-  sessionStatus: {
-    storeCalRequest: boolean
-    storeDaqRequest: boolean
-    clearDaqRequest: boolean
-    daqRunning: boolean
-    resume: boolean
-  }
-  resourceProtectionStatus: ResourceFlags
-  sessionConfigurationId: number
-}
-
 /** Parse a GET_STATUS response packet. @category XCP */
 export function parseGetStatusResponse(
   response: Buffer,
   byteOrder = ByteOrder.INTEL
 ): GetStatusResponse {
   const payload = checkResponse(response)
+  requireLength(payload, 5, 'GET_STATUS')
   const sessionStatus = payload[0]
   return {
     sessionStatus: {
@@ -830,18 +757,10 @@ export function parseGetStatusResponse(
   }
 }
 
-/** Parsed GET_COMM_MODE_INFO response. @category XCP */
-export interface GetCommModeInfoResponse {
-  commModeOptional: { masterBlockMode: boolean; interleavedMode: boolean }
-  maxBs: number
-  minSt: number
-  queueSize: number
-  xcpDriverVersionNumber: number
-}
-
 /** Parse a GET_COMM_MODE_INFO response packet. @category XCP */
 export function parseGetCommModeInfoResponse(response: Buffer): GetCommModeInfoResponse {
   const payload = checkResponse(response)
+  requireLength(payload, 7, 'GET_COMM_MODE_INFO')
   const commModeOptional = payload[1]
   return {
     commModeOptional: {
@@ -855,17 +774,10 @@ export function parseGetCommModeInfoResponse(response: Buffer): GetCommModeInfoR
   }
 }
 
-/** Parsed GET_VERSION response. @category XCP */
-export interface GetVersionResponse {
-  protocolMajor: number
-  protocolMinor: number
-  transportMajor: number
-  transportMinor: number
-}
-
 /** Parse a GET_VERSION response packet. @category XCP */
 export function parseGetVersionResponse(response: Buffer): GetVersionResponse {
   const payload = checkResponse(response)
+  requireLength(payload, 5, 'GET_VERSION')
   return {
     protocolMajor: payload[1],
     protocolMinor: payload[2],
@@ -874,23 +786,10 @@ export function parseGetVersionResponse(response: Buffer): GetVersionResponse {
   }
 }
 
-/**
- * Parsed GET_ID response.
- *
- * `mode` bit 0 clear means the bytes are read afterwards with UPLOAD (MTA already
- * set). Bit 0 set means the bytes are inline, in {@link GetIdResponse.data}.
- * @category XCP
- */
-export interface GetIdResponse {
-  mode: number
-  length: number
-  /** Inline identification bytes when `mode` bit 0 is set. */
-  data?: number[]
-}
-
 /** Parse a GET_ID response packet. @category XCP */
 export function parseGetIdResponse(response: Buffer, byteOrder = ByteOrder.INTEL): GetIdResponse {
   const payload = checkResponse(response)
+  requireLength(payload, 7, 'GET_ID')
   const mode = payload[0]
   const length = unpackUint(payload, 3, 4, byteOrder)
   const parsed: GetIdResponse = { mode, length }
@@ -910,15 +809,10 @@ export function isCtoResponse(packet: Buffer): boolean {
   return pid === XcpResponse.RES || pid === XcpResponse.ERR
 }
 
-/** Parsed GET_SEED response. @category XCP */
-export interface GetSeedResponse {
-  length: number
-  seed: number[]
-}
-
 /** Parse a GET_SEED response packet. @category XCP */
 export function parseGetSeedResponse(response: Buffer): GetSeedResponse {
   const payload = checkResponse(response)
+  requireLength(payload, 1, 'GET_SEED')
   const length = payload[0]
   return {
     length,
@@ -929,13 +823,8 @@ export function parseGetSeedResponse(response: Buffer): GetSeedResponse {
 /** Parse an UNLOCK response packet into the current resource protection status. @category XCP */
 export function parseUnlockResponse(response: Buffer): ResourceFlags {
   const payload = checkResponse(response)
+  requireLength(payload, 1, 'UNLOCK')
   return parseResourceFlags(payload[0])
-}
-
-/** Parsed BUILD_CHECKSUM response. @category XCP */
-export interface BuildChecksumResponse {
-  checksumType: ChecksumType
-  checksum: number
 }
 
 /** Parse a BUILD_CHECKSUM response packet. @category XCP */
@@ -944,6 +833,7 @@ export function parseBuildChecksumResponse(
   byteOrder = ByteOrder.INTEL
 ): BuildChecksumResponse {
   const payload = checkResponse(response)
+  requireLength(payload, 7, 'BUILD_CHECKSUM')
   return {
     checksumType: payload[0],
     checksum: unpackUint(payload, 3, 4, byteOrder)
@@ -953,17 +843,14 @@ export function parseBuildChecksumResponse(
 /** Parse a GET_CAL_PAGE response packet into the logical data page number. @category XCP */
 export function parseGetCalPageResponse(response: Buffer): number {
   const payload = checkResponse(response)
+  requireLength(payload, 3, 'GET_CAL_PAGE')
   return payload[2]
-}
-
-/** Parsed START_STOP_DAQ_LIST response. @category XCP */
-export interface StartStopDaqListResponse {
-  firstPid: number
 }
 
 /** Parse a START_STOP_DAQ_LIST response packet. @category XCP */
 export function parseStartStopDaqListResponse(response: Buffer): StartStopDaqListResponse {
   const payload = checkResponse(response)
+  requireLength(payload, 1, 'START_STOP_DAQ_LIST')
   return { firstPid: payload[0] }
 }
 
@@ -979,23 +866,21 @@ export function parseStartStopDaqListResponse(response: Buffer): StartStopDaqLis
  */
 export function parseGetDaqClockResponse(response: Buffer, byteOrder = ByteOrder.INTEL): number {
   const payload = checkResponse(response)
-  const fmt = payload.length > 2 ? payload[2] & 0x03 : 0
+  requireLength(payload, 7, 'GET_DAQ_CLOCK')
+  const fmt = payload[2] & 0x03
   if (fmt === 2 && payload.length >= 11) {
-    const lo = unpackUint(payload, 3, 4, byteOrder)
-    const hi = unpackUint(payload, 7, 4, byteOrder)
+    const hi =
+      byteOrder === ByteOrder.MOTOROLA
+        ? unpackUint(payload, 3, 4, byteOrder)
+        : unpackUint(payload, 7, 4, byteOrder)
+    const lo =
+      byteOrder === ByteOrder.MOTOROLA
+        ? unpackUint(payload, 7, 4, byteOrder)
+        : unpackUint(payload, 3, 4, byteOrder)
     const full = hi * 0x100000000 + lo
     return Number.isSafeInteger(full) ? full : lo
   }
   return unpackUint(payload, 3, 4, byteOrder)
-}
-
-/** Parsed GET_DAQ_PROCESSOR_INFO response. @category XCP */
-export interface GetDaqProcessorInfoResponse {
-  properties: number
-  maxDaq: number
-  maxEvent: number
-  minDaq: number
-  keyByte: number
 }
 
 /** Parse a GET_DAQ_PROCESSOR_INFO response packet. @category XCP */
@@ -1004,6 +889,7 @@ export function parseGetDaqProcessorInfoResponse(
   byteOrder = ByteOrder.INTEL
 ): GetDaqProcessorInfoResponse {
   const payload = checkResponse(response)
+  requireLength(payload, 7, 'GET_DAQ_PROCESSOR_INFO')
   return {
     properties: payload[0],
     maxDaq: unpackUint(payload, 1, 2, byteOrder),
@@ -1013,22 +899,13 @@ export function parseGetDaqProcessorInfoResponse(
   }
 }
 
-/** Parsed GET_DAQ_RESOLUTION_INFO response. @category XCP */
-export interface GetDaqResolutionInfoResponse {
-  granularityDaq: number
-  maxSizeDaq: number
-  granularityStim: number
-  maxSizeStim: number
-  timestampMode: number
-  timestampTicks: number
-}
-
 /** Parse a GET_DAQ_RESOLUTION_INFO response packet. @category XCP */
 export function parseGetDaqResolutionInfoResponse(
   response: Buffer,
   byteOrder = ByteOrder.INTEL
 ): GetDaqResolutionInfoResponse {
   const payload = checkResponse(response)
+  requireLength(payload, 7, 'GET_DAQ_RESOLUTION_INFO')
   return {
     granularityDaq: payload[0],
     maxSizeDaq: payload[1],
@@ -1039,19 +916,10 @@ export function parseGetDaqResolutionInfoResponse(
   }
 }
 
-/** Parsed GET_DAQ_EVENT_INFO response. @category XCP */
-export interface GetDaqEventInfoResponse {
-  properties: number
-  maxDaqList: number
-  nameLength: number
-  timeCycle: number
-  timeUnit: number
-  priority: number
-}
-
 /** Parse a GET_DAQ_EVENT_INFO response packet. @category XCP */
 export function parseGetDaqEventInfoResponse(response: Buffer): GetDaqEventInfoResponse {
   const payload = checkResponse(response)
+  requireLength(payload, 6, 'GET_DAQ_EVENT_INFO')
   return {
     properties: payload[0],
     maxDaqList: payload[1],
@@ -1062,15 +930,10 @@ export function parseGetDaqEventInfoResponse(response: Buffer): GetDaqEventInfoR
   }
 }
 
-/** Parsed GET_PAG_PROCESSOR_INFO response. @category XCP */
-export interface GetPagProcessorInfoResponse {
-  maxSegments: number
-  properties: number
-}
-
 /** Parse a GET_PAG_PROCESSOR_INFO response packet. @category XCP */
 export function parseGetPagProcessorInfoResponse(response: Buffer): GetPagProcessorInfoResponse {
   const payload = checkResponse(response)
+  requireLength(payload, 2, 'GET_PAG_PROCESSOR_INFO')
   return {
     maxSegments: payload[0],
     properties: payload[1]

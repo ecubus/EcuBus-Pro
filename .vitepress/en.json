@@ -101,6 +101,10 @@
       "link": "someip/index.md"
     },
     {
+      "text": "XCP",
+      "link": "xcp/index.md"
+    },
+    {
       "text": "OSEK OS Tracking",
       "link": "osTrace/index.md"
     },

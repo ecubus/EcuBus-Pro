@@ -20,6 +20,8 @@ const bytes = (arr: number[]): Buffer => Buffer.from(arr)
 /** In-memory transport: records requests and replays queued responses. */
 class MockTransport implements XcpTransport {
   sent: Buffer[] = []
+  requests: Buffer[] = []
+  sends: Buffer[] = []
   private responses: Buffer[] = []
 
   pushResponse(packet: string | number[]): void {
@@ -30,12 +32,14 @@ class MockTransport implements XcpTransport {
   }
   async request(request: Buffer): Promise<Buffer> {
     this.sent.push(request)
+    this.requests.push(request)
     const r = this.responses.shift()
     if (!r) throw new Error('MockTransport: no response queued')
     return r
   }
   async send(request: Buffer): Promise<void> {
     this.sent.push(request)
+    this.sends.push(request)
   }
   close(): void {}
 }
@@ -588,5 +592,312 @@ describe('XcpMaster — end-to-end command flow over a mock transport', () => {
     await master.connect()
     mock.pushResponse('FE 22') // ERR_OUT_OF_RANGE
     await expect(master.upload(8)).rejects.toBeInstanceOf(P.XcpError)
+  })
+
+  it('close() and programReset() set connected to false', async () => {
+    const { master, mock } = connectedMaster()
+    mock.pushResponse(DEFAULT_CONNECT_RESPONSE)
+    await master.connect()
+    expect(master.connected).toBe(true)
+
+    mock.pushResponse('FF')
+    await master.programReset()
+    expect(master.connected).toBe(false)
+
+    mock.pushResponse(DEFAULT_CONNECT_RESPONSE)
+    await master.connect()
+    expect(master.connected).toBe(true)
+    master.close()
+    expect(master.connected).toBe(false)
+  })
+})
+
+describe('XCP protocol codec & master — Motorola (big-endian) byte order', () => {
+  it('encodes multi-byte command fields in Motorola order', () => {
+    expect(P.buildSetMta(0x12345678, 0x55, ByteOrder.MOTOROLA)).toEqual(
+      bytes([0xf6, 0x00, 0x00, 0x55, 0x12, 0x34, 0x56, 0x78])
+    )
+    expect(P.buildShortUpload(4, 0xcafebabe, 1, ByteOrder.MOTOROLA)).toEqual(
+      bytes([0xf4, 0x04, 0x00, 0x01, 0xca, 0xfe, 0xba, 0xbe])
+    )
+    expect(P.buildShortDownload(0x12345678, 2, [0xaa, 0xbb], ByteOrder.MOTOROLA)).toEqual(
+      bytes([0xed, 0x02, 0x00, 0x02, 0x12, 0x34, 0x56, 0x78, 0xaa, 0xbb])
+    )
+    expect(P.buildBuildChecksum(0x00010203, ByteOrder.MOTOROLA)).toEqual(
+      bytes([0xf3, 0x00, 0x00, 0x00, 0x00, 0x01, 0x02, 0x03])
+    )
+    expect(P.buildModifyBits(3, 0x1234, 0xabcd, ByteOrder.MOTOROLA)).toEqual(
+      bytes([0xec, 0x03, 0x12, 0x34, 0xab, 0xcd])
+    )
+    expect(P.buildSetDaqPtr(0x0102, 3, 4, ByteOrder.MOTOROLA)).toEqual(
+      bytes([0xe2, 0x00, 0x01, 0x02, 0x03, 0x04])
+    )
+    expect(P.buildWriteDaq(0xff, 4, 0, 0x12345678, ByteOrder.MOTOROLA)).toEqual(
+      bytes([0xe1, 0xff, 0x04, 0x00, 0x12, 0x34, 0x56, 0x78])
+    )
+    expect(P.buildProgramClear(0, 0xa0000100, ByteOrder.MOTOROLA)).toEqual(
+      bytes([0xd1, 0x00, 0x00, 0x00, 0xa0, 0x00, 0x01, 0x00])
+    )
+    expect(P.buildProgramVerify(1, 0x0004, 0xcafebabe, ByteOrder.MOTOROLA)).toEqual(
+      bytes([0xc8, 0x01, 0x00, 0x04, 0xca, 0xfe, 0xba, 0xbe])
+    )
+  })
+
+  it('parses responses in Motorola byte order, including 64-bit GET_DAQ_CLOCK', () => {
+    // commModeBasic = 0xC1 -> optional=1, slaveBlockMode=1, AG=BYTE, byteOrder=MOTOROLA
+    // maxDto = 0x05DC = 1500 in big-endian
+    const conn = P.parseConnectResponse(hex('FF 1D C1 FF 05 DC 01 01'))
+    expect(conn.commModeBasic.byteOrder).toBe(ByteOrder.MOTOROLA)
+    expect(conn.maxDto).toBe(1500)
+
+    const status = P.parseGetStatusResponse(hex('FF 00 00 00 12 34'), ByteOrder.MOTOROLA)
+    expect(status.sessionConfigurationId).toBe(0x1234)
+
+    const gid = P.parseGetIdResponse(hex('FF 00 00 00 00 00 00 06'), ByteOrder.MOTOROLA)
+    expect(gid).toEqual({ mode: 0, length: 6 })
+
+    const csum = P.parseBuildChecksumResponse(hex('FF 09 00 00 04 05 06 07'), ByteOrder.MOTOROLA)
+    expect(csum.checksum).toBe(0x04050607)
+
+    // 32-bit GET_DAQ_CLOCK Motorola
+    expect(P.parseGetDaqClockResponse(hex('FF 00 00 00 12 34 56 78'), ByteOrder.MOTOROLA)).toBe(
+      0x12345678
+    )
+
+    // 64-bit GET_DAQ_CLOCK Motorola: hi at payload offset 3 (packet 4..7), lo at payload offset 7 (packet 8..11)
+    const pkt64 = Buffer.alloc(12)
+    pkt64[0] = 0xff
+    pkt64[1] = 0x00
+    pkt64[2] = 0x00
+    pkt64[3] = 0x02 // fmt = 2 (64-bit)
+    pkt64.writeUInt32BE(0x00000001, 4) // hi
+    pkt64.writeUInt32BE(0x89abcdef, 8) // lo
+    expect(P.parseGetDaqClockResponse(pkt64, ByteOrder.MOTOROLA)).toBe(0x189abcdef)
+
+    const daqProc = P.parseGetDaqProcessorInfoResponse(
+      hex('FF 01 00 10 00 20 02 80'),
+      ByteOrder.MOTOROLA
+    )
+    expect(daqProc.maxDaq).toBe(0x0010)
+    expect(daqProc.maxEvent).toBe(0x0020)
+
+    const daqRes = P.parseGetDaqResolutionInfoResponse(
+      hex('FF 01 08 01 08 02 01 F4'),
+      ByteOrder.MOTOROLA
+    )
+    expect(daqRes.timestampTicks).toBe(500)
+  })
+
+  it('XcpMaster applies negotiated Motorola byte order across commands', async () => {
+    const { master, mock } = connectedMaster()
+    mock.pushResponse('FF 1D C1 FF 05 DC 01 01')
+    await master.connect()
+    expect(master.slaveProperties.byteOrder).toBe(ByteOrder.MOTOROLA)
+
+    mock.pushResponse('FF')
+    await master.setMta(0x11223344, 0)
+    expect(mock.last).toEqual(bytes([0xf6, 0x00, 0x00, 0x00, 0x11, 0x22, 0x33, 0x44]))
+
+    mock.pushResponse('FF AA BB CC DD')
+    const data = await master.shortUpload(4, 0x11223344, 0)
+    expect(mock.last).toEqual(bytes([0xf4, 0x04, 0x00, 0x00, 0x11, 0x22, 0x33, 0x44]))
+    expect(Array.from(data)).toEqual([0xaa, 0xbb, 0xcc, 0xdd])
+  })
+})
+
+describe('XCP address granularity — WORD (2) and DWORD (4)', () => {
+  it('builds aligned DOWNLOAD / DOWNLOAD_NEXT / DOWNLOAD_MAX / SHORT_DOWNLOAD / PROGRAM packets', () => {
+    // WORD (AG=2): count = bytes / 2, no extra alignment for DOWNLOAD/PROGRAM, 1 align byte for *_MAX
+    expect(P.buildDownload([0x11, 0x22, 0x33, 0x44], P.AddressGranularity.WORD)).toEqual(
+      bytes([0xf0, 0x02, 0x11, 0x22, 0x33, 0x44])
+    )
+    expect(P.buildDownloadMax([0x11, 0x22], P.AddressGranularity.WORD)).toEqual(
+      bytes([0xee, 0x00, 0x11, 0x22])
+    )
+    expect(
+      P.buildShortDownload(
+        0x1000,
+        0,
+        [0x11, 0x22, 0x33, 0x44],
+        ByteOrder.INTEL,
+        P.AddressGranularity.WORD
+      )
+    ).toEqual(bytes([0xed, 0x02, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00, 0x11, 0x22, 0x33, 0x44]))
+    expect(P.buildProgramMax([0x11, 0x22], P.AddressGranularity.WORD)).toEqual(
+      bytes([0xc9, 0x00, 0x11, 0x22])
+    )
+
+    // DWORD (AG=4): count = bytes / 4, 2 align bytes after count for DOWNLOAD/DOWNLOAD_NEXT/PROGRAM/PROGRAM_NEXT
+    expect(P.buildDownload([1, 2, 3, 4], P.AddressGranularity.DWORD)).toEqual(
+      bytes([0xf0, 0x01, 0x00, 0x00, 1, 2, 3, 4])
+    )
+    expect(P.buildDownloadNext(2, [1, 2, 3, 4], P.AddressGranularity.DWORD)).toEqual(
+      bytes([0xef, 0x02, 0x00, 0x00, 1, 2, 3, 4])
+    )
+    expect(P.buildDownloadMax([1, 2, 3, 4], P.AddressGranularity.DWORD)).toEqual(
+      bytes([0xee, 0x00, 0x00, 0x00, 1, 2, 3, 4])
+    )
+    expect(P.buildProgram(1, [1, 2, 3, 4], P.AddressGranularity.DWORD)).toEqual(
+      bytes([0xd0, 0x01, 0x00, 0x00, 1, 2, 3, 4])
+    )
+    expect(P.buildProgramNext(1, [1, 2, 3, 4], P.AddressGranularity.DWORD)).toEqual(
+      bytes([0xca, 0x01, 0x00, 0x00, 1, 2, 3, 4])
+    )
+    expect(P.buildProgramMax([1, 2, 3, 4], P.AddressGranularity.DWORD)).toEqual(
+      bytes([0xc9, 0x00, 0x00, 0x00, 1, 2, 3, 4])
+    )
+
+    // Non-multiple of AG throws
+    expect(() => P.buildDownload([1, 2, 3], P.AddressGranularity.WORD)).toThrow()
+    expect(() => P.buildDownload([1, 2], P.AddressGranularity.DWORD)).toThrow()
+  })
+
+  it('XcpMaster handles AG=WORD upload alignment, uploadBytes chunking, and download', async () => {
+    const { master, mock } = connectedMaster()
+    // commModeBasic = 0x02 -> AG=WORD (1 << 1), INTEL, maxCto=8
+    mock.pushResponse('FF 1D 02 08 08 00 01 01')
+    await master.connect()
+    expect(master.slaveProperties.addressGranularity).toBe(P.AddressGranularity.WORD)
+
+    // UPLOAD 2 WORD elements -> response has 1 alignment byte after 0xFF, then 4 data bytes
+    mock.pushResponse('FF 99 AA BB CC DD 00 00')
+    const up = await master.upload(2)
+    expect(mock.last).toEqual(bytes([0xf5, 0x02]))
+    expect(Array.from(up)).toEqual([0xaa, 0xbb, 0xcc, 0xdd])
+
+    // uploadBytes(10) with maxCto=8, AG=2 -> maxElements = floor((8-2)/2) = 3 elements (6 bytes) + 2 elements (4 bytes)
+    mock.pushResponse('FF 00 01 02 03 04 05 06')
+    mock.pushResponse('FF 00 07 08 09 0A')
+    const all = await master.uploadBytes(10)
+    expect(Array.from(all)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
+
+    // DOWNLOAD 4 bytes = 2 WORD elements
+    mock.pushResponse('FF')
+    await master.download([0x10, 0x20, 0x30, 0x40])
+    expect(mock.last).toEqual(bytes([0xf0, 0x02, 0x10, 0x20, 0x30, 0x40]))
+  })
+
+  it('XcpMaster handles AG=DWORD upload alignment, uploadBytes chunking, and download', async () => {
+    const { master, mock } = connectedMaster()
+    // commModeBasic = 0x04 -> AG=DWORD (2 << 1), INTEL, maxCto=8
+    mock.pushResponse('FF 1D 04 08 08 00 01 01')
+    await master.connect()
+    expect(master.slaveProperties.addressGranularity).toBe(P.AddressGranularity.DWORD)
+
+    // UPLOAD 1 DWORD element -> 3 alignment bytes after 0xFF, then 4 data bytes
+    mock.pushResponse('FF 00 00 00 11 22 33 44')
+    const up = await master.upload(1)
+    expect(Array.from(up)).toEqual([0x11, 0x22, 0x33, 0x44])
+
+    // uploadBytes(8) with maxCto=8, AG=4 -> maxElements = floor((8-4)/4) = 1 element per UPLOAD
+    mock.pushResponse('FF 00 00 00 01 02 03 04')
+    mock.pushResponse('FF 00 00 00 05 06 07 08')
+    const all = await master.uploadBytes(8)
+    expect(Array.from(all)).toEqual([1, 2, 3, 4, 5, 6, 7, 8])
+
+    // DOWNLOAD 4 bytes = 1 DWORD element with 2 alignment bytes
+    mock.pushResponse('FF')
+    await master.download([0xde, 0xad, 0xbe, 0xef])
+    expect(mock.last).toEqual(bytes([0xf0, 0x01, 0x00, 0x00, 0xde, 0xad, 0xbe, 0xef]))
+
+    // Count=2 exceeds MAX_CTO=8 for AG=DWORD
+    await expect(master.upload(2)).rejects.toThrow(/MAX_CTO/)
+  })
+})
+
+describe('XCP block mode — downloadNext / programNext / MAX_BS', () => {
+  it('uses transport.send() for intermediate packets and request() only for the final packet', async () => {
+    const { master, mock } = connectedMaster()
+    // maxCto = 8, AG = BYTE
+    mock.pushResponse('FF 1D C0 08 08 00 01 01')
+    await master.connect()
+
+    // 3-packet DOWNLOAD block: 6 + 6 + 2 = 14 bytes
+    const r1 = await master.downloadBlock(14, [1, 2, 3, 4, 5, 6])
+    expect(r1.length).toBe(0)
+    const r2 = await master.downloadNext(8, [7, 8, 9, 10, 11, 12])
+    expect(r2.length).toBe(0)
+
+    mock.pushResponse('FF')
+    const r3 = await master.downloadNext(2, [13, 14])
+    expect(r3.length).toBe(0)
+    expect(mock.sends).toHaveLength(2)
+    // requests: CONNECT + final DOWNLOAD_NEXT
+    expect(mock.requests).toHaveLength(2)
+    expect(mock.sends[0]).toEqual(bytes([0xf0, 14, 1, 2, 3, 4, 5, 6]))
+    expect(mock.sends[1]).toEqual(bytes([0xef, 8, 7, 8, 9, 10, 11, 12]))
+    expect(mock.requests[1]).toEqual(bytes([0xef, 2, 13, 14]))
+  })
+
+  it('uses transport.send() for intermediate PROGRAM / PROGRAM_NEXT packets', async () => {
+    const { master, mock } = connectedMaster()
+    mock.pushResponse('FF 1D C0 08 08 00 01 01')
+    await master.connect()
+
+    await master.program(10, [1, 2, 3, 4, 5, 6])
+    mock.pushResponse('FF')
+    await master.programNext(4, [7, 8, 9, 10])
+    expect(mock.sends).toHaveLength(1)
+    expect(mock.sends[0]).toEqual(bytes([0xd0, 10, 1, 2, 3, 4, 5, 6]))
+    expect(mock.requests[1]).toEqual(bytes([0xca, 4, 7, 8, 9, 10]))
+  })
+
+  it('enforces MAX_BS learned from GET_COMM_MODE_INFO', async () => {
+    const { master, mock } = connectedMaster()
+    mock.pushResponse('FF 1D C0 08 08 00 01 01')
+    await master.connect()
+
+    // maxBs = 2
+    mock.pushResponse('FF 00 01 FF 02 00 00 19')
+    await master.getCommModeInfo()
+
+    await master.downloadBlock(14, [1, 2, 3, 4, 5, 6])
+    // Second packet still has remaining > in-packet (would need a 3rd packet > maxBs=2)
+    await expect(master.downloadNext(8, [7, 8, 9, 10, 11, 12])).rejects.toThrow(/MAX_BS/)
+  })
+})
+
+describe('XCP validation and short-packet error handling', () => {
+  it('checkResponse rejects empty packets and non-0xFF PIDs', () => {
+    expect(() => P.checkResponse(Buffer.alloc(0))).toThrow(/empty/)
+    expect(() => P.checkResponse(hex('FD 06'))).toThrow(/0xfd/i)
+    expect(() => P.checkResponse(hex('FC 01'))).toThrow(/0xfc/i)
+    expect(() => P.checkResponse(hex('00 01'))).toThrow(/0x00/i)
+  })
+
+  it('every parse*Response rejects truncated payloads', () => {
+    expect(() => P.parseConnectResponse(hex('FF 1D C0'))).toThrow(/too short/)
+    expect(() => P.parseGetStatusResponse(hex('FF 00 00'))).toThrow(/too short/)
+    expect(() => P.parseGetCommModeInfoResponse(hex('FF 00 01'))).toThrow(/too short/)
+    expect(() => P.parseGetVersionResponse(hex('FF 00 01'))).toThrow(/too short/)
+    expect(() => P.parseGetIdResponse(hex('FF 00 00 00'))).toThrow(/too short/)
+    expect(() => P.parseGetSeedResponse(hex('FF'))).toThrow(/too short/)
+    expect(() => P.parseUnlockResponse(hex('FF'))).toThrow(/too short/)
+    expect(() => P.parseBuildChecksumResponse(hex('FF 09 00'))).toThrow(/too short/)
+    expect(() => P.parseGetCalPageResponse(hex('FF 00 00'))).toThrow(/too short/)
+    expect(() => P.parseStartStopDaqListResponse(hex('FF'))).toThrow(/too short/)
+    expect(() => P.parseGetDaqClockResponse(hex('FF 00 00 00'))).toThrow(/too short/)
+    expect(() => P.parseGetDaqProcessorInfoResponse(hex('FF 01 00'))).toThrow(/too short/)
+    expect(() => P.parseGetDaqResolutionInfoResponse(hex('FF 01 08'))).toThrow(/too short/)
+    expect(() => P.parseGetDaqEventInfoResponse(hex('FF 01 02'))).toThrow(/too short/)
+    expect(() => P.parseGetPagProcessorInfoResponse(hex('FF 01'))).toThrow(/too short/)
+  })
+
+  it('XcpMaster validates upload count and download length against MAX_CTO', async () => {
+    const { master, mock } = connectedMaster()
+    // maxCto = 8, AG = BYTE
+    mock.pushResponse('FF 1D C0 08 08 00 01 01')
+    await master.connect()
+
+    await expect(master.upload(-1)).rejects.toThrow(/count/)
+    await expect(master.upload(256)).rejects.toThrow(/count/)
+    await expect(master.upload(1.5)).rejects.toThrow(/count/)
+    await expect(master.upload(8)).rejects.toThrow(/MAX_CTO/)
+    await expect(master.shortUpload(8, 0x1000)).rejects.toThrow(/MAX_CTO/)
+
+    // DOWNLOAD header is 2 bytes, so 7 bytes = 9 > MAX_CTO(8)
+    await expect(master.download([1, 2, 3, 4, 5, 6, 7])).rejects.toThrow(/MAX_CTO/)
+    // SHORT_DOWNLOAD header is 8 bytes, so even 1 byte = 9 > MAX_CTO(8)
+    await expect(master.shortDownload(0x1000, 0, [1])).rejects.toThrow(/MAX_CTO/)
   })
 })

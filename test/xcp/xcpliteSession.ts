@@ -1,6 +1,6 @@
 /**
- * One XCP session against a live slave: the commands Frankie asked to prove,
- * plus DAQ when the slave publishes an address map.
+ * One XCP session against a live slave: core protocol, memory, and calibration
+ * commands, plus DAQ when the slave publishes an address map.
  */
 import fs from 'fs'
 import path from 'path'

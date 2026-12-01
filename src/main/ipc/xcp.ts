@@ -8,24 +8,63 @@ import { openTransportFromConfig, readSlaveDaqEvents } from '../xcp/openConfig'
 import { XcpConnectionConfig, XcpDaqEvent, validateXcpConnection } from '../share/xcpConfig'
 import { findOpenCanDevice } from './uds'
 
+const activeProbes = new Set<XcpMaster>()
+
+/** Close every in-flight GUI probe master so sockets/CAN handles do not outlive Stop. */
+export function closeActiveXcpProbes(): void {
+  const probes = [...activeProbes]
+  activeProbes.clear()
+  for (const master of probes) {
+    try {
+      master.close()
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
 async function withMaster<T>(
   raw: XcpConnectionConfig,
   run: (master: XcpMaster) => Promise<T>
 ): Promise<T> {
+  if (!raw || typeof raw !== 'object') {
+    throw new Error('Invalid XCP connection configuration')
+  }
   const errors = validateXcpConnection(raw)
   if (errors.length) throw new Error(errors.join('\n'))
-  const transport = openTransportFromConfig(raw, (device) => findOpenCanDevice(device))
-  const master = new XcpMaster(transport, raw.timeout)
+  let transport: ReturnType<typeof openTransportFromConfig> | undefined
+  let master: XcpMaster | undefined
   try {
+    transport = openTransportFromConfig(raw, (device) => findOpenCanDevice(device))
+    master = new XcpMaster(transport, raw.timeout)
+    activeProbes.add(master)
     return await run(master)
   } finally {
-    master.close()
+    if (master) {
+      activeProbes.delete(master)
+      try {
+        master.close()
+      } catch {
+        /* ignore */
+      }
+    } else if (transport) {
+      try {
+        transport.close()
+      } catch {
+        /* ignore */
+      }
+    }
   }
 }
 
 onXcpWorkerPresence((rows) => {
   for (const win of BrowserWindow.getAllWindows()) {
-    win.webContents.send('xcp-connection-status', rows)
+    if (win.isDestroyed() || win.webContents.isDestroyed()) continue
+    try {
+      win.webContents.send('xcp-connection-status', rows)
+    } catch {
+      /* window may close between the check and send */
+    }
   }
 })
 

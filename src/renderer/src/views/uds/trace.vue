@@ -550,16 +550,29 @@ function othersFeature(command: string) {
       })
   }
 }
+const xcpInstanceList = ref<Set<string>>(new Set())
+
 const allInstanceList = computed(() => {
   const list: string[] = []
+  const pushUnique = (name?: string) => {
+    if (name && !list.includes(name)) list.push(name)
+  }
   for (const item of Object.values(database.devices)) {
     if (item.type == 'can' && item.canDevice) {
-      list.push(item.canDevice.name)
+      pushUnique(item.canDevice.name)
     } else if (item.type == 'lin' && item.linDevice) {
-      list.push(item.linDevice.name)
+      pushUnique(item.linDevice.name)
     } else if (item.type == 'eth' && item.ethDevice) {
-      list.push(item.ethDevice.name)
+      pushUnique(item.ethDevice.name)
     }
+  }
+  for (const item of Object.values(database.xcp ?? {})) {
+    if (item.transport !== 'can') {
+      pushUnique(item.device || `${item.ip}:${item.port}`)
+    }
+  }
+  for (const inst of xcpInstanceList.value) {
+    pushUnique(inst)
   }
   return list
 })
@@ -699,6 +712,7 @@ watch(globalStart, (val) => {
 function clearLog(msg = i18next.t('uds.trace.tooltips.clearTrace')) {
   allLogData = []
   idList.value.clear()
+  xcpInstanceList.value.clear()
   liveSeqCounter = 0
   if (!globalStart.value) {
     liveStartMs = 0
@@ -913,6 +927,16 @@ function logDisplay({ values }: { values: LogItem[] }) {
   }
   for (const val of vals) {
     if (
+      val.instance &&
+      (val.message.method == 'xcpSent' ||
+        val.message.method == 'xcpRecv' ||
+        val.message.method == 'xcpErr' ||
+        val.message.method == 'xcpEvent' ||
+        val.message.method == 'xcpDaq')
+    ) {
+      xcpInstanceList.value.add(val.instance)
+    }
+    if (
       trace.value.filterDevice!.length &&
       val.instance &&
       !trace.value.filterDevice!.includes(val.instance)
@@ -1082,7 +1106,6 @@ function logDisplay({ values }: { values: LogItem[] }) {
         ts: val.message.data.ts,
         id: val.message.data.name,
         len: raw.length,
-        dlc: raw.length,
         device: val.label,
         channel: val.instance,
         msgType,
@@ -2356,7 +2379,10 @@ onMounted(() => {
               .trim()
             break
           case 'xcpDaq':
-            color = '#00897B'
+            color =
+              getComputedStyle(document.documentElement)
+                .getPropertyValue('--xcp-daq-color')
+                .trim() || '#00897b'
             break
           case 'canError':
           case 'linError':
@@ -2517,8 +2543,16 @@ onUnmounted(() => {
   color: var(--el-color-success);
 }
 
+:root {
+  --xcp-daq-color: #00897b;
+}
+
+html.dark {
+  --xcp-daq-color: #4db6ac;
+}
+
 .xcpDaq {
-  color: #00897b;
+  color: var(--xcp-daq-color);
 }
 
 .osEvent {

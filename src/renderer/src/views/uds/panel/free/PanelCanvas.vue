@@ -7,6 +7,7 @@
     @pointerdown.self="emit('select', [])"
   >
     <div
+      ref="canvasSpace"
       class="panel-canvas-space"
       :style="{
         width: `${document.width * zoom + 64}px`,
@@ -90,6 +91,7 @@ const emit = defineEmits<{
   page: [id: string, page: string]
 }>()
 const viewport = ref<HTMLElement>()
+const canvasSpace = ref<HTMLElement>()
 const stage = ref<HTMLElement>()
 const t = usePanelLocale()
 let canvasDrag:
@@ -294,7 +296,9 @@ onMounted(() => {
     })
     .on('resizeEnd', finish)
   selecto = new Selecto({
-    container: viewport.value,
+    // Keep the overlay in canvas coordinates inside transformed workspace windows.
+    container: canvasSpace.value,
+    rootContainer: viewport.value!.ownerDocument.body,
     dragContainer: stage.value,
     selectableTargets: Array.from(
       stage.value!.querySelectorAll<HTMLElement>('.panel-canvas-control')

@@ -29,6 +29,11 @@
         "simulate",
         "renode",
         "slcan"
+      ],
+      "darwin-arm64": [
+        "simulate",
+        "slcan",
+        "toomoss"
       ]
     }
   },

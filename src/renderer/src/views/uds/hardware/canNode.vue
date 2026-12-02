@@ -239,7 +239,7 @@
           <el-select
             v-model="data.bitrate.clock"
             size="small"
-            allow-create
+            :allow-create="props.vendor !== 'cansub'"
             filterable
             style="width: 300px"
             @change="clockChange"
@@ -835,6 +835,18 @@ const configInfo: Record<CanVendor, any> = {
     zlgSpec: false,
     can: {
       clock: [{ clock: '80', name: '80' }],
+      preScaler: {
+        min: 1,
+        max: 512
+      },
+      tsg1: {
+        min: 2,
+        max: 256
+      },
+      tsg2: {
+        min: 2,
+        max: 128
+      },
       bitrate: {
         sjw: 4,
         timeSeg1: 63,
@@ -846,6 +858,18 @@ const configInfo: Record<CanVendor, any> = {
     },
     canFd: {
       clock: [{ clock: '80', name: '80' }],
+      preScaler: {
+        min: 1,
+        max: 32
+      },
+      tsg1: {
+        min: 2,
+        max: 256
+      },
+      tsg2: {
+        min: 2,
+        max: 128
+      },
       bitrate: {
         sjw: 4,
         timeSeg1: 63,
@@ -1428,7 +1452,8 @@ const bitrateCheck = (rule: any, value: any, callback: any) => {
       props.vendor == 'kvaser' ||
       props.vendor == 'toomoss' ||
       props.vendor == 'peak' ||
-      props.vendor == 'candle'
+      props.vendor == 'candle' ||
+      props.vendor == 'cansub'
     ) {
       const calcFreq =
         (Number(data.value.bitrate.clock || 40) * 1000000) /

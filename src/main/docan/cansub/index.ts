@@ -221,7 +221,9 @@ export class CANSUB_CAN extends CanBase {
           this.info.canfd && this.info.bitratefd ? toTiming(this.info.bitratefd) : undefined
       },
       errorFrames: true,
-      txConfirm: true
+      txConfirm: true,
+      // Keep the device clock (PTP may set it); timestamps are used relative to the first frame.
+      syncTime: false
     }
     const deadline = Date.now() + CHANNEL_FREE_WAIT_MS
     let channel: CansubChannel

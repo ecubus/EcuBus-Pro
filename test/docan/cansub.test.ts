@@ -109,7 +109,8 @@ describe('cansub', () => {
         timingData: { brp: 2, seg1: 15, seg2: 4, sjw: 4 }
       },
       errorFrames: true,
-      txConfirm: true
+      txConfirm: true,
+      syncTime: false
     })
   })
 

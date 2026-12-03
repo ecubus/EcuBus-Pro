@@ -2619,6 +2619,7 @@ export class UtilClass {
     id: number,
     resp?: {
       err?: string
+      errCode?: number
       data?: any
     }
   ) {
@@ -2626,7 +2627,11 @@ export class UtilClass {
     if (item) {
       if (resp) {
         if (resp.err) {
-          item.reject(new Error(resp.err))
+          const err = new Error(resp.err) as Error & { code?: number }
+          if (typeof resp.errCode === 'number') {
+            err.code = resp.errCode
+          }
+          item.reject(err)
         } else {
           item.resolve(resp.data)
         }

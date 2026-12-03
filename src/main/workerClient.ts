@@ -13,6 +13,7 @@ import { TestEvent } from 'node:test/reporters'
 import { UdsAddress } from './share/uds'
 import { SomeipMessage } from 'nodeCan/someip'
 import { VsomeipAvailabilityInfo } from './share/someip'
+import type { XcpInlineAddr } from './share/xcpConfig'
 import { error } from 'electron-log'
 import fs from 'fs'
 
@@ -38,6 +39,7 @@ type HandlerMap = {
   ) => void | Promise<number> | Promise<void>
   pwmApi: (data: pwmApiSetDuty) => void
   canApi: (data: any) => Promise<any>
+  xcpApi: (data: XcpApiCall) => Promise<any>
   pluginEvent: (data: { name: string; data: any }) => void
   serialApi: (data: SerialApi) => Promise<number>
   someipApi: (data: SomeipApiCall) => Promise<any>
@@ -143,6 +145,28 @@ export type LogApiCall =
       op: 'stopAll'
     }
 
+/** Payload from worker XCP script helpers to {@link NodeClass.xcpApi}. */
+export type XcpApiCall =
+  | {
+      op: 'createConnection'
+      /** Saved connection name. */
+      name?: string
+      /** Inline CAN / UDP / TCP address. */
+      addr?: XcpInlineAddr
+      /** CAN device name override. */
+      device?: string
+    }
+  | {
+      op: 'closeConnection'
+      handle: string
+    }
+  | {
+      op: 'command'
+      handle: string
+      method: string
+      args?: unknown[]
+    }
+
 type EventHandlerMap = {
   [K in keyof HandlerMap]: HandlerMap[K]
 }
@@ -171,6 +195,8 @@ export default class UdsTester {
   private varCb: any
   methods: string[] = []
   eventHandlerMap: Partial<EventHandlerMap> = {}
+  /** Invoked when the worker crashes or exits unexpectedly so the owner can release resources. */
+  onExit?: () => void
 
   private pendingRequests = new Map<
     number,
@@ -256,6 +282,12 @@ export default class UdsTester {
       if (code !== 0 && !this.selfStop) {
         this.log.systemMsg(`worker terminated with code ${code}`, this.ts, 'error')
         this.stop(true)
+      } else if (!this.selfStop && !this.stopping) {
+        try {
+          this.onExit?.()
+        } catch {
+          /* ignore */
+        }
       }
     })
 
@@ -422,10 +454,12 @@ export default class UdsTester {
               })
               .catch((e) => {
                 if (id !== undefined) {
+                  const errCode = typeof e?.code === 'number' ? e.code : undefined
                   this.exec('__eventDone', [
                     id,
                     {
-                      err: e.toString()
+                      err: e.toString(),
+                      ...(errCode !== undefined ? { errCode } : {})
                     }
                   ]).catch(reject)
                 }
@@ -442,10 +476,12 @@ export default class UdsTester {
           }
         } catch (e) {
           if (id !== undefined) {
+            const errCode = typeof (e as any)?.code === 'number' ? (e as any).code : undefined
             this.exec('__eventDone', [
               id,
               {
-                err: e instanceof Error ? e.toString() : 'Unknown error'
+                err: e instanceof Error ? e.toString() : 'Unknown error',
+                ...(errCode !== undefined ? { errCode } : {})
               }
             ]).catch(reject)
           }
@@ -589,7 +625,13 @@ export default class UdsTester {
     if (this.getInfoPromise) {
       this.getInfoPromise.reject(new Error('worker terminated'))
     }
-    if (!error) {
+    if (error) {
+      try {
+        this.onExit?.()
+      } catch {
+        /* ignore */
+      }
+    } else {
       // 尝试优雅地结束worker（必须在 selfStop = true 之前发送，否则 workerEmit 会直接短路）
       let timer: NodeJS.Timeout | undefined
       const timeoutPromise = new Promise<void>((resolve) => {

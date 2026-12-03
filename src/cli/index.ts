@@ -97,6 +97,34 @@ const myFormat = format.printf(({ level, message, label, timestamp }) => {
       const data = msg.data as { service: ServiceItem; ts: number; recvData?: Buffer; msg?: string }
       const hexData = data.recvData?.toString('hex').match(/.{2}/g)?.join(' ')
       msg = `${data.service.name} | ${msg.method == 'udsSent' ? 'Req' : 'Resp'} |TS: ${data.ts} | ${hexData}`
+    } else if (
+      msg.method == 'xcpSent' ||
+      msg.method == 'xcpRecv' ||
+      msg.method == 'xcpErr' ||
+      msg.method == 'xcpEvent' ||
+      msg.method == 'xcpDaq'
+    ) {
+      const data = msg.data as {
+        name?: string
+        symbol?: string
+        ts?: number
+        bytes?: number[]
+        detail?: string
+        dir?: 'out' | 'in'
+      }
+      if (msg.method == 'xcpErr') {
+        fn = colors.red
+      } else if (msg.method == 'xcpEvent') {
+        fn = colors.yellow
+      }
+      const hexData = Array.isArray(data.bytes)
+        ? data.bytes.map((b) => (b & 0xff).toString(16).padStart(2, '0')).join(' ')
+        : ''
+      const dir = data.dir == 'out' ? 'TX' : 'RX'
+      const parts = [data.name || data.symbol || 'XCP', dir, `TS: ${data.ts ?? 0}`]
+      if (data.detail) parts.push(data.detail)
+      if (hexData) parts.push(hexData)
+      msg = parts.join(' | ')
     } else if (msg.method == 'udsIndex') {
       const data = msg.data as {
         index: number

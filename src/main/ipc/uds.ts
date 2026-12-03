@@ -92,6 +92,8 @@ import {
 
 import TraceItem from '../ostrace/item'
 import { startPlugins, stopPlugins } from './plugin'
+import { resetXcpWorkerPresence } from '../xcp/presence'
+import { closeActiveXcpProbes } from './xcp'
 import Replay, { ReplayReader } from '../replay'
 import { BlfReader } from '../replay/blfReader'
 import { AscReader } from '../replay/ascReader'
@@ -233,7 +235,12 @@ ipcMain.handle('ipc-run-test', async (event, ...arg) => {
     serialBaseMap,
     testers
   )
-  await node.start(testControl)
+  try {
+    await node.start(testControl)
+  } catch (err) {
+    await node.closeAsync().catch(() => undefined)
+    throw err
+  }
   testMap.set(test.id, node)
   try {
     await node.getTestInfo()
@@ -319,6 +326,19 @@ interface NodeItemA {
 }
 
 const canBaseMap = new Map<string, CanBase>()
+
+/** CAN device opened by a running project, looked up by the name shown in Devices. */
+export function findOpenCanDevice(name?: string): CanBase {
+  if (name) {
+    for (const base of canBaseMap.values()) {
+      if (base.info.name === name) return base
+    }
+    throw new Error(`CAN device '${name}' is not open. Start the project first.`)
+  }
+  const first = canBaseMap.values().next().value as CanBase | undefined
+  if (!first) throw new Error('No CAN device is open. Start the project first.')
+  return first
+}
 const ethBaseMap = new Map<string, EthBaseInfo>()
 const linBaseMap = new Map<string, LinBase>()
 const pwmBaseMap = new Map<string, PwmBase>()
@@ -706,6 +726,9 @@ async function globalStart(
     replayMap.set(key, replayItem)
   }
 
+  // Set startTs before script nodes run Util.Init so early logs get relative timestamps.
+  global.startTs = getTsUs()
+
   //nodes
   for (const key in data.nodes) {
     signal.throwIfAborted()
@@ -794,8 +817,6 @@ async function globalStart(
       lastTs = now
     }, 200)
   }
-
-  global.startTs = getTsUs()
 }
 
 const exTransportList: string[] = []
@@ -881,12 +902,12 @@ ipcMain.handle('ipc-global-start', async (event, ...arg) => {
       if (v.value) {
         const parentName: string[] = []
 
-        // 递归查找所有父级名称
+        // 閫掑綊鏌ユ壘鎵€鏈夌埗绾у悕绉?
         let currentVar = v
         while (currentVar.parentId) {
           const parent = vars[currentVar.parentId]
           if (parent) {
-            parentName.unshift(parent.name) // 将父级名称添加到数组开头
+            parentName.unshift(parent.name) // 灏嗙埗绾у悕绉版坊鍔犲埌鏁扮粍寮€澶?
             currentVar = parent
           } else {
             break
@@ -1029,6 +1050,9 @@ export function globalStop(emit = false): Promise<void> {
         value.closeAsync ? value.closeAsync() : Promise.resolve(value.close())
       )
     ])
+    closeActiveXcpProbes()
+    // Worker XCP transports are closed with their node. Clear any leftover presence.
+    resetXcpWorkerPresence()
 
     canBaseMap.forEach((value) => {
       value.close()

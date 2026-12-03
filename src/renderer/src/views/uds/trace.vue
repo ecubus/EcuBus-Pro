@@ -550,16 +550,29 @@ function othersFeature(command: string) {
       })
   }
 }
+const xcpInstanceList = ref<Set<string>>(new Set())
+
 const allInstanceList = computed(() => {
   const list: string[] = []
+  const pushUnique = (name?: string) => {
+    if (name && !list.includes(name)) list.push(name)
+  }
   for (const item of Object.values(database.devices)) {
     if (item.type == 'can' && item.canDevice) {
-      list.push(item.canDevice.name)
+      pushUnique(item.canDevice.name)
     } else if (item.type == 'lin' && item.linDevice) {
-      list.push(item.linDevice.name)
+      pushUnique(item.linDevice.name)
     } else if (item.type == 'eth' && item.ethDevice) {
-      list.push(item.ethDevice.name)
+      pushUnique(item.ethDevice.name)
     }
+  }
+  for (const item of Object.values(database.xcp ?? {})) {
+    if (item.transport !== 'can') {
+      pushUnique(item.device || `${item.ip}:${item.port}`)
+    }
+  }
+  for (const inst of xcpInstanceList.value) {
+    pushUnique(inst)
   }
   return list
 })
@@ -634,6 +647,16 @@ interface UdsErrorLog {
   deviceId?: string
   data: { msg: string; ts: number }
 }
+interface XcpLog {
+  method: 'xcpSent' | 'xcpRecv' | 'xcpErr' | 'xcpEvent' | 'xcpDaq'
+  data: {
+    name: string
+    kind: 'cmd' | 'res' | 'err' | 'ev' | 'serv' | 'daq' | 'stim'
+    ts: number
+    bytes?: number[] | Uint8Array
+    detail?: string
+  }
+}
 interface LinErrorLog {
   method: 'linError'
   deviceId?: string
@@ -669,6 +692,7 @@ interface LogItem {
     | SomeipServiceValidLog
     | OsEventLog
     | OsErrorLog
+    | XcpLog
   level: string
   instance: string
   label: string
@@ -688,6 +712,7 @@ watch(globalStart, (val) => {
 function clearLog(msg = i18next.t('uds.trace.tooltips.clearTrace')) {
   allLogData = []
   idList.value.clear()
+  xcpInstanceList.value.clear()
   liveSeqCounter = 0
   if (!globalStart.value) {
     liveStartMs = 0
@@ -902,6 +927,16 @@ function logDisplay({ values }: { values: LogItem[] }) {
   }
   for (const val of vals) {
     if (
+      val.instance &&
+      (val.message.method == 'xcpSent' ||
+        val.message.method == 'xcpRecv' ||
+        val.message.method == 'xcpErr' ||
+        val.message.method == 'xcpEvent' ||
+        val.message.method == 'xcpDaq')
+    ) {
+      xcpInstanceList.value.add(val.instance)
+    }
+    if (
       trace.value.filterDevice!.length &&
       val.instance &&
       !trace.value.filterDevice!.includes(val.instance)
@@ -1038,6 +1073,45 @@ function logDisplay({ values }: { values: LogItem[] }) {
         channel: val.instance,
         msgType: msgType,
         children: (val.message.data as any).children
+      })
+    } else if (
+      val.message.method == 'xcpSent' ||
+      val.message.method == 'xcpRecv' ||
+      val.message.method == 'xcpErr' ||
+      val.message.method == 'xcpEvent' ||
+      val.message.method == 'xcpDaq'
+    ) {
+      const bytes = val.message.data.bytes
+      const raw = bytes instanceof Uint8Array ? bytes : Uint8Array.from(bytes ?? [])
+      const kind = val.message.data.kind
+      const msgType =
+        kind === 'cmd'
+          ? i18next.t('uds.trace.messageTypes.xcpCmd')
+          : kind === 'res'
+            ? i18next.t('uds.trace.messageTypes.xcpRes')
+            : kind === 'err'
+              ? i18next.t('uds.trace.messageTypes.xcpErr')
+              : kind === 'ev'
+                ? i18next.t('uds.trace.messageTypes.xcpEv')
+                : kind === 'serv'
+                  ? i18next.t('uds.trace.messageTypes.xcpServ')
+                  : kind === 'stim'
+                    ? i18next.t('uds.trace.messageTypes.xcpStim')
+                    : i18next.t('uds.trace.messageTypes.xcpDaq')
+      insertData({
+        method: val.message.method,
+        dir: val.message.method == 'xcpSent' || kind === 'stim' ? 'Tx' : 'Rx',
+        name: val.message.data.name,
+        data: data2str(raw).trim(),
+        ts: val.message.data.ts,
+        id: val.message.data.name,
+        len: raw.length,
+        device: val.label,
+        channel: val.instance,
+        msgType,
+        children: val.message.data.detail
+          ? [{ name: val.message.data.name, data: val.message.data.detail }]
+          : undefined
       })
     } else if (val.message.method == 'canError') {
       //find last udsSent or udsPreSend
@@ -1232,12 +1306,29 @@ const props = defineProps({
   },
   defaultCheckList: {
     type: Array as PropType<string[]>,
-    default: () => ['canBase', 'ipBase', 'linBase', 'serialBase', 'uds', 'someipBase', 'osTrace']
+    default: () => [
+      'canBase',
+      'ipBase',
+      'linBase',
+      'serialBase',
+      'uds',
+      'xcp',
+      'someipBase',
+      'osTrace'
+    ]
   }
 })
 
 function filterChange(
-  method: 'uds' | 'canBase' | 'ipBase' | 'linBase' | 'serialBase' | 'someipBase' | 'osTrace',
+  method:
+    | 'uds'
+    | 'xcp'
+    | 'canBase'
+    | 'ipBase'
+    | 'linBase'
+    | 'serialBase'
+    | 'someipBase'
+    | 'osTrace',
   val: boolean
 ) {
   const i = LogFilter.value.find((v) => v.v == method)
@@ -1970,7 +2061,7 @@ function togglePause() {
 const LogFilter = ref<
   {
     label: string
-    v: 'uds' | 'canBase' | 'ipBase' | 'linBase' | 'serialBase' | 'someipBase' | 'osTrace'
+    v: 'uds' | 'xcp' | 'canBase' | 'ipBase' | 'linBase' | 'serialBase' | 'someipBase' | 'osTrace'
     value: string[]
   }[]
 >([
@@ -1993,6 +2084,11 @@ const LogFilter = ref<
     label: i18next.t('uds.trace.filters.uds'),
     v: 'uds',
     value: ['udsSent', 'udsRecv']
+  },
+  {
+    label: i18next.t('uds.trace.filters.xcp'),
+    v: 'xcp',
+    value: ['xcpSent', 'xcpRecv', 'xcpErr', 'xcpEvent', 'xcpDaq']
   },
   {
     label: i18next.t('uds.trace.filters.eth'),
@@ -2271,9 +2367,22 @@ onMounted(() => {
 
           case 'udsSent':
           case 'udsRecv':
+          case 'xcpSent':
+          case 'xcpRecv':
             color = getComputedStyle(document.documentElement)
               .getPropertyValue('--el-color-info')
               .trim()
+            break
+          case 'xcpEvent':
+            color = getComputedStyle(document.documentElement)
+              .getPropertyValue('--el-color-success')
+              .trim()
+            break
+          case 'xcpDaq':
+            color =
+              getComputedStyle(document.documentElement)
+                .getPropertyValue('--xcp-daq-color')
+                .trim() || '#00897b'
             break
           case 'canError':
           case 'linError':
@@ -2285,6 +2394,7 @@ onMounted(() => {
             break
           case 'linWarning':
           case 'udsWarning':
+          case 'xcpErr':
           case 'udsNegRecv':
             color = getComputedStyle(document.documentElement)
               .getPropertyValue('--el-color-warning')
@@ -2418,6 +2528,31 @@ onUnmounted(() => {
 
 .udsNegRecv {
   color: var(--el-color-warning);
+}
+
+.xcpSent,
+.xcpRecv {
+  color: var(--el-color-info);
+}
+
+.xcpErr {
+  color: var(--el-color-warning);
+}
+
+.xcpEvent {
+  color: var(--el-color-success);
+}
+
+:root {
+  --xcp-daq-color: #00897b;
+}
+
+html.dark {
+  --xcp-daq-color: #4db6ac;
+}
+
+.xcpDaq {
+  color: var(--xcp-daq-color);
 }
 
 .osEvent {

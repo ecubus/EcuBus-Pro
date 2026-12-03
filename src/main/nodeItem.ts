@@ -9,11 +9,16 @@ import UdsTester, {
   linApiStartSch,
   linApiStopSch,
   LogApiCall,
+  XcpApiCall,
   pwmApiSetDuty,
   SerialApi,
   SomeipApiCall
 } from './workerClient'
 import { CAN_TP, CAN_TP_SOCKET, TpError as CanTpError } from './docan/cantp'
+import { XcpMaster, XcpTransport } from './xcp'
+import { openTransportFromConfig } from './xcp/openConfig'
+import { noteXcpWorkerClose, noteXcpWorkerOpen } from './xcp/presence'
+import { resolveXcpConnection, XcpConnectionConfig, XcpInlineAddr } from './share/xcpConfig'
 import {
   addDeviceTransport,
   removeDeviceTransport,
@@ -88,11 +93,69 @@ class TestTransport extends Transport {
     callback()
   }
 }
+/** Whitelist of {@link XcpMaster} methods callable through the worker `xcpApi` bridge. */
+const XCP_ALLOWED_METHODS = new Set<string>([
+  'connect',
+  'disconnect',
+  'getStatus',
+  'synch',
+  'getCommModeInfo',
+  'getVersion',
+  'getId',
+  'setRequest',
+  'getSeed',
+  'unlock',
+  'setMta',
+  'upload',
+  'shortUpload',
+  'buildChecksum',
+  'userCmd',
+  'transportLayerCmd',
+  'download',
+  'downloadNext',
+  'downloadMax',
+  'shortDownload',
+  'modifyBits',
+  'setCalPage',
+  'getCalPage',
+  'copyCalPage',
+  'setDaqPtr',
+  'writeDaq',
+  'setDaqListMode',
+  'startStopDaqList',
+  'startStopSynch',
+  'getDaqClock',
+  'getDaqProcessorInfo',
+  'getDaqResolutionInfo',
+  'getDaqEventInfo',
+  'getPagProcessorInfo',
+  'readId',
+  'uploadBytes',
+  'readIndication',
+  'freeDaq',
+  'allocDaq',
+  'allocOdt',
+  'allocOdtEntry',
+  'clearDaqList',
+  'programStart',
+  'programClear',
+  'program',
+  'programReset',
+  'programNext',
+  'programMax',
+  'programVerify'
+])
+
 export class NodeClass {
   pool?: UdsTester
   private cantp: CAN_TP[] = []
   private lintp: LIN_TP[] = []
   private cantpSocketMap: Map<string, { tp: CAN_TP; socket: CAN_TP_SOCKET }> = new Map()
+  private xcpMasterMap: Map<
+    string,
+    { master: XcpMaster; transport: XcpTransport; configId?: string }
+  > = new Map()
+  private xcpClosing = false
   private activeLogIds = new Set<string>()
   private linBaseId: string[] = []
   private canBaseId: string[] = []
@@ -178,6 +241,7 @@ export class NodeClass {
         this.testers,
         this.testOptions
       )
+      this.pool.onExit = () => this.closeAllXcp()
       if (this.testOptions) {
         this.log?.systemMsg(`START  Test Config ${this.nodeItem.name} starting`, getTsUs(), 'info')
       }
@@ -255,6 +319,7 @@ export class NodeClass {
       this.pool.registerHandler('runUdsSeq', this.runUdsSeq.bind(this))
       this.pool.registerHandler('linApi', this.linApi.bind(this))
       this.pool.registerHandler('canApi', this.canApi.bind(this))
+      this.pool.registerHandler('xcpApi', this.xcpApi.bind(this))
       this.pool.registerHandler('stopUdsSeq', this.stopUdsSeq.bind(this))
       this.pool.registerHandler('pwmApi', this.pwmApi.bind(this))
       this.pool.registerHandler('serialApi', this.serialApi.bind(this))
@@ -1039,6 +1104,106 @@ export class NodeClass {
     throw new Error(`unknown canApi op: ${op}`)
   }
 
+  /**
+   * Worker RPC: XCP master operations over CAN, UDP or TCP.
+   *
+   * Ops:
+   * - `createConnection` — open an {@link XcpMaster} for a saved connection name or an inline address.
+   * - `closeConnection` — dispose a previously opened connection.
+   * - `command` — invoke a whitelisted {@link XcpMaster} method by name with args.
+   *
+   * CAN connections only use CAN devices attached to this node in the Network view.
+   */
+  async xcpApi(data: XcpApiCall): Promise<any> {
+    const { op } = data
+
+    const findCanBase = (device?: string) => {
+      const name = device?.trim()
+      if (name) {
+        for (const channelId of this.canBaseId) {
+          const item = this.canBaseMap.get(channelId)
+          if (item && item.info.name == name) return item
+        }
+        throw new Error(`CAN device '${name}' is not attached to this node`)
+      }
+      if (this.canBaseId.length > 0) {
+        const item = this.canBaseMap.get(this.canBaseId[0])
+        if (item) return item
+      }
+      throw new Error('no CAN device attached to this node')
+    }
+
+    if (op === 'createConnection') {
+      if (this.xcpClosing) {
+        throw new Error('node is closing')
+      }
+      const configs = (global.dataSet?.xcp ?? {}) as Record<string, XcpConnectionConfig>
+      const input = (data.name ?? data.addr) as string | XcpInlineAddr
+      const cfg = resolveXcpConnection(input, configs, data.device)
+      const transport = openTransportFromConfig(
+        cfg,
+        cfg.transport === 'can' ? findCanBase : undefined
+      )
+      let master: XcpMaster
+      try {
+        master = new XcpMaster(transport, cfg.timeout)
+      } catch (err) {
+        transport.close()
+        throw err
+      }
+      const handle = `xcp-${Date.now()}-${Math.random().toString(36).slice(2)}`
+      const configId = cfg.id !== 'inline' ? cfg.id : undefined
+      this.xcpMasterMap.set(handle, { master, transport, configId })
+      if (configId) noteXcpWorkerOpen(configId, cfg.name)
+      return handle
+    }
+
+    if (op === 'closeConnection') {
+      const entry = this.xcpMasterMap.get(data.handle)
+      if (!entry) throw new Error(`XCP handle '${data.handle}' not found`)
+      this.xcpMasterMap.delete(data.handle)
+      this.disposeXcp(entry)
+      return
+    }
+
+    if (op === 'command') {
+      const entry = this.xcpMasterMap.get(data.handle)
+      if (!entry) throw new Error(`XCP handle '${data.handle}' not found`)
+      const method = data.method
+      if (typeof method !== 'string' || !XCP_ALLOWED_METHODS.has(method)) {
+        throw new Error(`unknown or forbidden xcp command: ${method}`)
+      }
+      const args = data.args ?? []
+      if (!Array.isArray(args)) throw new Error('xcp command args must be an array')
+      const fn = (entry.master as any)[method]
+      if (typeof fn !== 'function') {
+        throw new Error(`unknown or forbidden xcp command: ${method}`)
+      }
+      const result = await fn.apply(entry.master, args)
+      // Normalize Buffers to plain number arrays so they survive worker RPC cleanly.
+      return Buffer.isBuffer(result) ? Array.from(result) : result
+    }
+
+    throw new Error(`unknown xcpApi op: ${(data as { op: string }).op}`)
+  }
+
+  private disposeXcp(entry: { master: XcpMaster; configId?: string }) {
+    try {
+      entry.master.close()
+    } catch (e) {
+      sysLog.warn(`close xcp connection failed: ${e}`)
+    } finally {
+      noteXcpWorkerClose(entry.configId)
+    }
+  }
+
+  /** Close every XCP handle this node's worker still holds. */
+  private closeAllXcp() {
+    const entries = [...this.xcpMasterMap.values()]
+    this.xcpMasterMap.clear()
+    for (const entry of entries) this.disposeXcp(entry)
+  }
+
   private resolveSomeipClient(channel?: string): VSomeIP_Client {
     if (channel) {
       const c = this.someipMap.get(channel)
@@ -1732,6 +1897,8 @@ export class NodeClass {
       tp.close(false)
     }
     this.cantpSocketMap.clear()
+    this.xcpClosing = true
+    this.closeAllXcp()
     for (const logId of this.activeLogIds) {
       removeDeviceTransport(logId)
     }

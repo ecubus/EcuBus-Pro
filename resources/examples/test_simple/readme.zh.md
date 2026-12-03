@@ -90,7 +90,7 @@ describe('UDS Test', () => {
 - CAN-IA
   - ID (1)，按a发送
   - ID (2)，按b发送
-    ![alt text](image.png)
+![alt text](image.png)
 
 ## 测试特性
 

@@ -101,14 +101,18 @@
       "link": "someip/index.md"
     },
     {
-      "text": "OSEK OS跟踪",
+      "text": "XCP",
+      "link": "xcp/index.md"
+    },
+    {
+      "text": "OSEK OS Tracking",
       "link": "osTrace/index.md"
     },
     {
-      "text": "诊断",
+      "text": "Diagnostic",
       "items": [
         {
-          "text": "内置脚本",
+          "text": "Build In Script",
           "link": "uds/buildInScript/buildInScript.md"
         },
         {
@@ -116,51 +120,51 @@
           "link": "uds/testerPresent/testerPresent.md"
         },
         {
-          "text": "UDS → C代码",
+          "text": "UDS -> C Code",
           "link": "uds/udscode/udscode.md"
         },
         {
-          "text": "UDS Bootloader实现指南",
+          "text": "UDS Bootloader Implementation Guide",
           "link": "uds/example/example.md"
         }
       ]
     },
     {
-      "text": "跟踪",
+      "text": "Trace",
       "link": "trace/trace.md"
     },
     {
-      "text": "图形",
+      "text": "Graph",
       "link": "graph/graph.md"
     },
     {
-      "text": "变量",
+      "text": "Variable",
       "link": "var/var.md"
     },
     {
-      "text": "脚本",
+      "text": "Script",
       "link": "script/script.md",
       "items": [
         {
-          "text": "使用外部包",
+          "text": "Use External Package",
           "link": "script/SerialPort/scriptSerialPort.md"
         },
         {
-          "text": "CAPL→TS",
+          "text": "CAPL->TS",
           "link": "script/capl2ts/capl2ts.md"
         },
         {
-          "text": "AI助手",
+          "text": "AI Assistant",
           "link": "script/ai.md"
         }
       ]
     },
     {
-      "text": "测试",
+      "text": "Test",
       "link": "test/test.md"
     },
     {
-      "text": "数据库",
+      "text": "Database",
       "link": "database/database.md",
       "items": [
         {
@@ -174,18 +178,18 @@
       ]
     },
     {
-      "text": "面板",
+      "text": "Panel",
       "link": "panel/index.md"
     },
     {
-      "text": "插件",
+      "text": "Plugin",
       "link": "plugin/plugin.md"
     },
     {
-      "text": "设置",
+      "text": "Setting",
       "items": [
         {
-          "text": "通用",
+          "text": "General",
           "link": "setting/general.md"
         }
       ]

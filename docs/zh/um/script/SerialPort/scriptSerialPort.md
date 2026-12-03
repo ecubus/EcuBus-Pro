@@ -11,7 +11,7 @@ EcuBus-Pro 提供了一个图形化的包管理器界面，用于轻松安装、
 1. 对于新项目，您会看到一条消息“未找到 package.json”和一个“初始化 package.json”按钮。点击此按钮以创建新的 package.json 文件。
 
 2. 点击主界面左侧导航栏中的“Packages”选项
-   ![Package Manager](../../../../media/um/script/SerialPort/package.png)
+  ![Package Manager](../../../../media/um/script/SerialPort/package.png)
 
 3. 在包管理器界面中：
    - 输入您要安装的包的名称

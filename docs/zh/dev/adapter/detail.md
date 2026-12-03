@@ -66,7 +66,7 @@ zlg.node：编译后的 node 模块，可在 .ts 文件中使用
    将 .h 文件和 .lib 替换为 vector 文件，其他文件暂时保持不变，并将所有文件重命名为 vector。
 
 2. 修改 SWIG 接口文件 vector.i，将模块名称和包含的头文件替换为 vector 的，暂时禁用所有各种 pointer_class、array_class 等，因为这些定义和映射来自 .h 文件，新的 vxlapi.h 可能不包含它们。如果需要，稍后添加它们，确保 .i 不包含原始 zlgcan.h 内容。  
-   保持其他线程安全函数如 CreateTSFN 不变。
+保持其他线程安全函数如 CreateTSFN 不变。
 
    ```plain
    %module vector
@@ -108,7 +108,7 @@ zlg.node：编译后的 node 模块，可在 .ts 文件中使用
    ```
 
 5. 在此步骤中，swig 目录中的程序不再包含原始 ZLG 代码内容，因此可以构建 vector.node。修改 .\\docan\\binding.gyp，在 'target_name': 'zlg' 之后添加 'target_name': 'vector' 内容，并禁用其他设备的构建指令，这样 npx node-gyp rebuild 就不会每次都重复构建 peak、kvaser 和其他驱动程序。  
-   'target_name': 'vector' 需要为 vxlapi64.lib 和 vector_wrap.cxx、tsfn.cxx 指定正确的路径。
+'target_name': 'vector' 需要为 vxlapi64.lib 和 vector_wrap.cxx、tsfn.cxx 指定正确的路径。
 
 ```json
 # 'target_name': 'peak',

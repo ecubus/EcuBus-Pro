@@ -7,16 +7,17 @@ CAN/CAN-FD 是一种行业标准的车辆总线协议，专为汽车应用中可
 
 支持的硬件：
 
-| 制造商     | 协议                                     |
-| ------- | -------------------------------------- |
-| 模拟      | CAN、CAN-FD — [软件虚拟总线](./simulate.md)   |
-| PEAK    | CAN, CAN-FD                            |
-| KVASER  | CAN, CAN-FD                            |
-| ZLG     | CAN, CAN-FD                            |
-| Toomoss | CAN, CAN-FD                            |
-| VECTOR  | CAN, CAN-FD                            |
-| SLCAN   | CAN, CAN-FD                            |
-| Renode  | CAN、CAN-FD — 用于 Renode CANHub 的外部控制客户端 |
+| 制造商     | 协议                                                                                           |
+| ------- | -------------------------------------------------------------------------------------------- |
+| 模拟      | CAN、CAN-FD — [软件虚拟总线](./simulate.md)                                                         |
+| PEAK    | CAN, CAN-FD                                                                                  |
+| KVASER  | CAN, CAN-FD                                                                                  |
+| ZLG     | CAN, CAN-FD                                                                                  |
+| Toomoss | CAN, CAN-FD                                                                                  |
+| VECTOR  | CAN, CAN-FD                                                                                  |
+| SLCAN   | CAN, CAN-FD                                                                                  |
+| Renode  | CAN、CAN-FD — 用于 Renode CANHub 的外部控制客户端                                                       |
+| CANsub  | CAN、CAN-FD — CSS Electronics CANsub.2 / CANsub.4，通过 USB 或以太网 |
 
 ## Renode
 
@@ -31,6 +32,12 @@ can_external: CAN.CANExternalControlBus @ sysbus
 emulation CreateExternalControlServer "server" 1234
 connector Connect sysbus.can_external canHub
 ```
+
+## CANsub
+
+CANsub 设备通过 USB 或以太网，经由 REST API 和 WebSocket 数据流连接到 CSS Electronics [CANsub.2](https://www.csselectronics.com/products/can-fd-usb-interface-ethernet-cansub-2) 或 [CANsub.4](https://www.csselectronics.com/products/can-bus-interface-usb-ethernet-cansub-4)。无需驱动程序。
+
+将 `Host` 设置为设备地址：通过 USB 时使用 `<device id>-usb.local`，通过以太网时使用主机名或 IP。 `Device` 用于选择通道（CANsub.2 具有 CAN1 和 CAN2）。 CAN 时钟为 80 MHz。时间戳来自设备，发送的帧在设备确认后上报。一个通道一次仅服务一个客户端，因此请先在 webCAN 或其他工具中将其断开。
 
 ## SLCAN 特殊说明
 

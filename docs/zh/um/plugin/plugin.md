@@ -32,7 +32,7 @@
 - 将新功能无缝集成到当前工作流中
 - 在不修改核心代码的情况下增强现有功能
 - 为特定标签页提供专业工具
-  ![tab-extensions](../../../media/um/plugin/image-1.png)
+![tab-extensions](../../../media/um/plugin/image-1.png)
 
 ### 开发支持
 

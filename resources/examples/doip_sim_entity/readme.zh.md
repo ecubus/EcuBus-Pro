@@ -32,7 +32,7 @@ Util.On('Tester_eth_1.DiagnosticSessionControl160.send', async (req) => {
 - 测试仪地址：200
 - 网关地址：100
 - 模拟方式：选择 `sim_entity`，即节点名称。
-  ![alt text](image-2.png)
+![alt text](image-2.png)
 
 ## 执行
 

@@ -58,6 +58,25 @@
       </el-select>
     </el-form-item>
     <el-form-item
+      v-if="props.vendor == 'cansub'"
+      :label="i18next.t('uds.hardware.canNode.labels.cansubHost')"
+      prop="cansubHost"
+    >
+      <template #label="{ label }">
+        <span class="vm">
+          <span>{{ label }}</span>
+          <el-tooltip
+            :content="i18next.t('uds.hardware.canNode.tooltips.cansubHost')"
+            placement="bottom"
+            effect="light"
+          >
+            <el-icon class="question-icon"><QuestionFilled /></el-icon>
+          </el-tooltip>
+        </span>
+      </template>
+      <el-input v-model="data.cansubHost" placeholder="2c08fbb4-usb.local" style="width: 300px" />
+    </el-form-item>
+    <el-form-item
       v-if="props.vendor == 'renode'"
       :label="i18next.t('uds.hardware.canNode.labels.renodeHost')"
       prop="renodeHost"
@@ -220,7 +239,7 @@
           <el-select
             v-model="data.bitrate.clock"
             size="small"
-            allow-create
+            :allow-create="props.vendor !== 'cansub'"
             filterable
             style="width: 300px"
             @change="clockChange"
@@ -805,6 +824,69 @@ const configInfo: Record<CanVendor, any> = {
     zlgSpec: false,
     can: {},
     canFd: {}
+  },
+  cansub: {
+    clock: true,
+    timeSeg1: true,
+    timeSeg2: true,
+    sjw: true,
+    preScaler: true,
+    freq: true,
+    zlgSpec: false,
+    can: {
+      clock: [{ clock: '80', name: '80' }],
+      preScaler: {
+        min: 1,
+        max: 512
+      },
+      tsg1: {
+        min: 2,
+        max: 256
+      },
+      tsg2: {
+        min: 2,
+        max: 128
+      },
+      bitrate: {
+        sjw: 4,
+        timeSeg1: 63,
+        timeSeg2: 16,
+        preScaler: 2,
+        freq: 500000,
+        clock: '80'
+      }
+    },
+    canFd: {
+      clock: [{ clock: '80', name: '80' }],
+      preScaler: {
+        min: 1,
+        max: 32
+      },
+      tsg1: {
+        min: 2,
+        max: 256
+      },
+      tsg2: {
+        min: 2,
+        max: 128
+      },
+      bitrate: {
+        sjw: 4,
+        timeSeg1: 63,
+        timeSeg2: 16,
+        preScaler: 2,
+        freq: 500000,
+        clock: '80'
+      },
+      bitratefd: {
+        sjw: 4,
+        timeSeg1: 15,
+        timeSeg2: 4,
+        preScaler: 2,
+        freq: 2000000,
+        clock: '80'
+      }
+    }
   }
 }
 
@@ -1054,7 +1136,8 @@ function getBaudrateSP(speed: CanBitrate, index: number) {
     props.vendor == 'kvaser' ||
     props.vendor == 'toomoss' ||
     props.vendor == 'vector' ||
-    props.vendor == 'candle'
+    props.vendor == 'candle' ||
+    props.vendor == 'cansub'
   ) {
     let f_clock = Number(speed.clock || 80) * 1000000
     if (index == 1) {
@@ -1238,7 +1321,8 @@ const bitrateCheck = (rule: any, value: any, callback: any) => {
     props.vendor == 'peak' ||
     props.vendor == 'kvaser' ||
     props.vendor == 'toomoss' ||
-    props.vendor == 'candle'
+    props.vendor == 'candle' ||
+    props.vendor == 'cansub'
   ) {
     if (data.value.bitrate.clock == undefined) {
       callback(new Error(i18next.t('uds.hardware.canNode.validation.selectClock')))
@@ -1368,7 +1452,8 @@ const bitrateCheck = (rule: any, value: any, callback: any) => {
       props.vendor == 'kvaser' ||
       props.vendor == 'toomoss' ||
       props.vendor == 'peak' ||
-      props.vendor == 'candle'
+      props.vendor == 'candle' ||
+      props.vendor == 'cansub'
     ) {
       const calcFreq =
         (Number(data.value.bitrate.clock || 40) * 1000000) /
@@ -1430,6 +1515,13 @@ const rules: FormRules<CanBaseInfo> = {
       required: true,
       message: i18next.t('uds.hardware.canNode.validation.selectDevice'),
       trigger: 'change'
+    }
+  ],
+  cansubHost: [
+    {
+      required: props.vendor === 'cansub',
+      message: i18next.t('uds.hardware.canNode.validation.inputCansubHost'),
+      trigger: 'blur'
     }
   ],
   'bitrate.clock': {

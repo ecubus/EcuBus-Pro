@@ -1146,7 +1146,8 @@
         "vector": "VECTOR",
         "slcan": "SLCAN",
         "candle": "CANDLE",
-        "renode": "Renode"
+        "renode": "Renode",
+        "cansub": "CANsub"
       },
       "canNode": {
         "sections": {
@@ -1165,6 +1166,7 @@
           "renodePort": "Port",
           "renodeMachine": "Machine",
           "renodeBus": "CAN bus",
+          "cansubHost": "Host",
           "canFdEnable": "CAN FD Enable",
           "clockFreq": "Clock Freq (MHz)",
           "database": "Database"
@@ -1180,6 +1182,7 @@
           "renodePort": "TCP port from CreateExternalControlServer. Default 1234.",
           "renodeMachine": "Renode machine name. Default machine-0.",
           "renodeBus": "CANExternalControlBus path on that machine. Default sysbus.can_external.",
+          "cansubHost": "CANsub hostname or IP, e.g. 2c08fbb4-usb.local over USB or the IP over Ethernet. Device selects the channel.",
           "clockFreq": "If you can't find the frequency you need, you can input it manually",
           "bitTimingCalculator": "Bit Timing Calculator"
         },
@@ -1200,6 +1203,7 @@
           "nameExists": "The name already exists",
           "inputNodeName": "Please input node name",
           "selectDevice": "Please select device",
+          "inputCansubHost": "Please input the CANsub hostname or IP",
           "clockMustBeNumber": "Clock must be a number",
           "selectClock": "Please select clock",
           "tseg1GreaterThanTseg2": "normal tseg1 must be greater than tseg2-1",

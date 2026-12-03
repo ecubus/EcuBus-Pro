@@ -12,6 +12,7 @@ import { CanBase } from './base'
 import { SLCAN_CAN } from './slcan'
 import { Candle_CAN } from './candle'
 import { RENODE_CAN } from './renode'
+import { CANSUB_CAN } from './cansub'
 
 const libPath = path.dirname(dllLib)
 PEAK_TP.loadDllPath(libPath)
@@ -41,6 +42,8 @@ export function openCanDevice(canDevice: CanBaseInfo) {
     canBase = new Candle_CAN(canDevice)
   } else if (canDevice.vendor == 'renode') {
     canBase = new RENODE_CAN(canDevice)
+  } else if (canDevice.vendor == 'cansub') {
+    canBase = new CANSUB_CAN(canDevice)
   }
 
   return canBase
@@ -66,6 +69,8 @@ export function getCanVersion(vendor: string) {
     return Candle_CAN.getLibVersion()
   } else if (vendor === 'RENODE') {
     return RENODE_CAN.getLibVersion()
+  } else if (vendor === 'CANSUB') {
+    return CANSUB_CAN.getLibVersion()
   } else {
     return 'Not supported'
   }
@@ -91,6 +96,8 @@ export function getCanDevices(vendor: string) {
     return Candle_CAN.getValidDevices()
   } else if (vendor === 'RENODE') {
     return RENODE_CAN.getValidDevices()
+  } else if (vendor === 'CANSUB') {
+    return CANSUB_CAN.getValidDevices()
   } else {
     return []
   }

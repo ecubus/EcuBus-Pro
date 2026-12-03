@@ -24,6 +24,7 @@ export type CanVendor =
   | 'ecubus'
   | 'candle'
   | 'renode'
+  | 'cansub'
 
 export const RENODE_DEFAULT_HOST = '127.0.0.1'
 export const RENODE_DEFAULT_PORT = 1234
@@ -52,6 +53,8 @@ export interface CanBaseInfo {
   renodeMachine?: string
   /** CANExternalControlBus path, for example sysbus.can_external. */
   renodeBus?: string
+  /** CANsub hostname or IP, for example 2c08fbb4-usb.local or 192.168.1.20. */
+  cansubHost?: string
 }
 
 export interface SignalDefine {

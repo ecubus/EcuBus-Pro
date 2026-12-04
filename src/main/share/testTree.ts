@@ -175,7 +175,7 @@ export type RunnableTestNode = {
   id: string
   label: string
   testCnt?: number
-  children?: RunnableTestNode[]
+  children: RunnableTestNode[]
 }
 
 export type TestRunPlan = {
@@ -212,19 +212,19 @@ function addCnt(enable: Record<number, boolean>, node: RunnableTestNode) {
 
 function addTreeCnt(enable: Record<number, boolean>, node: RunnableTestNode) {
   addCnt(enable, node)
-  for (const child of node.children ?? []) addTreeCnt(enable, child)
+  for (const child of node.children) addTreeCnt(enable, child)
 }
 
 function addLeafIds(selected: Set<string>, node: RunnableTestNode) {
   if (node.testCnt !== undefined) selected.add(node.id)
-  for (const child of node.children ?? []) addLeafIds(selected, child)
+  for (const child of node.children) addLeafIds(selected, child)
 }
 
 function collectLeafIds(nodes: readonly RunnableTestNode[]): string[] {
   const ids: string[] = []
   const visit = (node: RunnableTestNode) => {
     if (node.testCnt !== undefined) ids.push(node.id)
-    for (const child of node.children ?? []) visit(child)
+    for (const child of node.children) visit(child)
   }
   for (const node of nodes) visit(node)
   return ids
@@ -254,7 +254,7 @@ export function collectTestRunPlan(
       addTreeCnt(enable, node)
       for (const ancestor of ancestors) addCnt(enable, ancestor)
     }
-    for (const child of node.children ?? []) visit(child, [...ancestors, node])
+    for (const child of node.children) visit(child, [...ancestors, node])
   }
   for (const root of roots) visit(root, [])
   return { enable, selectedIds: [...selected], leafIds }
@@ -277,11 +277,16 @@ export function prepareTestRun(
   const parent: { children: RunnableTestNode[] } = { children: [] }
   let cnt = 0
   for (const root of roots) {
-    cnt = appendDiscoveredTest(cnt, parent, root, (source) => ({
-      id: source.id,
-      label: source.label,
-      children: []
-    }))
+    cnt = appendDiscoveredTest(
+      cnt,
+      parent,
+      root,
+      (source): RunnableTestNode => ({
+        id: source.id,
+        label: source.label,
+        children: []
+      })
+    )
   }
   return collectTestRunPlan(parent.children, pattern)
 }

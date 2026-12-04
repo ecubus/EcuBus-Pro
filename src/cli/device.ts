@@ -7,7 +7,7 @@ import { openCanDevice } from 'src/main/docan/can'
 import { openLinDevice } from 'src/main/dolin'
 import LinBase from 'src/main/dolin/base'
 import { createPwmDevice, PwmBase } from 'src/main/pwm'
-import { SerialBase } from 'src/main/serial'
+import { openSerialDevice, SerialBase } from 'src/main/serial'
 import {
   generateConfigFile,
   startRouterCounter,
@@ -80,16 +80,7 @@ export default async function main(
         pwmBaseMap.set(key, pwmBase)
       }
     } else if (device.type == 'serial' && device.serialDevice) {
-      const serialDevice = device.serialDevice
-      const serialBase = new SerialBase(serialDevice)
-      await serialBase.open()
-      sysLog.info(
-        `start serial device ${serialDevice.vendor}-${serialDevice.device.handle} success`
-      )
-      serialBase.event.on('close', () => {
-        sysLog.error(`${serialDevice.vendor}-${serialDevice.device.handle} closed`)
-        exit(-1)
-      })
+      const serialBase = await openSerialDevice(device.serialDevice, () => exit(-1))
       serialBaseMap.set(key, serialBase)
     } else if (device.type == 'someip' && device.someipDevice) {
       const val = device.someipDevice

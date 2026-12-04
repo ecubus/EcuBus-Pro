@@ -13,6 +13,7 @@ import colors from 'colors'
 import { CanMessage } from 'src/main/share/can'
 import { ServiceItem } from 'src/main/share/uds'
 import { LinMsg } from 'src/main/share/lin'
+import { SerialMessage } from 'src/main/share/serial'
 import vm from 'vm'
 import pnpmScript from '../../resources/bin/pnpm/pnpm.cjs?asset&asarUnpack'
 import { glob } from 'glob'
@@ -137,6 +138,22 @@ const myFormat = format.printf(({ level, message, label, timestamp }) => {
       } else {
         msg = `${data.serviceName}#${data.index} | ${data.action}`
       }
+    } else if (msg.method == 'serialBase') {
+      const data = msg.data as SerialMessage
+      const raw = data.data as unknown
+      const bytes = Buffer.isBuffer(raw)
+        ? raw
+        : raw instanceof Uint8Array
+          ? Buffer.from(raw)
+          : Array.isArray(raw)
+            ? Buffer.from(raw)
+            : Buffer.alloc(0)
+      const hexData = bytes.toString('hex').match(/.{2}/g)?.join(' ')
+      msg = ` ${data.name} | ${data.dir} | TS: ${data.ts} | ${hexData ?? ''}`
+    } else if (msg.method == 'serialError') {
+      fn = colors.red
+      const data = msg.data as { ts?: number; msg?: string }
+      msg = `Serial Error | TS: ${data.ts ?? 0} | ${data.msg || 'error'}`
     } else if (msg.method == 'linBase') {
       const data = msg.data as LinMsg
       //hex string  with space two by two

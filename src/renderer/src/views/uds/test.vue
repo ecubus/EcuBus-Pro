@@ -352,7 +352,7 @@ import {
   TEST_SENTINEL_NAME,
   TestTreeMatcher,
   type DiscoveredTestNode
-} from './testTreeMatch'
+} from 'nodeCan/testTree'
 import lightIcon from '@iconify/icons-material-symbols/play-circle-outline-rounded'
 import playIcon from '@iconify/icons-material-symbols/play-arrow'
 import stopIcon from '@iconify/icons-material-symbols/stop-circle-outline'

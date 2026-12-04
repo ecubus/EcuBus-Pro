@@ -50,7 +50,7 @@ import {
 import { clientTcp, DOIP, getEthDevices } from './../doip'
 import { EthAddr, EthBaseInfo } from '../share/doip'
 import { createPwmDevice, getValidPwmDevices, PwmBase } from '../pwm'
-import { SerialBase } from '../serial'
+import { openSerialDevice, SerialBase } from '../serial'
 
 import { getCanDevices, openCanDevice } from '../docan/can'
 import dllLib from '../../../resources/lib/zlgcan.dll?asset&asarUnpack'
@@ -507,29 +507,14 @@ async function globalStart(
         channleList.push(device.serialDevice.id)
         const serialDevice = device.serialDevice
         activeKey = serialDevice.name
-        const serialBase = new SerialBase(serialDevice)
-        try {
-          await waitForStart(
-            serialBase.open().then(async () => {
-              if (signal.aborted) await serialBase.close()
-            }),
-            signal
-          )
-          signal.throwIfAborted()
-        } catch (error) {
-          await serialBase.close()
-          throw error
-        }
-        sysLog.info(
-          `start serial device ${serialDevice.vendor}-${serialDevice.device.handle} success`
+        const serialBase = await waitForStart(
+          openSerialDevice(serialDevice, () => globalStop(true)).then(async (base) => {
+            if (signal.aborted) await base.close()
+            return base
+          }),
+          signal
         )
-        serialBase.event.on('error', (e: Error) => {
-          sysLog.error(`${serialDevice.vendor}-${serialDevice.device.handle} error: ${e.message}`)
-        })
-        serialBase.event.on('close', () => {
-          sysLog.error(`${serialDevice.vendor}-${serialDevice.device.handle} closed`)
-          globalStop(true)
-        })
+        signal.throwIfAborted()
         serialBaseMap.set(key, serialBase)
       } else if (device.type == 'someip' && device.someipDevice) {
         channleList.push(device.someipDevice.id)

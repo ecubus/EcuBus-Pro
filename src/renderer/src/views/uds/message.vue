@@ -58,7 +58,7 @@ import {
   isTestLogStdoutHidden,
   openTestLogFrames,
   restartTestLogIds
-} from './testLogSeparator'
+} from 'nodeCan/testLog'
 interface LogData {
   time: string
   label: string

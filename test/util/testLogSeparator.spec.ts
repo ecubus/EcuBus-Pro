@@ -9,7 +9,7 @@ import {
   openTestLogFrames,
   resetTestLogSeparator,
   restartTestLogIds
-} from '../../src/renderer/src/views/uds/testLogSeparator'
+} from '../../src/main/share/testLog'
 
 function start(
   state: ReturnType<typeof createTestLogSeparatorState>,

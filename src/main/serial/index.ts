@@ -55,13 +55,11 @@ export class SerialBase {
             name: this.info.name,
             device: this.info.id
           }
-          this.serialLog.serialBase(msg)
-          for (const cb of this.msgCbs) {
-            cb(msg)
-          }
+          this.deliver(msg)
         })
         this.port.on('error', (e) => {
-          if (!this.closed) this.event.emit('error', e)
+          // Emitting 'error' with no listener throws and aborts the in-flight write.
+          if (!this.closed && this.event.listenerCount('error') > 0) this.event.emit('error', e)
         })
         this.port.on('close', () => {
           if (!this.closed) {
@@ -95,13 +93,26 @@ export class SerialBase {
           device: this.info.id,
           uuid
         }
-        this.serialLog?.serialBase(msg)
-        for (const cb of this.msgCbs) {
-          cb(msg)
-        }
+        this.deliver(msg)
         resolve(ts)
       })
     })
+  }
+
+  /** Logging and listeners must not reject the write or drop later bytes. */
+  private deliver(msg: SerialMessage) {
+    try {
+      this.serialLog?.serialBase(msg)
+    } catch {
+      /* ignore */
+    }
+    for (const cb of this.msgCbs) {
+      try {
+        cb(msg)
+      } catch {
+        /* one node must not block the others */
+      }
+    }
   }
 
   attachSerialMessage(cb: (msg: SerialMessage) => void) {
@@ -126,4 +137,31 @@ export class SerialBase {
       }
     })
   }
+}
+
+/**
+ * Open a project serial device. Callers supply what to do when the port drops;
+ * the error listener is attached here so a missing handler cannot throw out of a write.
+ */
+export async function openSerialDevice(
+  info: SerialBaseInfo,
+  onClose: () => void
+): Promise<SerialBase> {
+  const serialBase = new SerialBase(info)
+  try {
+    await serialBase.open()
+  } catch (error) {
+    await serialBase.close()
+    throw error
+  }
+  const label = `${info.vendor}-${info.device.handle}`
+  sysLog.info(`start serial device ${label} success`)
+  serialBase.event.on('error', (err: Error) => {
+    sysLog.error(`${label} error: ${err.message}`)
+  })
+  serialBase.event.on('close', () => {
+    sysLog.error(`${label} closed`)
+    onClose()
+  })
+  return serialBase
 }

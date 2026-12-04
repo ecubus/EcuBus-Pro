@@ -2,11 +2,12 @@ import { describe, expect, it } from 'vitest'
 import {
   appendDiscoveredTest,
   buildTestSubTree,
+  collectTestRunPlan,
   TEST_SENTINEL_NAME,
   TestTreeMatcher,
   type DiscoveredTestNode,
   type TestEventInput
-} from '../../src/renderer/src/views/uds/testTreeMatch'
+} from '../../src/main/share/testTree'
 
 const DUP = 'DiagnosticSessionControl160 test'
 const CALLSITE = { line: 12, column: 4 }
@@ -249,5 +250,46 @@ describe('test tree occurrence matching', () => {
     expect(skipCases[0].time).toBe('0.800')
     expect(skipCases[1].status).toBeUndefined()
     expect(skipCases[1].time).toBeUndefined()
+  })
+})
+
+describe('collectTestRunPlan', () => {
+  function nested() {
+    return mount([
+      dequeue('suite', 0, 1, 1),
+      dequeue('alpha', 1, 2, 1),
+      pass('alpha', 1, undefined, { line: 2, column: 1 }),
+      dequeue('inner', 1, 3, 1),
+      dequeue('beta', 2, 4, 1),
+      pass('beta', 2, undefined, { line: 4, column: 1 }),
+      pass('inner', 1, undefined, { line: 3, column: 1 }),
+      dequeue('gamma', 1, 5, 1),
+      pass('gamma', 1, undefined, { line: 5, column: 1 }),
+      pass('suite', 0, undefined, { line: 1, column: 1 })
+    ])
+  }
+
+  it('numbers only test cases, so a named nested case keeps its worker index', () => {
+    const nodes = nested()
+    const [alpha, beta, gamma] = ['alpha', 'beta', 'gamma'].map((name) => labeled(nodes, name)[0])
+    const suite = labeled(nodes, 'suite')[0]
+    const inner = labeled(nodes, 'inner')[0]
+
+    expect(suite.testCnt).toBeUndefined()
+    expect(inner.testCnt).toBeUndefined()
+    expect([alpha.testCnt, beta.testCnt, gamma.testCnt]).toEqual([0, 1, 2])
+
+    const betaRun = collectTestRunPlan(nodes, '^beta$')
+    expect(betaRun.enable).toEqual({ 1: true })
+    expect(betaRun.selectedIds).toEqual([beta.id])
+
+    const innerRun = collectTestRunPlan(nodes, '^inner$')
+    expect(innerRun.enable).toEqual({ 1: true })
+    expect(innerRun.selectedIds).toEqual(expect.arrayContaining([inner.id, beta.id]))
+    expect(innerRun.selectedIds).toHaveLength(2)
+
+    const all = collectTestRunPlan(nodes)
+    expect(all.enable).toEqual({ 0: true, 1: true, 2: true })
+    expect(all.selectedIds).toBeUndefined()
   })
 })

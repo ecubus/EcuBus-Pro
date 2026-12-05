@@ -37,7 +37,7 @@ async function main() {
 
   registerProjectTools(server, session)
   registerTestTools(server, session)
-  registerLogTools(server)
+  registerLogTools(server, session)
 
   const transport = new StdioServerTransport()
   await server.connect(transport)

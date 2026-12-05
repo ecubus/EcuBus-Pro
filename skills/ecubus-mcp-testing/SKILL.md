@@ -36,6 +36,21 @@ list_devices → open_project → get_test_tree (optional) → run_test → read
 - **Always `close_project` when done**, including after failures. If a tool call errors mid-flow,
   still close before retrying.
 
+## Attach mode (shared GUI session)
+
+`open_project` defaults to `mode=auto`: when the user already has the project running in the
+EcuBus-Pro GUI, the tools **attach to that live session** as a guest — you see the same bus
+state and run tests on the same hardware the GUI owns. Rules for guest mode:
+
+- `close_project` **only detaches** (releases your lease); it never stops the user's project.
+  Never suggest "restart the project" to fix tool issues — that is the user's session.
+- Results come from the user's live session: a failing test may be exactly what they were
+  debugging. Report faithfully; do not silently re-run to "make it green" without asking.
+- Multiple AI clients may observe at once; test execution is serialized. If `test.run` is slow,
+  another client may be running — wait, don't stack retries.
+- `mode=attach` forces attach (fails if no GUI session); `mode=standalone` forces the in-process
+  mode (CI/servers). Standalone `close_project` DOES stop hardware opened by this process.
+
 ## Safety rules
 
 1. **Destructive gate.** `open_project` and `run_test` may drive real ECU hardware or a live

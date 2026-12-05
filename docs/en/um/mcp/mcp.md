@@ -14,6 +14,24 @@ AI Client (Claude/Qoder/...)  ──stdio──►  MCP Server  ──►  Proje
 - **Explicit session management**: execution tools require `open_project` first, `close_project` when done
 - **Hardware-free tools**: `list_devices` and `get_test_tree` work without opening any device
 
+## Attach mode (join a running GUI session)
+
+By default (`mode=auto`) `open_project` tries to **attach** to a running EcuBus-Pro GUI instance
+that already has the same project open:
+
+- **Shared session**: the AI sees the GUI's live state and tests execute on the GUI's device maps
+  (same path as the Test window) — hardware is never opened twice
+- **Guest semantics**: hardware ownership always stays with the GUI; `close_project` only
+  disconnects (releases the lease) and **never closes your session**
+- **Lease model**: multiple AI clients may observe read-only concurrently; test execution is
+  serialized automatically
+- **Auto-discovery**: on project start the GUI publishes a localhost JSON-RPC endpoint
+  (127.0.0.1 only, token-authenticated) in the instance records (`instances/` under the user data
+  dir), which the MCP server discovers automatically
+- **Automatic fallback**: when no running GUI instance is found, the server falls back to
+  standalone mode (hardware opened in-process, suited for CI/servers); `mode=attach` forces a
+  GUI session to be present, `mode=standalone` forces the in-process mode
+
 ## Build
 
 Build the MCP server from source:

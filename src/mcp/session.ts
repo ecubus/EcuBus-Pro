@@ -7,6 +7,7 @@
 import { ProjectRuntime } from 'src/main/projectRuntime'
 import { parseProject } from 'src/cli/project'
 import type { DataSet } from 'src/preload/data'
+import { AttachClient, findAttachEndpoint } from './attachClient'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
@@ -72,6 +73,9 @@ export class McpSession {
   projectName?: string
   runtime?: ProjectRuntime
   fatalError?: string
+  /** 'attach' = proxied into a running GUI session (guest lease, no hardware ownership) */
+  mode?: 'standalone' | 'attach'
+  attach?: AttachClient
 
   constructor() {
     // best-effort cleanup if the process dies while holding hardware
@@ -79,13 +83,74 @@ export class McpSession {
   }
 
   get isOpen(): boolean {
-    return this.runtime !== undefined
+    return this.runtime !== undefined || this.attach !== undefined
   }
 
-  async open(projectFile: string): Promise<DataSet> {
-    if (this.runtime) {
+  /**
+   * Open a project session. Mode routing:
+   * - 'auto' (default): attach to a running GUI instance if one has this project
+   *   open, otherwise open hardware standalone
+   * - 'attach': require a running GUI instance (never touch hardware here)
+   * - 'standalone': always open hardware in this process (takes the device lock)
+   */
+  async open(
+    projectFile: string,
+    mode: 'auto' | 'attach' | 'standalone' = 'auto'
+  ): Promise<{ data: DataSet; mode: 'attach' | 'standalone' }> {
+    if (this.isOpen) {
       throw new Error('a project is already open, call close_project first')
     }
+    const endpoint = findAttachEndpoint(projectFile)
+    if (mode === 'attach') {
+      if (!endpoint) {
+        throw new Error(
+          'attach failed: no running GUI instance has this project open ' +
+            '(start the project in EcuBus-Pro first, or use mode=standalone)'
+        )
+      }
+      const data = await this.openAttach(projectFile, endpoint)
+      return { data, mode: 'attach' }
+    }
+    if (mode === 'auto' && endpoint) {
+      const data = await this.openAttach(projectFile, endpoint)
+      return { data, mode: 'attach' }
+    }
+    const data = await this.openStandalone(projectFile)
+    return { data, mode: 'standalone' }
+  }
+
+  private async openAttach(
+    projectFile: string,
+    endpoint: { port: number; token: string }
+  ): Promise<DataSet> {
+    const client = new AttachClient(endpoint.port)
+    await client.connect()
+    try {
+      await client.hello(endpoint.token)
+    } catch (e) {
+      client.close()
+      throw e
+    }
+    this.attach = client
+    this.mode = 'attach'
+    const parsed = await parseProject(projectFile)
+    this.data = parsed.data
+    this.projectPath = parsed.projectPath
+    this.projectName = parsed.projectName
+    return parsed.data
+  }
+
+  /** Returns the attach client when attached and the file belongs to the attached project. */
+  attachFor(projectFile: string): AttachClient | undefined {
+    if (!this.attach || !this.projectPath) return undefined
+    const dir = path.resolve(path.dirname(path.resolve(projectFile)))
+    const base = path.resolve(this.projectPath)
+    const eq =
+      process.platform === 'win32' ? dir.toLowerCase() === base.toLowerCase() : dir === base
+    return eq ? this.attach : undefined
+  }
+
+  private async openStandalone(projectFile: string): Promise<DataSet> {
     // hold the machine-wide device lock before touching hardware
     acquireLock(projectFile)
     try {
@@ -96,6 +161,7 @@ export class McpSession {
 
       const runtime = new ProjectRuntime(parsed.projectPath, parsed.projectName, parsed.data)
       this.runtime = runtime
+      this.mode = 'standalone'
       try {
         await runtime.start({
           applyPanelStartValues: false, // applied in parseProject
@@ -116,9 +182,21 @@ export class McpSession {
   }
 
   async close(): Promise<void> {
+    const attach = this.attach
+    if (attach) {
+      // guest mode: release the lease only, never touch the user's session
+      this.attach = undefined
+      this.mode = undefined
+      this.data = undefined
+      this.projectPath = undefined
+      this.projectName = undefined
+      await attach.bye()
+      return
+    }
     const runtime = this.runtime
     this.runtime = undefined
     this.fatalError = undefined
+    this.mode = undefined
     try {
       if (runtime) {
         await runtime.stop()

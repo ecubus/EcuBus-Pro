@@ -7,6 +7,7 @@
  */
 import crypto from 'crypto'
 import net from 'net'
+import path from 'path'
 import Transport from 'winston-transport'
 import { addTransport } from './log'
 import { updateInstanceRecord } from './multiInstance'
@@ -150,7 +151,22 @@ async function dispatch(
       requireLease(conn)
       const ds = ctx.getDataSet()
       return {
-        devices: Object.entries(ds.devices ?? {}).map(([id, d]) => ({ id, type: d.type })),
+        devices: Object.entries(ds.devices ?? {}).map(([id, d]: [string, any]) => ({
+          id,
+          type: d.type,
+          vendor:
+            d.type === 'can'
+              ? d.canDevice?.vendor
+              : d.type === 'lin'
+                ? d.linDevice?.vendor
+                : d.type === 'eth'
+                  ? d.ethDevice?.vendor
+                  : d.type === 'serial'
+                    ? d.serialDevice?.vendor
+                    : d.type === 'pwm'
+                      ? d.pwmDevice?.vendor
+                      : undefined
+        })),
         testers: Object.values(ds.tester ?? {}).map((t: TesterInfo) => ({
           name: t.name,
           device: t.targetDeviceId,
@@ -305,13 +321,22 @@ async function runTest(ctx: AttachContext, name: string, pattern?: string, repor
       selectedIds,
       leafIds: leafIds ? new Set(leafIds) : undefined
     })
+    let report: string | undefined
+    if (reportPath) {
+      const html = await node.generateHtml(reportPath, true)
+      const fsP = await import('fs/promises')
+      const abs = path.isAbsolute(reportPath) ? reportPath : path.join(process.cwd(), reportPath)
+      await fsP.writeFile(abs, html)
+      report = abs
+    }
     return {
       name,
       total: summary.total,
       passed: summary.passed,
       failed: summary.failed,
       skipped: summary.skipped,
-      failedTests: summary.failedTests
+      failedTests: summary.failedTests,
+      report
     }
   } finally {
     runningNodes.delete(node)

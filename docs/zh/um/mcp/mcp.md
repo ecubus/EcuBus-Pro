@@ -14,6 +14,16 @@ AI 客户端 (Claude/Qoder/...)  ──stdio──►  MCP Server  ──►  Pr
 - **显式会话管理**：执行类工具需要先 `open_project` 打开设备，用完 `close_project` 关闭
 - **免硬件工具**：`list_devices` 与 `get_test_tree` 不需要打开任何设备即可使用
 
+## Attach 模式（接入运行中的 GUI 会话）
+
+`open_project` 默认（`mode=auto`）会尝试**接入**已在 EcuBus-Pro GUI 中打开同一项目的运行实例：
+
+- **共享会话**：AI 看到的是 GUI 的实时状态，测试在 GUI 的设备映射上执行（与 Test 窗口同一路径），不会二次占用硬件
+- **客人语义**：硬件所有权始终属于 GUI；`close_project` 只断开连接（释放租约），**绝不关闭你的会话**
+- **租约模型**：多个 AI 客户端可同时只读旁观，测试执行自动串行化
+- **自动发现**：GUI 项目启动后在实例记录（用户数据目录 `instances/`）中发布本地 JSON-RPC 端点（仅 127.0.0.1，token 鉴权），MCP 据此自动发现
+- **自动回落**：找不到运行中的 GUI 实例时回落 standalone 模式（本进程开硬件，适合 CI/服务器）；`mode=attach` 强制要求 GUI 存在，`mode=standalone` 强制独立模式
+
 ## 构建
 
 MCP server 从源码构建：

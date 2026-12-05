@@ -73,6 +73,11 @@ export function registerProjectTools(
     },
     async (args: { project_path: string }) => {
       try {
+        // live view when attached to a GUI session that has this project open
+        const client = session.attachFor(args.project_path)
+        if (client) {
+          return ok(await client.call('project.info'))
+        }
         const { data } = await parseProject(args.project_path)
         return ok({
           devices: Object.entries(data.devices).map(([id, d]) => deviceSummary(id, d)),
@@ -100,20 +105,32 @@ export function registerProjectTools(
     {
       title: 'Open project',
       description:
-        'Open an EcuBus-Pro project and start its hardware devices (CAN/LIN/DoIP/serial). ' +
-        'WARNING: the configured devices may be attached to real ECU hardware or a live vehicle bus; ' +
-        'confirm with the user before executing. Creates a stateful session required by run_test. ' +
+        'Open an EcuBus-Pro project session. By default (mode=auto) it ATTACHES to a running ' +
+        'EcuBus-Pro GUI instance that already has this project open (guest lease: shared session, ' +
+        'hardware stays owned by the GUI, close_project only detaches). If no GUI instance is ' +
+        'found, it opens hardware standalone in this process. ' +
+        'WARNING (standalone mode): the configured devices may be attached to real ECU hardware ' +
+        'or a live vehicle bus; confirm with the user before executing. ' +
         'Call close_project when done.',
       inputSchema: {
-        project_path: z.string().describe('Absolute path of the .ecb project file')
+        project_path: z.string().describe('Absolute path of the .ecb project file'),
+        mode: z
+          .enum(['auto', 'attach', 'standalone'])
+          .optional()
+          .describe(
+            'auto (default): attach to a running GUI session if present, else standalone; ' +
+              'attach: require a running GUI session, never open hardware here; ' +
+              'standalone: always open hardware in this process'
+          )
       },
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false }
     },
-    async (args: { project_path: string }) => {
+    async (args: { project_path: string; mode?: 'auto' | 'attach' | 'standalone' }) => {
       try {
-        const data = await session.open(args.project_path)
+        const { data, mode } = await session.open(args.project_path, args.mode)
         return ok({
           opened: true,
+          mode,
           devices: Object.keys(data.devices).length,
           testers: Object.keys(data.tester).length,
           nodes: Object.keys(data.nodes).length
@@ -128,7 +145,10 @@ export function registerProjectTools(
     'close_project',
     {
       title: 'Close project',
-      description: 'Stop all hardware devices and close the current project session.',
+      description:
+        'Close the current project session. In attach mode this only detaches (releases the ' +
+        'lease) — the GUI session and its hardware are never touched. In standalone mode this ' +
+        'stops all hardware devices opened by this process.',
       inputSchema: {},
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true }
     },

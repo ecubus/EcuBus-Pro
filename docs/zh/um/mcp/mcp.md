@@ -41,6 +41,10 @@ npm run mcp:build
 
 配置完成后，AI 助手即可使用下列工具。
 
+## AI 技能包
+
+仓库 [`skills/`](https://github.com/ecubus/EcuBus-Pro/tree/master/skills) 目录附带配套的提示词技能包，教会 AI 助手安全地使用这些工具（硬件操作确认规则、会话纪律、ECU 测试知识），安装方法见该目录的 README（支持 Qoder / Claude Code / GitHub Copilot）。
+
 ## 工具一览
 
 | 工具 | 说明 | 需要会话 |

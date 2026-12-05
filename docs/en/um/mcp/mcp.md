@@ -41,6 +41,13 @@ Add a stdio server to your MCP client configuration. For example in Claude Deskt
 
 Once configured, the AI assistant can use the tools below.
 
+## AI skills
+
+Companion prompt-asset skills that teach AI assistants how to use these tools safely (hardware
+confirmation rules, session discipline, ECU test know-how) ship in the repository under
+[`skills/`](https://github.com/ecubus/EcuBus-Pro/tree/master/skills) — see its README for
+installation into Qoder / Claude Code / GitHub Copilot.
+
 ## Tool reference
 
 | Tool | Description | Session required |

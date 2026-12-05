@@ -74,6 +74,10 @@
       ]
     },
     {
+      "text": "MCP",
+      "link": "mcp/mcp.md"
+    },
+    {
       "text": "Ethernet",
       "items": [
         {

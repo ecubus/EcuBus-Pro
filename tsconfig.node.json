@@ -4,6 +4,8 @@
     "electron.vite.config.*",
     "src/main/**/*.ts",
     "src/cli/**/*.ts",
+    "src/mcp/**/*.ts",
+    "mcp.vite.ts",
     "src/preload/**/*",
     "test/**/*.ts",
     "src/renderer/src/env.d.ts",

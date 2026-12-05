@@ -98,6 +98,7 @@ import Replay, { ReplayReader } from '../replay'
 import { BlfReader } from '../replay/blfReader'
 import { AscReader } from '../replay/ascReader'
 import { trackEvent } from '../analytics'
+import { prepareProjectVars, setupProjectTesters, startProjectFileLogs } from '../projectRuntime'
 
 const libPath = path.dirname(dllLib)
 
@@ -567,130 +568,14 @@ async function globalStart(
     throw err
   }
 
-  //testes
-  const doipConnectList: {
-    tester: TesterInfo
-    addr: UdsAddress
-    connect: () => Promise<clientTcp>
-  }[] = []
-  for (const key in data.tester) {
-    const tester = data.tester[key]
-    if (tester.type == 'can') {
-      for (const val of canBaseMap.values()) {
-        const cantp = new CAN_TP(val)
-        for (const [index, addr] of tester.address.entries()) {
-          if (addr.type == 'can' && addr.canAddr) {
-            const id = cantp.getReadId(addr.canAddr, true)
-            cantp.event.on(id, (data) => {
-              if (!(data instanceof TpError)) {
-                const log = new UdsLOG(tester.name, val.info.name)
-                const item = findService(tester, data.data, true)
-                if (item) {
-                  log.sent(tester.id, item, data.ts, data.data)
-                }
-
-                log.close()
-              }
-            })
-            if (index == 0) {
-              const idR = cantp.getReadId(swapAddr(addr.canAddr), true)
-              cantp.event.on(idR, (data) => {
-                if (!(data instanceof TpError)) {
-                  const log = new UdsLOG(tester.name, val.info.name)
-                  const item = findService(tester, data.data, false)
-                  if (item) {
-                    log.recv(tester.id, item, data.ts, data.data)
-                  }
-                  log.close()
-                }
-              })
-            }
-          }
-        }
-        if (cantp.rxBaseHandleExist.size > 0) {
-          cantps.push(cantp)
-          if (
-            tester.udsTime.testerPresentEnable &&
-            tester.udsTime.testerPresentAddrIndex != undefined
-          ) {
-            const addr = tester.address[tester.udsTime.testerPresentAddrIndex]
-
-            if (addr && addr.canAddr) {
-              let data = Buffer.from([0x3e, 0x00])
-              if (tester.udsTime.testerPresentSpecialService) {
-                const service = tester.allServiceList['0x3E']?.find(
-                  (e) => e.id == tester.udsTime.testerPresentSpecialService
-                )
-                if (service) {
-                  data = getTxPdu(service)
-                }
-              }
-              const taddr = addr.canAddr
-              cantp.setOption('testerPresent', {
-                addr: taddr,
-                timeout: tester.udsTime.s3Time,
-                action: () => {
-                  return cantp.writeTp(taddr, data)
-                },
-                tester: tester
-              })
-            }
-          }
-        }
-      }
-    } else if (tester.type == 'eth') {
-      for (const val of ethBaseMap.values()) {
-        const doip = new DOIP(val, tester, projectInfo.path)
-        doips.push(doip)
-
-        for (const addr of tester.address) {
-          if (addr.type == 'eth' && addr.ethAddr) {
-            doipConnectList.push({
-              tester: tester,
-              addr: addr,
-              connect: () => doip.createClient(addr.ethAddr!)
-            })
-          }
-        }
-      }
-    } else if (tester.type == 'lin') {
-      for (const val of linBaseMap.values()) {
-        const lintp = new LIN_TP(val)
-        for (const addr of tester.address) {
-          if (addr.type == 'lin' && addr.linAddr) {
-            const id = lintp.getReadId(LinMode.MASTER, addr.linAddr)
-            lintp.event.on(id, (data) => {
-              if (!(data instanceof LinTpError)) {
-                const log = new UdsLOG(tester.name, val.info.name)
-
-                const item = findService(tester, data.data, true)
-                if (item) {
-                  log.sent(tester.id, item, data.ts, data.data)
-                }
-
-                log.close()
-              }
-            })
-            const idR = lintp.getReadId(LinMode.SLAVE, addr.linAddr)
-            lintp.event.on(idR, (data) => {
-              if (!(data instanceof LinTpError)) {
-                const log = new UdsLOG(tester.name, val.info.name)
-
-                const item = findService(tester, data.data, false)
-                if (item) {
-                  log.recv(tester.id, item, data.ts, data.data)
-                }
-                log.close()
-              }
-            })
-          }
-        }
-        if (lintp.rxBaseHandleExist.size > 0) {
-          cantps.push(lintp)
-        }
-      }
-    }
-  }
+  //testers
+  const testerRuntime = setupProjectTesters(data.tester, projectInfo.path, {
+    canBaseMap,
+    linBaseMap,
+    ethBaseMap
+  })
+  cantps.push(...testerRuntime.cantps)
+  doips.push(...testerRuntime.doips)
   //
   //replays
   for (const key in data.replays) {
@@ -822,7 +707,7 @@ ipcMain.handle('ipc-global-start', async (event, ...arg) => {
     const data = arg[1] as DataSet
 
     logQ.signalSession = arg[2]
-    global.dataSet = data
+    prepareProjectVars(data)
     const prevTransports = exTransportList.splice(0, exTransportList.length)
     await Promise.all(prevTransports.map((t) => removeDeviceTransportAsync(t)))
 
@@ -844,66 +729,7 @@ ipcMain.handle('ipc-global-start', async (event, ...arg) => {
       })
     })
 
-    global.vars = {}
-
-    const devices = data.devices
-    const testers = data.tester
-
-    const vars: Record<string, VarItem> = cloneDeep(data.vars)
-    const logs = data.logs
-
-    for (const log of Object.values(logs)) {
-      if (log.type == 'file' && (log.format == 'asc' || log.format == 'blf')) {
-        if (!path.isAbsolute(log.path)) {
-          log.path = path.join(projectInfo.path, log.path)
-        }
-
-        const logFilePath = resolveLogFilePath(log.path, log.format, {
-          loggerName: log.name,
-          projectName: path.parse(projectInfo.name).name
-        })
-
-        const id =
-          log.format === 'blf'
-            ? addDeviceTransport(() =>
-                blfTransport(logFilePath, log.channel, log.method, log.compression)
-              )
-            : addDeviceTransport(() => ascTransport(logFilePath, log.channel, log.method))
-
-        exTransportList.push(id)
-      }
-    }
-
-    /* --------- */
-    const sysVars = getAllSysVar(devices, testers, data.database.orti)
-
-    for (const v of Object.values(sysVars)) {
-      vars[v.id] = cloneDeep(v)
-    }
-
-    for (const key of Object.keys(vars)) {
-      const v = vars[key]
-
-      if (v.value) {
-        const parentName: string[] = []
-
-        // 閫掑綊鏌ユ壘鎵€鏈夌埗绾у悕绉?
-        let currentVar = v
-        while (currentVar.parentId) {
-          const parent = vars[currentVar.parentId]
-          if (parent) {
-            parentName.unshift(parent.name) // 灏嗙埗绾у悕绉版坊鍔犲埌鏁扮粍寮€澶?
-            currentVar = parent
-          } else {
-            break
-          }
-        }
-
-        parentName.push(v.name)
-        v.name = parentName.join('.')
-      }
-      global.vars[key] = v
-    }
+    exTransportList.push(...startProjectFileLogs(data.logs, projectInfo.path, projectInfo.name))
     controller.signal.throwIfAborted()
     await globalStart(data, projectInfo, controller.signal)
   } catch (err: any) {

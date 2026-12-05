@@ -14,6 +14,7 @@ import { UdsAddress } from './share/uds'
 import { SomeipMessage } from 'nodeCan/someip'
 import { VsomeipAvailabilityInfo } from './share/someip'
 import type { XcpInlineAddr } from './share/xcpConfig'
+import type { VarUpdateItem } from './global'
 import { error } from 'electron-log'
 import fs from 'fs'
 
@@ -193,6 +194,8 @@ export default class UdsTester {
   ts = 0
   private cb: any
   private varCb: any
+  private readyForEvents = false
+  private pendingVarUpdates: Array<VarUpdateItem | VarUpdateItem[]> = []
   methods: string[] = []
   eventHandlerMap: Partial<EventHandlerMap> = {}
   /** Invoked when the worker crashes or exits unexpectedly so the owner can release resources. */
@@ -317,9 +320,11 @@ export default class UdsTester {
     })
 
     this.cb = this.keyHandle.bind(this)
-    globalThis.keyEvent?.on('keydown', this.cb)
     this.varCb = this.varHandle.bind(this)
-    globalThis.varEvent?.on('update', this.varCb)
+    if (!this.testOptions?.testOnly) {
+      globalThis.keyEvent?.on('keydown', this.cb)
+      globalThis.varEvent?.on('update', this.varCb)
+    }
   }
   buildServiceMap(testers?: Record<string, TesterInfo>) {
     if (testers) {
@@ -351,18 +356,31 @@ export default class UdsTester {
     this.ts = ts
   }
   keyHandle(key: string) {
-    if (!this.selfStop) {
+    if (!this.selfStop && this.readyForEvents) {
       this.workerEmit('__keyDown', key).catch((e: any) => {
         this.log.systemMsg(e.toString(), this.ts, 'error')
       })
     }
   }
-  varHandle(data: { name: string; value: number | string | number[]; id: string; uuid: string }) {
-    if (!this.selfStop && data.uuid != this.id) {
-      this.workerEmit('__varUpdate', data).catch((e: any) => {
-        this.log.systemMsg(e.toString(), this.ts, 'error')
-      })
+  varHandle(data: VarUpdateItem | VarUpdateItem[]) {
+    if (this.selfStop) return
+    let payload: VarUpdateItem | VarUpdateItem[] | undefined
+    if (Array.isArray(data)) {
+      const filtered = data.filter((item) => item.uuid != this.id)
+      if (filtered.length > 0) {
+        payload = filtered
+      }
+    } else if (data.uuid != this.id) {
+      payload = data
     }
+    if (!payload) return
+    if (!this.readyForEvents) {
+      this.pendingVarUpdates.push(payload)
+      return
+    }
+    this.workerEmit('__varUpdate', payload).catch((e: any) => {
+      this.log.systemMsg(e.toString(), this.ts, 'error')
+    })
   }
   async setTxPending(msg: CanMessage) {
     return await this.exec('__setTxPending', [msg])
@@ -576,6 +594,7 @@ export default class UdsTester {
     testControl?: Record<number, boolean>,
     signal?: AbortSignal
   ) {
+    this.pendingVarUpdates.length = 0
     await this.exec('__start', [
       cloneDeep(global.dataSet),
       this.serviceMap,
@@ -583,6 +602,14 @@ export default class UdsTester {
       testControl
     ])
     signal?.throwIfAborted()
+    if (!this.testOptions?.testOnly) {
+      this.readyForEvents = true
+      while (this.pendingVarUpdates.length > 0) {
+        const queued = this.pendingVarUpdates.shift()!
+        await this.workerEmit('__varUpdate', queued)
+        signal?.throwIfAborted()
+      }
+    }
     await this.workerEmit('__varFc', null)
     signal?.throwIfAborted()
     const methods = await this.exec('methods', [])
@@ -619,6 +646,8 @@ export default class UdsTester {
     }
 
     this.stopping = true
+    this.readyForEvents = false
+    this.pendingVarUpdates.length = 0
 
     globalThis.keyEvent?.off('keydown', this.cb)
     globalThis.varEvent?.off('update', this.varCb)

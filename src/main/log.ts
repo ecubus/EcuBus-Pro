@@ -31,7 +31,17 @@ import type { OsEvent } from './share/osEvent'
 import path from 'path'
 import dayjs from 'dayjs'
 
+import type { VarEvent } from './global'
+
 global.deviceIndexMap = new Map<string, number>()
+if (!global.varEvent) {
+  global.varEvent = new EventEmitter<VarEvent>()
+  global.varEvent.setMaxListeners(0)
+}
+if (!global.keyEvent) {
+  global.keyEvent = new EventEmitter()
+  global.keyEvent.setMaxListeners(0)
+}
 
 type LogFunc = (...args: any[]) => Transport
 
@@ -625,7 +635,7 @@ export class VarLOG {
     const founds: { index: number; var: VarItem }[] = []
     for (const [index, item] of data.entries()) {
       const found = setVarByKey(item.key, item.value)
-      if (found) {
+      if (found.found && found.target) {
         founds.push({
           index,
           var: found.target

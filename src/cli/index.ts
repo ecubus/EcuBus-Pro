@@ -78,6 +78,7 @@ const myFormat = format.printf(({ level, message, label, timestamp }) => {
   }
   let msg = message as any
   let fn = map[level] || colors.white
+  let resolvedLabel = label
 
   if (typeof msg === 'object') {
     if (msg.method == 'canBase') {
@@ -217,6 +218,53 @@ const myFormat = format.printf(({ level, message, label, timestamp }) => {
         // 使用特殊标记来跳过这条日志
         return null
       }
+    } else if (msg.method == 'setVar') {
+      const items = Array.isArray(msg.data)
+        ? (msg.data as Array<{ name?: string; value?: unknown }>)
+        : []
+      const userItems = items.filter(
+        (item) =>
+          item.name &&
+          !item.name.startsWith('Statistics.') &&
+          !item.name.startsWith('EventLoopDelay.')
+      )
+      if (userItems.length === 0) {
+        return null
+      }
+      resolvedLabel = resolvedLabel || 'Var'
+      const formatted = userItems
+        .map((item) => `${item.name}=${JSON.stringify(item.value)}`)
+        .join(', ')
+      msg = `TS: ${msg.ts ?? 0} | ${formatted}`
+    } else if (msg.method == 'setOption') {
+      const data = msg.data as { cmd?: string; val?: any }
+      const target =
+        data?.val && typeof data.val === 'object' && typeof data.val.name === 'string'
+          ? ` | ${data.val.name}`
+          : ''
+      msg = `Option | ${data?.cmd || ''}${target}`
+    } else if (msg.method == 'ipBase') {
+      const data = msg.data as {
+        dir?: string
+        type?: string
+        local?: string
+        remote?: string
+        name?: string
+        ts?: number
+        data?: Buffer
+      }
+      const hexData = Buffer.isBuffer(data.data)
+        ? data.data.toString('hex').match(/.{2}/g)?.join(' ')
+        : ''
+      msg = ` ${data.name || 'DoIP'} | ${data.dir} | ${data.type?.toUpperCase() || ''} | ${data.local} -> ${data.remote} | TS: ${data.ts ?? 0} | ${hexData ?? ''}`
+    } else if (msg.method == 'ipError') {
+      fn = colors.red
+      const data = msg.data as { ts?: number; msg?: string }
+      msg = `DoIP Error | TS: ${data.ts ?? 0} | ${data.msg || 'error'}`
+    } else if (msg.method == 'someipError') {
+      fn = colors.red
+      const data = msg.data as { ts?: number; error?: string }
+      msg = `SOME/IP Error | TS: ${data.ts ?? 0} | ${data.error || 'error'}`
     } else if (msg.method && msg.method.endsWith('udsSystem')) {
       const data = msg.data as { ts: number; msg?: string }
       msg = `${data.msg || 'error'}`
@@ -235,7 +283,7 @@ const myFormat = format.printf(({ level, message, label, timestamp }) => {
     msg = msg.trim()
     // msg=''
   }
-  return fn(`[${timestamp}][${label}]:${msg}`)
+  return fn(`[${timestamp}][${resolvedLabel ?? 'System'}]:${msg}`)
 })
 
 function addLoggingOption(command: Command) {

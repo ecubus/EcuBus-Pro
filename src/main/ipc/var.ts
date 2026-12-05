@@ -5,8 +5,8 @@ import { VarLOG } from '../log'
 import { getTsUs } from '../share/can'
 import { setSignal } from '../util'
 import { setVar } from '../var'
-const varEvent = new EventEmitter<VarEvent>()
-global.varEvent = varEvent
+const varEvent = (global.varEvent ??= new EventEmitter<VarEvent>())
+varEvent.setMaxListeners(0)
 
 let varLOG: VarLOG | undefined
 ipcMain.on('ipc-var-set', (event, arg) => {

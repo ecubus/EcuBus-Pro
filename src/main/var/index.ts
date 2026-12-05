@@ -1,5 +1,17 @@
+import type { VarItem } from 'src/preload/data'
+
+function syncDataSetVar(target: VarItem) {
+  const dataVar = target.id ? global.dataSet?.vars?.[target.id] : undefined
+  if (dataVar?.value && target.value) {
+    dataVar.value.value = target.value.value
+  }
+}
+
 export function setVar(name: string, value: number | string | number[]) {
   let found = false
+  if (!global.vars) {
+    return { found: false, target: undefined }
+  }
   const a = Object.values(global.vars)
   //
 
@@ -20,11 +32,17 @@ export function setVar(name: string, value: number | string | number[]) {
       target.value.value = value
       found = true
     }
+    if (found) {
+      syncDataSetVar(target)
+    }
   }
 
   return { found, target }
 }
 export function getVar(name: string): number | string | number[] {
+  if (!global.vars) {
+    throw new Error(`var ${name} not found`)
+  }
   const target = Object.values(global.vars).find((v) => v.name == name)
   if (target && target.value) {
     if (target.value.type == 'number') {
@@ -51,16 +69,19 @@ export function getVar(name: string): number | string | number[] {
 }
 
 export function setVarByKey(key: string, value: number | string | number[]) {
-  const target = global.vars[key]
+  const target = global.vars?.[key]
   if (target && target.value) {
     if (target.value.type == 'number' && typeof value === 'number') {
       target.value.value = value
+      syncDataSetVar(target)
       return { found: true, target }
     } else if (target.value.type == 'string' && typeof value === 'string') {
       target.value.value = value
+      syncDataSetVar(target)
       return { found: true, target }
     } else if (target.value.type == 'array' && Array.isArray(value)) {
       target.value.value = value
+      syncDataSetVar(target)
       return { found: true, target }
     }
   }

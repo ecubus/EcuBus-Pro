@@ -1,61 +1,7 @@
-import { openCanDevice } from 'src/main/docan/can'
-import { UDSTesterMain } from 'src/main/docan/uds'
-import { TesterInfo } from 'src/main/share/tester'
-import { UdsDevice } from 'src/main/share/uds'
+import { exit } from 'process'
+import { ProjectRuntime } from 'src/main/projectRuntime'
 import { DataSet } from 'src/preload/data'
-
-async function runSeq(
-  projectPath: string,
-  projectName: string,
-  tester: TesterInfo,
-  device: UdsDevice,
-  seqName?: string,
-  cycle = 1
-) {
-  const uds = new UDSTesterMain(
-    {
-      projectPath,
-      projectName
-    },
-    tester,
-    device
-  )
-  if (device.type == 'can' && device.canDevice) {
-    //initialize the can device
-    const canBase = openCanDevice(device.canDevice)
-    if (canBase) {
-      try {
-        if (canBase.ready) await canBase.ready
-        await uds.setCanBase(canBase)
-        let seqIndex = 0
-        if (seqName) {
-          let found = false
-          for (let i = 0; i < tester.seqList.length; i++) {
-            if (tester.seqList[i].name == seqName) {
-              seqIndex = i
-              found = true
-              break
-            }
-          }
-          if (!found) {
-            throw new Error(`sequence name ${seqName} not found`)
-          }
-        }
-        if (!tester.seqList[seqIndex]) {
-          if (seqName) {
-            throw new Error(`sequence ${seqName} not found`)
-          }
-          throw new Error(`sequence 0 not found`)
-        }
-        await uds.runSequence(seqIndex, cycle)
-      } finally {
-        canBase.close()
-      }
-    } else {
-      throw new Error('can device not found')
-    }
-  }
-}
+import { ensureProjectScriptsBuilt, ensureScriptBuilt } from './build'
 
 export default async function main(
   projectPath: string,
@@ -65,7 +11,6 @@ export default async function main(
   seqName?: string,
   cycle = 1
 ) {
-  //find tester by name
   sysLog.debug(`run sequence ${seqName} for tester ${testerName}`)
   sysLog.debug(
     `valid testers:${Object.values(data.tester)
@@ -76,14 +21,45 @@ export default async function main(
   if (!tester) {
     throw new Error(`tester ${testerName} not found`)
   }
-  //find device
-  if (tester.targetDeviceId) {
-    const device = data.devices[tester.targetDeviceId]
-    if (!device) {
-      throw new Error(`tester device not found`)
-    }
-    await runSeq(projectPath, projectName, tester, device, seqName, cycle)
-  } else {
+  if (!tester.targetDeviceId) {
     throw new Error(`tester ${testerName} has no target device`)
+  }
+  const device = data.devices[tester.targetDeviceId]
+  if (!device) {
+    throw new Error(`tester device not found`)
+  }
+
+  let seqIndex = 0
+  if (seqName) {
+    const foundIndex = tester.seqList.findIndex((s) => s.name == seqName)
+    if (foundIndex === -1) {
+      throw new Error(`sequence name ${seqName} not found`)
+    }
+    seqIndex = foundIndex
+  }
+  if (!tester.seqList[seqIndex]) {
+    if (seqName) {
+      throw new Error(`sequence ${seqName} not found`)
+    }
+    throw new Error(`sequence 0 not found`)
+  }
+
+  if (tester.script) {
+    await ensureScriptBuilt(projectPath, projectName, data, tester.script, { isTest: false })
+  }
+  await ensureProjectScriptsBuilt(projectPath, projectName, data)
+
+  const runtime = new ProjectRuntime(projectPath, projectName, data)
+  await runtime.start({
+    applyPanelStartValues: false, // already applied in parseProject
+    onDeviceFatalError: () => {
+      exit(-1)
+    }
+  })
+
+  try {
+    await runtime.runSequence(tester, device, seqIndex, cycle)
+  } finally {
+    await runtime.stop()
   }
 }

@@ -1,10 +1,8 @@
 import path from 'path'
 import fsP from 'fs/promises'
 import fs from 'fs'
-import { cloneDeep } from 'lodash'
-import { DataSet, VarItem } from 'src/preload/data'
-import { getAllSysVar } from '../main/share/sysVar'
-import { normalizeXcpProject } from '../main/share/xcpConfig'
+import { DataSet } from 'src/preload/data'
+import { prepareProjectVars } from '../main/projectRuntime'
 
 export async function parseProject(projectPath: string): Promise<{
   data: DataSet
@@ -22,46 +20,10 @@ export async function parseProject(projectPath: string): Promise<{
     const content = await fsP.readFile(projectPath, 'utf-8')
     const data1 = JSON.parse(content)
     const info = path.parse(projectPath)
-    global.dataSet = data1.data as DataSet
-    if (global.dataSet && global.dataSet.xcp !== undefined) {
-      global.dataSet.xcp = normalizeXcpProject(global.dataSet.xcp)
-    }
-    global.vars = {}
-
-    const vars: Record<string, VarItem> = cloneDeep(global.dataSet.vars)
-    const sysVars = getAllSysVar(
-      global.dataSet.devices,
-      global.dataSet.tester,
-      global.dataSet.database.orti
-    )
-    for (const v of Object.values(sysVars)) {
-      vars[v.id] = cloneDeep(v)
-    }
-    for (const key of Object.keys(vars)) {
-      const v = vars[key]
-
-      if (v.value) {
-        const parentName: string[] = []
-
-        let currentVar = v
-        while (currentVar.parentId) {
-          const parent = vars[currentVar.parentId]
-          if (parent) {
-            parentName.unshift(parent.name)
-            currentVar = parent
-          } else {
-            break
-          }
-        }
-
-        parentName.push(v.name)
-        v.name = parentName.join('.')
-      }
-      global.vars[key] = v
-    }
+    const data = prepareProjectVars(data1.data as DataSet, { applyPanelStartValues: true })
 
     return {
-      data: global.dataSet,
+      data,
       projectPath: info.dir,
       projectName: info.base
     }

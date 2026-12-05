@@ -1,16 +1,10 @@
-import { formatError } from 'nodeCan/can'
-import { isRunnableScriptNode } from 'nodeCan/nodeEnable'
-import { TesterInfo } from 'nodeCan/tester'
 import { exit } from 'process'
-import { UdsLOG } from 'src/main/log'
 import { NodeClass } from 'src/main/nodeItem'
-import { getJsPath } from 'src/main/util'
-import { DataSet, NodeItem } from 'src/preload/data'
-import deviceMain, { closeDevice } from './device'
-import { DOIP } from 'src/main/doip'
+import { ProjectRuntime } from 'src/main/projectRuntime'
+import { DataSet } from 'src/preload/data'
 import path from 'path'
 import fsP from 'fs/promises'
-import { build, getBuild } from './build'
+import { ensureProjectScriptsBuilt, ensureScriptBuilt } from './build'
 import type { TestEvent } from 'node:test/reporters'
 import { format } from 'winston'
 import {
@@ -32,7 +26,6 @@ export default async function main(
   justShowTree?: boolean,
   pattern?: string
 ) {
-  //find tester by name
   const testItem = Object.values(data.nodes).find((t) => t.name == testName && t.isTest)
   if (!testItem) {
     sysLog.error(`test config ${testName} not found`)
@@ -46,101 +39,74 @@ export default async function main(
     sysLog.error(`test config ${testName} is disabled`)
     exit(-1)
   }
-  const status = await getBuild(projectPath, projectName, testItem.script)
-  if (status != 'success') {
-    forceBuild = true
-  }
 
-  if (forceBuild) {
-    await build(projectPath, projectName, data, testItem.script, { isTest: true })
-  }
-  const { canBaseMap, linBaseMap, ethBaseMap, pwmBaseMap, serialBaseMap, someipMap } =
-    await deviceMain(projectPath, projectName, data.devices)
+  await ensureScriptBuilt(projectPath, projectName, data, testItem.script, {
+    isTest: true,
+    forceBuild
+  })
 
-  const doips: DOIP[] = []
-  for (const tester of Object.values(data.tester)) {
-    if (tester.type == 'eth') {
-      for (const val of ethBaseMap.values()) {
-        const doip = new DOIP(val, tester, __dirname)
-        doips.push(doip)
-      }
-    }
-  }
-
-  const scriptNodes = await startEnabledScriptNodes(
-    projectPath,
-    projectName,
-    data,
-    canBaseMap,
-    linBaseMap,
-    doips,
-    ethBaseMap,
-    pwmBaseMap,
-    someipMap,
-    serialBaseMap
+  // Discover test structure before opening hardware or starting script nodes
+  // (matches GUI `ipc-get-test-info`, so `--view` needs no hardware and live nodes
+  // do not sit idle during discovery).
+  let testInfo: TestEvent[] | undefined
+  const discoveryNode = new NodeClass(testItem, projectPath, projectName, {
+    testOnly: true,
+    id: testItem.id
+  })
+  discoveryNode.init(
+    testItem,
+    new Map(),
+    new Map(),
+    [],
+    new Map(),
+    new Map(),
+    new Map(),
+    new Map(),
+    data.tester
   )
-
+  discoveryNode.log!.log.silent = true
   try {
-    const node = new NodeClass(
-      testItem,
+    await discoveryNode.start({})
+    testInfo = await discoveryNode.getTestInfo()
+  } finally {
+    await discoveryNode.closeAsync()
+  }
 
-      projectPath,
-      projectName,
+  if (!testInfo) {
+    exit(-1)
+  }
 
-      {
-        testOnly: true,
-        id: testItem.id
-      }
-    )
-    node.init(
-      testItem,
-      canBaseMap,
-      linBaseMap,
-      doips,
-      ethBaseMap,
-      pwmBaseMap,
-      someipMap,
-      serialBaseMap,
-      data.tester
-    )
-    //surpress log this stage
-    node.log!.log.silent = true
+  if (justShowTree) {
+    printTestTree(testInfo)
+    return
+  }
 
-    await node.start({})
-    let testInfo: TestEvent[] | undefined = undefined
+  // Build enabled script nodes (same auto-build check as GUI Global Start)
+  await ensureProjectScriptsBuilt(projectPath, projectName, data, { forceBuild })
 
-    try {
-      testInfo = await node.getTestInfo()
-    } catch (e) {
-      closeScriptNodes(scriptNodes)
+  const runtime = new ProjectRuntime(projectPath, projectName, data)
+  await runtime.start({
+    applyPanelStartValues: false, // already applied in parseProject
+    onDeviceFatalError: () => {
       exit(-1)
     }
-    if (!testInfo) {
-      closeScriptNodes(scriptNodes)
-      exit(-1)
-    }
+  })
 
-    if (justShowTree) {
-      printTestTree(testInfo)
-      node.close()
-      closeScriptNodes(scriptNodes)
-      await closeDevice(canBaseMap, linBaseMap, ethBaseMap, pwmBaseMap, serialBaseMap, someipMap)
-      return
-    }
-    node.close()
-
-    const node1 = new NodeClass(testItem, projectPath, projectName, {
+  let failedCount = 0
+  let node1: NodeClass | undefined
+  try {
+    node1 = new NodeClass(testItem, projectPath, projectName, {
       id: testItem.id
     })
     node1.init(
       testItem,
-      canBaseMap,
-      linBaseMap,
-      doips,
-      ethBaseMap,
-      pwmBaseMap,
-      someipMap,
-      serialBaseMap,
+      runtime.canBaseMap,
+      runtime.linBaseMap,
+      runtime.doips,
+      runtime.ethBaseMap,
+      runtime.pwmBaseMap,
+      runtime.someipMap,
+      runtime.serialBaseMap,
       data.tester
     )
     // Numbering and single-case filtering live in main (`nodeCan/testTree`), same as the Test window.
@@ -173,79 +139,26 @@ export default async function main(
       leafIds: leafIds ? new Set(leafIds) : undefined
     })
     printTestSummary(testSummary)
+    failedCount = testSummary.failed
 
     if (reportPath) {
       const html = await node1.generateHtml(reportPath, true)
-      reportPath = path.join(process.cwd(), reportPath)
-      await fsP.writeFile(reportPath, html)
-      sysLog.info(`test report saved to ${reportPath}`)
-    }
-    await node1.closeAsync()
-    closeScriptNodes(scriptNodes)
-
-    await closeDevice(canBaseMap, linBaseMap, ethBaseMap, pwmBaseMap, serialBaseMap, someipMap)
-
-    if (testSummary.failed > 0) {
-      exit(-1)
+      const resolvedReportPath = path.isAbsolute(reportPath)
+        ? reportPath
+        : path.join(process.cwd(), reportPath)
+      await fsP.writeFile(resolvedReportPath, html)
+      sysLog.info(`test report saved to ${resolvedReportPath}`)
     }
   } finally {
-    closeScriptNodes(scriptNodes)
+    if (node1) {
+      await node1.closeAsync()
+    }
+    await runtime.stop()
   }
-}
 
-function closeScriptNodes(nodes: NodeClass[]) {
-  while (nodes.length) {
-    const node = nodes.pop()
-    try {
-      node?.close()
-    } catch (err: any) {
-      sysLog.error(formatError(err))
-    }
+  if (failedCount > 0) {
+    exit(-1)
   }
-}
-
-async function startEnabledScriptNodes(
-  projectPath: string,
-  projectName: string,
-  data: DataSet,
-  canBaseMap: Awaited<ReturnType<typeof deviceMain>>['canBaseMap'],
-  linBaseMap: Awaited<ReturnType<typeof deviceMain>>['linBaseMap'],
-  doips: DOIP[],
-  ethBaseMap: Awaited<ReturnType<typeof deviceMain>>['ethBaseMap'],
-  pwmBaseMap: Awaited<ReturnType<typeof deviceMain>>['pwmBaseMap'],
-  someipMap: Awaited<ReturnType<typeof deviceMain>>['someipMap'],
-  serialBaseMap: Awaited<ReturnType<typeof deviceMain>>['serialBaseMap']
-) {
-  const started: NodeClass[] = []
-  for (const node of Object.values(data.nodes)) {
-    if (!isRunnableScriptNode(node)) {
-      if (!node.isTest && node.disabled) {
-        sysLog.info(`skip disabled node ${node.name}`)
-      }
-      continue
-    }
-    const scriptNode = new NodeClass(node, projectPath, projectName)
-    scriptNode.init(
-      node,
-      canBaseMap,
-      linBaseMap,
-      doips,
-      ethBaseMap,
-      pwmBaseMap,
-      someipMap,
-      serialBaseMap,
-      data.tester
-    )
-    try {
-      await scriptNode.start()
-      started.push(scriptNode)
-      sysLog.info(`start node ${node.name}`)
-    } catch (err: any) {
-      scriptNode.log?.systemMsg(formatError(err), 0, 'error')
-      scriptNode.close()
-    }
-  }
-  return started
 }
 
 // Print tree structure to terminal with proper indentation

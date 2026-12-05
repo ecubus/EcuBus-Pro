@@ -17,7 +17,7 @@ import fs from 'fs'
 import fsP from 'fs/promises'
 import { DataSet } from 'src/preload/data'
 import { compileTsc, getBuildStatus } from 'src/main/docan/uds'
-import { exit } from 'process'
+import { isRunnableScriptNode } from 'nodeCan/nodeEnable'
 
 const libPath = path.dirname(dllLib)
 
@@ -94,7 +94,7 @@ export async function build(
     for (const err of result) {
       sysLog.error(`${err.file}:${err.line} build error: ${err.message}`)
     }
-    exit(-1)
+    throw new Error(`Build failed for ${entry}`)
   }
 
   // Get the output JS file path
@@ -129,7 +129,7 @@ export async function build(
       sysLog.info('Code obfuscated successfully')
     } catch (e: any) {
       sysLog.error(`Obfuscation failed: ${e.message}`)
-      exit(-1)
+      throw e
     }
   }
 
@@ -138,4 +138,37 @@ export async function build(
 
 export async function getBuild(projectPath: string, projectName: string, entry: string) {
   return getBuildStatus(projectPath, projectName, entry)
+}
+
+export async function ensureScriptBuilt(
+  projectPath: string,
+  projectName: string,
+  data: DataSet,
+  entry: string,
+  options: { isTest?: boolean; forceBuild?: boolean } = {}
+) {
+  if (!entry.endsWith('.ts')) {
+    return
+  }
+  const status = await getBuild(projectPath, projectName, entry)
+  if (options.forceBuild || status != 'success') {
+    await build(projectPath, projectName, data, entry, { isTest: options.isTest })
+  }
+}
+
+export async function ensureProjectScriptsBuilt(
+  projectPath: string,
+  projectName: string,
+  data: DataSet,
+  options: { forceBuild?: boolean } = {}
+) {
+  for (const node of Object.values(data.nodes || {})) {
+    if (!isRunnableScriptNode(node) || !node.script) {
+      continue
+    }
+    await ensureScriptBuilt(projectPath, projectName, data, node.script, {
+      isTest: false,
+      forceBuild: options.forceBuild
+    })
+  }
 }

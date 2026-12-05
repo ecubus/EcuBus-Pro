@@ -775,6 +775,50 @@ function finishTestWindowUi(configId: string): void {
 }
 
 /**
+ * Serialize the Trace window's visible rows through its own export builders
+ * (ExcelJS workbook / ASC text) so a guest export is exactly what the user
+ * sees. Returns the payload; the caller saves it wherever it wants.
+ */
+async function buildTraceExportUi(
+  format: 'xlsx' | 'asc'
+): Promise<{ encoding: 'base64' | 'utf8'; content: string }> {
+  const windows = BrowserWindow.getAllWindows()
+  if (windows.length === 0) {
+    throw new Error('no GUI window available for trace export')
+  }
+  const reqId = `trace-${Date.now()}-${Math.random().toString(36).slice(2)}`
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      ipcMain.removeListener('attach-export-trace-result', onResult)
+      reject(new Error('trace export timed out (no renderer reply)'))
+    }, 15000)
+    const onResult = (
+      _e: any,
+      payload: {
+        reqId: string
+        ok: boolean
+        error?: string
+        encoding?: 'base64' | 'utf8'
+        content?: string
+      }
+    ) => {
+      if (payload?.reqId !== reqId) return
+      clearTimeout(timer)
+      ipcMain.removeListener('attach-export-trace-result', onResult)
+      if (!payload.ok) {
+        reject(new Error(payload.error || 'trace export failed'))
+        return
+      }
+      resolve({ encoding: payload.encoding ?? 'utf8', content: payload.content ?? '' })
+    }
+    ipcMain.on('attach-export-trace-result', onResult)
+    for (const win of windows) {
+      win.webContents.send('attach-export-trace', { reqId, format })
+    }
+  })
+}
+
+/**
  * Start the measurement (same flow as the GUI's 启动 button). Usable from the
  * renderer ipc handler and from the attach RPC so a guest AI session can run
  * "global start -> test" entirely through the GUI's own execution path.
@@ -881,6 +925,7 @@ async function setupAttachRpc(projectInfo: { path: string; name: string }): Prom
     },
     prepareTestWindow: prepareTestWindowUi,
     finishTestWindow: finishTestWindowUi,
+    buildTraceExport: buildTraceExportUi,
     buildScript: async (entry, isTest) => {
       const result = await compileTsc(
         projectInfo.path,

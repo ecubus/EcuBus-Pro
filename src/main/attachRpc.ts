@@ -49,12 +49,37 @@ export interface AttachContext {
   prepareTestWindow?: (configId: string) => Promise<void>
   /** reset the Test window's run state after the run */
   finishTestWindow?: (configId: string) => void
+  /**
+   * Serialize the Trace window's visible rows through its own export builders
+   * (ExcelJS workbook / ASC text). Returns the payload for the caller to save.
+   */
+  buildTraceExport?: (
+    format: 'xlsx' | 'asc'
+  ) => Promise<{ encoding: 'base64' | 'utf8'; content: string }>
 }
 
 type LogLine = { ts: string; level: string; message: string }
 
 const logBuffer: LogLine[] = []
 const MAX_LOG_LINES = 2000
+
+/** Bus-traffic ring (trace): raw frame entries regardless of window filters. */
+const TRACE_METHODS = new Set([
+  'canBase',
+  'canError',
+  'linBase',
+  'linError',
+  'linWarning',
+  'linEvent',
+  'ipBase',
+  'serialBase',
+  'someipBase',
+  'xcp',
+  'osTrace'
+])
+export type TraceLine = { ts: string; level: string; method: string; entry: any }
+const traceBuffer: TraceLine[] = []
+const MAX_TRACE_LINES = 20000
 
 function pushLog(level: string, message: string) {
   logBuffer.push({ ts: new Date().toISOString(), level, message })
@@ -63,10 +88,26 @@ function pushLog(level: string, message: string) {
   }
 }
 
+function pushTrace(level: string, message: any) {
+  if (!message || typeof message !== 'object' || !TRACE_METHODS.has(message.method)) {
+    return
+  }
+  traceBuffer.push({
+    ts: new Date().toISOString(),
+    level,
+    method: message.method,
+    entry: message
+  })
+  if (traceBuffer.length > MAX_TRACE_LINES) {
+    traceBuffer.splice(0, traceBuffer.length - MAX_TRACE_LINES)
+  }
+}
+
 export class AttachLogTransport extends Transport {
   log(info: any, callback: () => void) {
     const message = typeof info.message === 'string' ? info.message : JSON.stringify(info.message)
     pushLog(String(info.level ?? 'info'), message)
+    pushTrace(String(info.level ?? 'info'), info.message)
     callback()
   }
 }
@@ -217,6 +258,31 @@ async function dispatch(
       if (params?.contains) out = out.filter((l) => l.message.includes(params.contains))
       const n = typeof params?.lines === 'number' ? params.lines : 50
       return { total: out.length, lines: out.slice(-n) }
+    }
+    case 'trace.query': {
+      // raw bus traffic from the main-side ring (independent of window
+      // filters/pause): method filter, frame id filter, substring filter
+      requireLease(conn)
+      let rows = traceBuffer
+      if (params?.method) rows = rows.filter((r) => r.method === params.method)
+      if (params?.id !== undefined) {
+        const id = String(params.id)
+        rows = rows.filter((r) => String(r.entry?.id ?? '') === id)
+      }
+      if (params?.contains) {
+        rows = rows.filter((r) => JSON.stringify(r.entry).includes(params.contains))
+      }
+      const n = typeof params?.limit === 'number' ? params.limit : 100
+      return { total: rows.length, rows: rows.slice(-n) }
+    }
+    case 'trace.export': {
+      // serialize the Trace window's VISIBLE rows via its own export builders
+      requireLease(conn)
+      if (!ctx.buildTraceExport) {
+        throw new Error('trace export not available in this session')
+      }
+      const format = params?.format === 'asc' ? 'asc' : 'xlsx'
+      return ctx.buildTraceExport(format)
     }
     case 'test.discover': {
       requireLease(conn)

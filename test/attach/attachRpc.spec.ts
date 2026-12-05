@@ -126,6 +126,42 @@ describe('attachRpc', () => {
     client.close()
   })
 
+  it('queries the trace ring with filters', async () => {
+    const endpoint = getAttachEndpoint()!
+    const client = rpcClient(endpoint.port)
+    await client.call('attach.hello', { token: endpoint.token })
+    const tee = new AttachLogTransport({ level: 'debug' })
+    tee.log(
+      { level: 'info', message: { method: 'canBase', id: '0x7df', data: '021001', dir: 'Tx' } },
+      () => undefined
+    )
+    tee.log(
+      { level: 'info', message: { method: 'linBase', id: '0x12', dir: 'Rx' } },
+      () => undefined
+    )
+    tee.log({ level: 'info', message: { method: 'testInfo', data: {} } }, () => undefined)
+
+    const all = await client.call('trace.query', {})
+    expect(all.result.total).toBe(2)
+    const can = await client.call('trace.query', { method: 'canBase' })
+    expect(can.result.total).toBe(1)
+    expect(can.result.rows[0].entry.id).toBe('0x7df')
+    const byId = await client.call('trace.query', { id: '0x12' })
+    expect(byId.result.total).toBe(1)
+    const bySub = await client.call('trace.query', { contains: '021001' })
+    expect(bySub.result.total).toBe(1)
+    client.close()
+  })
+
+  it('rejects trace.export without a window builder', async () => {
+    const endpoint = getAttachEndpoint()!
+    const client = rpcClient(endpoint.port)
+    await client.call('attach.hello', { token: endpoint.token })
+    const resp = await client.call('trace.export', { format: 'asc' })
+    expect(resp.error?.message).toContain('trace export not available')
+    client.close()
+  })
+
   it('starts the measurement through the injected GUI flow', async () => {
     let started = false
     // rebind the context with measurement support (no client may stay

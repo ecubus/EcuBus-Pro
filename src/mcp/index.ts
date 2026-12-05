@@ -13,6 +13,7 @@ import { McpSession } from './session'
 import { registerProjectTools } from './tools/project'
 import { registerTestTools } from './tools/test'
 import { registerLogTools, pushLog } from './tools/log'
+import { registerTraceTools, pushTrace } from './tools/trace'
 
 /** winston transport writing to stderr and feeding the MCP log ring buffer. */
 class McpLogTransport extends Transport {
@@ -21,6 +22,7 @@ class McpLogTransport extends Transport {
     const line = `${info.timestamp ?? ''} [${info.level}] ${message}`.trim()
     process.stderr.write(line + '\n')
     pushLog(String(info.level ?? 'info'), message)
+    pushTrace(String(info.level ?? 'info'), info.message)
     callback()
   }
 }
@@ -38,6 +40,7 @@ async function main() {
   registerProjectTools(server, session)
   registerTestTools(server, session)
   registerLogTools(server, session)
+  registerTraceTools(server, session)
 
   const transport = new StdioServerTransport()
   await server.connect(transport)

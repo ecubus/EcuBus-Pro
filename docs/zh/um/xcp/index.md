@@ -21,22 +21,22 @@ EcuBus-Pro 包含一个 ASAM MCD-1 XCP 主站，用于通过 **CAN / CAN-FD**、
 
 ## 网络视图
 
-已保存的 XCP 连接会显示在 **网络** 视图中，并链接到其配置的 CAN 或以太网硬件节点。 While a user script holds an XCP connection open, the Network view displays its live open status.
+已保存的 XCP 连接会显示在 **网络** 视图中，并链接到其配置的 CAN 或以太网硬件节点。当用户脚本保持 XCP 连接打开时，Network 视图会显示其实时打开状态。
 
-## Trace Window
+## 跟踪窗口
 
-All XCP packets transmitted and received by EcuBus-Pro are logged to the **Trace** window with decoded symbols prefixed by the connection name:
+EcuBus-Pro 发送和接收的所有 XCP 数据包都会记录到 **Trace** 窗口中，并带有以连接名称为前缀的解码符号：
 
-- **Commands (Master → Slave)**: `<conn>.CONNECT`, `<conn>.SHORT_UPLOAD`, `<conn>.DOWNLOAD`, `<conn>.GET_VERSION`, etc.
-- **Responses & Errors (Slave → Master)**: `<conn>.RES`, `<conn>.ERR_ACCESS_LOCKED`, `<conn>.ERR_OUT_OF_RANGE`, etc.
-- **Events & Service Requests**: `<conn>.EV_DAQ_OVERLOAD`, `<conn>.EV_CMD_PENDING`, `<conn>.SERV_TEXT`, etc.
-- **DAQ / STIM DTOs**: `<conn>.DAQ<list>.ODT<odt>` (decoded according to the slave's `DAQ_KEY_BYTE` identification field and byte order).
+- **命令（主站 → 从站）**：`<conn>.CONNECT`、`<conn>.SHORT_UPLOAD`、`<conn>.DOWNLOAD`、`<conn>.GET_VERSION` 等。
+- **响应与错误（从站 → 主站）**：`<conn>.RES`、`<conn>.ERR_ACCESS_LOCKED`、`<conn>.ERR_OUT_OF_RANGE` 等。
+- **事件与服务请求**：`<conn>.EV_DAQ_OVERLOAD`、`<conn>.EV_CMD_PENDING`、`<conn>.SERV_TEXT` 等。
+- **DAQ / STIM DTO**：`<conn>.DAQ<list>.ODT<odt>`（根据从站的 `DAQ_KEY_BYTE` 标识字段和字节序进行解码）。
 
-Use the Trace filter to isolate XCP traffic (`xcpSent`, `xcpRecv`, `xcpErr`, `xcpEvent`, `xcpDaq`).
+使用 Trace 过滤器来隔离 XCP 流量（`xcpSent`、`xcpRecv`、`xcpErr`、`xcpEvent`、`xcpDaq`）。
 
-## Script API
+## 脚本 API
 
-User scripts import XCP helpers from `'ECB'`. You can open either a saved connection by name or an inline CAN / UDP / TCP address. Any unclosed handles are automatically cleaned up when the project stops.
+用户脚本从 `'ECB'` 导入 XCP 辅助函数。您可以按名称打开已保存的连接，或使用内联的 CAN / UDP / TCP 地址。项目停止时，任何未关闭的句柄都会被自动清理。
 
 ```ts
 import {
@@ -83,9 +83,9 @@ Util.Init(async () => {
 })
 ```
 
-### Available Worker Helpers
+### 可用的 Worker 辅助函数
 
-- **Session & Identification**: `XcpCreateConnection`, `XcpCloseConnection`, `XcpConnect`, `XcpDisconnect`, `XcpGetStatus`, `XcpSynch`, `XcpGetCommModeInfo`, `XcpGetVersion`, `XcpGetId`, `XcpReadId`, `XcpSetRequest`, `XcpGetSeed`, `XcpUnlock`
-- **Memory Transfer & Calibration**: `XcpSetMta`, `XcpUpload`, `XcpUploadBytes`, `XcpShortUpload`, `XcpBuildChecksum`, `XcpDownload`, `XcpDownloadNext`, `XcpShortDownload`, `XcpModifyBits`, `XcpSetCalPage`, `XcpGetCalPage`, `XcpCopyCalPage`, `XcpGetPagProcessorInfo`
-- **DAQ**: `XcpGetDaqProcessorInfo`, `XcpGetDaqResolutionInfo`, `XcpGetDaqEventInfo`, `XcpGetDaqClock`, `XcpFreeDaq`, `XcpAllocDaq`, `XcpAllocOdt`, `XcpAllocOdtEntry`, `XcpClearDaqList`, `XcpSetDaqPtr`, `XcpWriteDaq`, `XcpSetDaqListMode`, `XcpStartStopDaqList`, `XcpStartStopSynch`, `XcpReadIndication`
-- **Programming (PGM)**: `XcpProgramStart`, `XcpProgramClear`, `XcpProgram`, `XcpProgramNext`, `XcpProgramReset`, `XcpProgramVerify`
+- **会话与识别**：`XcpCreateConnection`、`XcpCloseConnection`、`XcpConnect`、`XcpDisconnect`、`XcpGetStatus`、`XcpSynch`、`XcpGetCommModeInfo`、`XcpGetVersion`、`XcpGetId`、`XcpReadId`、`XcpSetRequest`、`XcpGetSeed`、`XcpUnlock`
+- **内存传输与标定**：`XcpSetMta`、`XcpUpload`、`XcpUploadBytes`、`XcpShortUpload`、`XcpBuildChecksum`、`XcpDownload`、`XcpDownloadNext`、`XcpShortDownload`、`XcpModifyBits`、`XcpSetCalPage`、`XcpGetCalPage`、`XcpCopyCalPage`、`XcpGetPagProcessorInfo`
+- **DAQ**：`XcpGetDaqProcessorInfo`、`XcpGetDaqResolutionInfo`、`XcpGetDaqEventInfo`、`XcpGetDaqClock`、`XcpFreeDaq`、`XcpAllocDaq`、`XcpAllocOdt`、`XcpAllocOdtEntry`、`XcpClearDaqList`、`XcpSetDaqPtr`、`XcpWriteDaq`、`XcpSetDaqListMode`、`XcpStartStopDaqList`、`XcpStartStopSynch`、`XcpReadIndication`
+- **编程（PGM）**：`XcpProgramStart`、`XcpProgramClear`、`XcpProgram`、`XcpProgramNext`、`XcpProgramReset`、`XcpProgramVerify`

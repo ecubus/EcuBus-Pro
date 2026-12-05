@@ -45,6 +45,10 @@ export interface AttachContext {
     testControl?: Record<number, boolean>,
     reportPath?: string
   ) => Promise<any[] | undefined>
+  /** mirror the Test window's pre-run UI state (tree refresh, button states) */
+  prepareTestWindow?: (configId: string) => Promise<void>
+  /** reset the Test window's run state after the run */
+  finishTestWindow?: (configId: string) => void
 }
 
 type LogLine = { ts: string; level: string; message: string }
@@ -329,7 +333,15 @@ async function runTest(ctx: AttachContext, name: string, pattern?: string, repor
     leafIds = plan.leafIds
     logGate.setSelected(selectedIds)
   }
-  const finalTestInfo = await ctx.runTestInGui(testItem, EnableObj, reportPath)
+  // UI prep first (tree refresh + button states, with a ready handshake so
+  // the tree matcher exists before test events start flowing)
+  await ctx.prepareTestWindow?.(testItem.id)
+  let finalTestInfo: any[] | undefined
+  try {
+    finalTestInfo = await ctx.runTestInGui(testItem, EnableObj, reportPath)
+  } finally {
+    ctx.finishTestWindow?.(testItem.id)
+  }
   const summary = summarizeTestEvents(finalTestInfo ?? [], {
     prefix: testItem.id,
     selectedIds,

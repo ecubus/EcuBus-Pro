@@ -730,6 +730,51 @@ export function isMeasurementRunning(): boolean {
 }
 
 /**
+ * UI prep for attach-initiated runs: mirrors the Test window's handleRun state
+ * machine (discovery/expand the tree, button states, log panel clear) so a
+ * guest run looks exactly like a button click. Resolves when a renderer
+ * window reports ready, or after a short timeout (headless safety).
+ */
+async function prepareTestWindowUi(configId: string): Promise<void> {
+  const windows = BrowserWindow.getAllWindows()
+  if (windows.length === 0) {
+    return
+  }
+  const reqId = `${configId}-${Date.now()}-${Math.random().toString(36).slice(2)}`
+  await new Promise<void>((resolve) => {
+    let answered = false
+    const finish = () => {
+      clearTimeout(timer)
+      ipcMain.removeListener('attach-test-begin-ready', onReady)
+      if (!answered) {
+        sysLog.warn('attach test UI prep timed out (no renderer ready reply)')
+      }
+      resolve()
+    }
+    const timer = setTimeout(finish, 3000)
+    const onReady = (_e: any, payload: { reqId: string; found: boolean; error?: string }) => {
+      if (payload?.reqId === reqId && payload.found) {
+        answered = true
+        if (payload.error) {
+          sysLog.error(`attach test UI prep failed: ${payload.error}`)
+        }
+        finish()
+      }
+    }
+    ipcMain.on('attach-test-begin-ready', onReady)
+    for (const win of windows) {
+      win.webContents.send('attach-test-begin', { reqId, configId })
+    }
+  })
+}
+
+function finishTestWindowUi(configId: string): void {
+  for (const win of BrowserWindow.getAllWindows()) {
+    win.webContents.send('attach-test-end', { configId })
+  }
+}
+
+/**
  * Start the measurement (same flow as the GUI's 启动 button). Usable from the
  * renderer ipc handler and from the attach RPC so a guest AI session can run
  * "global start -> test" entirely through the GUI's own execution path.
@@ -778,51 +823,8 @@ export async function requestGlobalStart(
       win.webContents.send('ipc-global-started')
     }
     // attach-mode RPC: let an external MCP server join this running session
-    const aiSettings = (store.get('ai.settings', {}) ?? {}) as { allowAiAttach?: boolean }
-    if (aiSettings.allowAiAttach !== false) {
-      void startAttachRpc({
-        userDataDir: app.getPath('userData'),
-        projectPath: projectInfo.path,
-        projectName: projectInfo.name,
-        maps: { canBaseMap, linBaseMap, doips, ethBaseMap, pwmBaseMap, someipMap, serialBaseMap },
-        getDataSet: () => global.dataSet,
-        isMeasurementRunning: () => measurementRunning,
-        startMeasurement: async () => {
-          // global.dataSet is not set before the first start: parse the project
-          // file (same one the GUI has open) and run the standard start flow
-          const { parseProject } = await import('src/cli/project')
-          const parsed = await parseProject(path.join(projectInfo.path, projectInfo.name))
-          await requestGlobalStart(projectInfo, parsed.data, undefined)
-        },
-        runTestInGui: async (test, testControl, reportPath) => {
-          return executeTestRun(
-            projectInfo.path,
-            projectInfo.name,
-            test,
-            (global.dataSet as DataSet).tester ?? {},
-            testControl,
-            reportPath
-          )
-        },
-        buildScript: async (entry, isTest) => {
-          const result = await compileTsc(
-            projectInfo.path,
-            projectInfo.name,
-            global.dataSet,
-            entry,
-            esbuild_executable,
-            path.join(libPath, 'js'),
-            isTest
-          )
-          if (result.length > 0) {
-            for (const err of result) {
-              sysLog.error(`${err.file}:${err.line} build error: ${err.message}`)
-            }
-            throw new Error(`Build failed for ${entry}`)
-          }
-        }
-      })
-    }
+    // (rebind keeps existing guest connections; ctx carries the UI-mirror hooks)
+    void setupAttachRpc(projectInfo)
   } catch (err: any) {
     if (!controller.signal.aborted) {
       if (!err?.sysLogged) sysLog.error(err?.message || String(err))
@@ -877,6 +879,8 @@ async function setupAttachRpc(projectInfo: { path: string; name: string }): Prom
         reportPath
       )
     },
+    prepareTestWindow: prepareTestWindowUi,
+    finishTestWindow: finishTestWindowUi,
     buildScript: async (entry, isTest) => {
       const result = await compileTsc(
         projectInfo.path,

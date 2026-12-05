@@ -878,6 +878,50 @@ function testLog({
     matcher.apply(item.message.data)
   }
 }
+// attach-mode (MCP guest) runs: mirror the button-run UI state machine so a
+// guest-initiated run looks exactly like a click (tree refresh + expand,
+// button states, log panel reset, live tree matcher)
+async function onAttachTestBegin(_e: unknown, payload: { reqId: string; configId: string }) {
+  const configNode = tData.value[0]?.children?.find((item) => item.id === payload.configId)
+  if (!configNode) {
+    window.electron.ipcRenderer.send('attach-test-begin-ready', {
+      reqId: payload.reqId,
+      found: false
+    })
+    return
+  }
+  try {
+    // force-clear any stale in-flight refresh flag (an interrupted run can
+    // leave it stuck, which makes handleRefresh return silently)
+    refreshLoading.value[payload.configId] = false
+    await handleRefresh(configNode)
+    isSingleRun.value = undefined
+    selectedTestNodeIds.value = undefined
+    runtime.testStates.isRunning[payload.configId] = true
+    runtime.testStates.activeTest = configNode
+    traceRef.value?.clearLog()
+    traceRef.value?.setTestLogPrefix(payload.configId)
+    testMatchers.set(payload.configId, new TestTreeMatcher(configNode.children, undefined))
+  } catch (e) {
+    // UI prep is best-effort: the run itself continues in the main process
+    window.electron.ipcRenderer.send('attach-test-begin-ready', {
+      reqId: payload.reqId,
+      found: true,
+      error: String(e)
+    })
+    return
+  }
+  window.electron.ipcRenderer.send('attach-test-begin-ready', {
+    reqId: payload.reqId,
+    found: true
+  })
+}
+
+function onAttachTestEnd(_e: unknown, payload: { configId: string }) {
+  runtime.testStates.isRunning[payload.configId] = false
+  runtime.testStates.activeTest = undefined
+}
+
 onMounted(() => {
   window.jQuery('#tttShift').resizable({
     handles: 'e',
@@ -889,6 +933,8 @@ onMounted(() => {
   })
 
   window.logBus.on('testInfo', testLog)
+  window.electron.ipcRenderer.on('attach-test-begin', onAttachTestBegin)
+  window.electron.ipcRenderer.on('attach-test-end', onAttachTestEnd)
   buildTree()
   window.electron.ipcRenderer.on('ipc-get-test', (event, data) => {
     const id = data[0]
@@ -899,6 +945,9 @@ onMounted(() => {
 })
 onUnmounted(() => {
   window.logBus.off('testInfo', testLog)
+  const ipc = window.electron.ipcRenderer as any
+  ipc.off?.('attach-test-begin', onAttachTestBegin)
+  ipc.off?.('attach-test-end', onAttachTestEnd)
 })
 
 const editDialogVisible = ref(false)

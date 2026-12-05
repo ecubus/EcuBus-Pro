@@ -105,14 +105,14 @@
       "link": "xcp/index.md"
     },
     {
-      "text": "OSEK OS Tracking",
+      "text": "OSEK OS 跟踪",
       "link": "osTrace/index.md"
     },
     {
-      "text": "Diagnostic",
+      "text": "诊断",
       "items": [
         {
-          "text": "Build In Script",
+          "text": "内置脚本",
           "link": "uds/buildInScript/buildInScript.md"
         },
         {
@@ -120,33 +120,33 @@
           "link": "uds/testerPresent/testerPresent.md"
         },
         {
-          "text": "UDS -> C Code",
+          "text": "UDS -> C 代码",
           "link": "uds/udscode/udscode.md"
         },
         {
-          "text": "UDS Bootloader Implementation Guide",
+          "text": "UDS Bootloader 实现指南",
           "link": "uds/example/example.md"
         }
       ]
     },
     {
-      "text": "Trace",
+      "text": "跟踪",
       "link": "trace/trace.md"
     },
     {
-      "text": "Graph",
+      "text": "图形",
       "link": "graph/graph.md"
     },
     {
-      "text": "Variable",
+      "text": "变量",
       "link": "var/var.md"
     },
     {
-      "text": "Script",
+      "text": "脚本",
       "link": "script/script.md",
       "items": [
         {
-          "text": "Use External Package",
+          "text": "使用外部包",
           "link": "script/SerialPort/scriptSerialPort.md"
         },
         {
@@ -154,17 +154,17 @@
           "link": "script/capl2ts/capl2ts.md"
         },
         {
-          "text": "AI Assistant",
+          "text": "AI 助手",
           "link": "script/ai.md"
         }
       ]
     },
     {
-      "text": "Test",
+      "text": "测试",
       "link": "test/test.md"
     },
     {
-      "text": "Database",
+      "text": "数据库",
       "link": "database/database.md",
       "items": [
         {
@@ -178,18 +178,18 @@
       ]
     },
     {
-      "text": "Panel",
+      "text": "面板",
       "link": "panel/index.md"
     },
     {
-      "text": "Plugin",
+      "text": "插件",
       "link": "plugin/plugin.md"
     },
     {
-      "text": "Setting",
+      "text": "设置",
       "items": [
         {
-          "text": "General",
+          "text": "通用",
           "link": "setting/general.md"
         }
       ]

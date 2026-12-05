@@ -12,6 +12,7 @@ const { NodeClass } = await import('src/main/nodeItem')
 const { parseProject } = await import('src/cli/project')
 const { default: testMain } = await import('src/cli/test')
 import { testSentinelFooterJs } from 'src/main/docan/testSentinelFooter'
+import type { NodeClass as NodeClassType } from 'src/main/nodeItem'
 import { CAN_ADDR_FORMAT, CAN_ADDR_TYPE, CAN_ID_TYPE } from 'src/main/share/can'
 import type { DataSet } from 'src/preload/data'
 
@@ -218,7 +219,7 @@ ${testSentinelFooterJs}
     })
 
     const runtime = new ProjectRuntime(tempDir, 'demo.ecb', data)
-    let testNode: NodeClass | undefined
+    let testNode: NodeClassType | undefined
     try {
       await runtime.start()
 

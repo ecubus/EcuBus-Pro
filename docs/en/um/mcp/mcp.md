@@ -20,7 +20,11 @@ By default (`mode=auto`) `open_project` tries to **attach** to a running EcuBus-
 that already has the same project open:
 
 - **Shared session**: the AI sees the GUI's live state and tests execute on the GUI's device maps
-  (same path as the Test window) — hardware is never opened twice
+  (same path as the Test window) — **case progress, message log and trace traffic are visible
+  live in the GUI windows**, exactly like clicking Run yourself
+- **One-shot "start -> test" flow**: when the measurement is idle, `open_project` starts it
+  through the GUI's own global-start flow (device startup is visible on screen), then
+  `run_test` executes; the AI **never stops** your measurement on its own
 - **Guest semantics**: hardware ownership always stays with the GUI; `close_project` only
   disconnects (releases the lease) and **never closes your session**
 - **Lease model**: multiple AI clients may observe read-only concurrently; test execution is

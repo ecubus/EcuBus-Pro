@@ -30,6 +30,21 @@ export interface AttachContext {
   projectName: string
   maps: AttachMaps
   getDataSet: () => DataSet
+  /** compile a .ts script to .ScriptBuild (wired to the GUI's compileTsc) */
+  buildScript?: (entry: string, isTest: boolean) => Promise<void>
+  /** measurement (global start) state of the GUI session */
+  isMeasurementRunning?: () => boolean
+  /** start the measurement through the GUI's own global-start flow */
+  startMeasurement?: () => Promise<void>
+  /**
+   * Run a test through the GUI's own test executor (ipc-run-test core):
+   * events stream to the GUI windows live, exactly like a button run.
+   */
+  runTestInGui?: (
+    test: NodeItem,
+    testControl?: Record<number, boolean>,
+    reportPath?: string
+  ) => Promise<any[] | undefined>
 }
 
 type LogLine = { ts: string; level: string; message: string }
@@ -76,7 +91,6 @@ let rpcPort: number | undefined
 let rpcToken: string | undefined
 let leaseSeq = 0
 const activeLeases = new Map<string, Lease>()
-const runningNodes = new Set<{ closeAsync: () => Promise<void> }>()
 let runChain: Promise<unknown> = Promise.resolve()
 
 function serialize<T>(fn: () => Promise<T>): Promise<T> {
@@ -144,8 +158,19 @@ async function dispatch(
         devices: Object.keys(ds.devices ?? {}).length,
         testers: Object.keys(ds.tester ?? {}).length,
         tests: Object.values(ds.nodes ?? {}).filter((n) => n.isTest).length,
-        leases: activeLeases.size
+        leases: activeLeases.size,
+        measurementRunning: ctx.isMeasurementRunning?.() ?? undefined
       }
+    }
+    case 'session.start': {
+      // start the measurement through the GUI's own global-start flow; the
+      // guest never stops it (that stays with the user)
+      requireLease(conn)
+      if (!ctx.startMeasurement) {
+        throw new Error('measurement start not available in this session')
+      }
+      await ctx.startMeasurement()
+      return { started: true, measurementRunning: ctx.isMeasurementRunning?.() ?? true }
     }
     case 'project.info': {
       requireLease(conn)
@@ -217,6 +242,9 @@ function findTestItem(ctx: AttachContext, name: string): NodeItem {
 
 async function discoverTests(ctx: AttachContext, name: string) {
   const testItem = findTestItem(ctx, name)
+  if (testItem.script?.endsWith('.ts')) {
+    await ctx.buildScript?.(testItem.script, true)
+  }
   const { NodeClass } = await import('./nodeItem')
   const { buildTestSubTree, TEST_SENTINEL_NAME } = await import('src/main/share/testTree')
   const node = new NodeClass(testItem, ctx.projectPath, ctx.projectName, {
@@ -249,17 +277,15 @@ async function discoverTests(ctx: AttachContext, name: string) {
 
 async function runTest(ctx: AttachContext, name: string, pattern?: string, reportPath?: string) {
   const testItem = findTestItem(ctx, name)
+  if (testItem.script?.endsWith('.ts')) {
+    await ctx.buildScript?.(testItem.script, true)
+  }
   const { NodeClass } = await import('./nodeItem')
-  const {
-    buildTestSubTree,
-    createTestLogGate,
-    prepareTestRun,
-    summarizeTestEvents,
-    TEST_SENTINEL_NAME
-  } = await import('src/main/share/testTree')
+  const { createTestLogGate, prepareTestRun, summarizeTestEvents, TEST_SENTINEL_NAME } =
+    await import('src/main/share/testTree')
   const ds = ctx.getDataSet()
 
-  // discovery pass for structure + selection planning
+  // discovery pass for structure + selection planning (silent: analysis only)
   const discovery = new NodeClass(testItem, ctx.projectPath, ctx.projectName, {
     testOnly: true,
     id: testItem.id
@@ -284,67 +310,43 @@ async function runTest(ctx: AttachContext, name: string, pattern?: string, repor
     await discovery.closeAsync()
   }
 
-  // run pass on the GUI's live device maps
-  const node = new NodeClass(testItem, ctx.projectPath, ctx.projectName, { id: testItem.id })
-  node.init(
-    testItem,
-    ctx.maps.canBaseMap,
-    ctx.maps.linBaseMap,
-    ctx.maps.doips,
-    ctx.maps.ethBaseMap,
-    ctx.maps.pwmBaseMap,
-    ctx.maps.someipMap,
-    ctx.maps.serialBaseMap,
-    ds.tester
+  // run through the GUI's own test executor: events stream to the GUI
+  // windows (Test tree, message log, trace) exactly like a button run
+  if (!ctx.runTestInGui) {
+    throw new Error('GUI test executor not available in this session')
+  }
+  const EnableObj: Record<number, boolean> = {}
+  let selectedIds: string[] | undefined
+  let leafIds: string[] | undefined
+  const logGate = createTestLogGate(testItem.id)
+  const filtered = (testInfo ?? []).filter(
+    (item: any) => typeof item === 'object' && item.data && item.data.name !== TEST_SENTINEL_NAME
   )
-  node.log!.log.silent = true
-  runningNodes.add(node)
-  try {
-    const EnableObj: Record<number, boolean> = {}
-    let selectedIds: string[] | undefined
-    let leafIds: string[] | undefined
-    const logGate = createTestLogGate(testItem.id)
-    const filtered = (testInfo ?? []).filter(
-      (item: any) => typeof item === 'object' && item.data && item.data.name !== TEST_SENTINEL_NAME
-    )
-    if (filtered.length > 0) {
-      const plan = prepareTestRun(filtered as any, testItem.id, pattern)
-      Object.assign(EnableObj, plan.enable)
-      selectedIds = plan.selectedIds
-      leafIds = plan.leafIds
-      logGate.setSelected(selectedIds)
-    }
-    await node.start(EnableObj)
-    const finalTestInfo = (await node.getTestInfo()) as any[]
-    const summary = summarizeTestEvents(finalTestInfo ?? [], {
-      prefix: testItem.id,
-      selectedIds,
-      leafIds: leafIds ? new Set(leafIds) : undefined
-    })
-    let report: string | undefined
-    if (reportPath) {
-      const html = await node.generateHtml(reportPath, true)
-      const fsP = await import('fs/promises')
-      const abs = path.isAbsolute(reportPath) ? reportPath : path.join(process.cwd(), reportPath)
-      await fsP.writeFile(abs, html)
-      report = abs
-    }
-    return {
-      name,
-      total: summary.total,
-      passed: summary.passed,
-      failed: summary.failed,
-      skipped: summary.skipped,
-      failedTests: summary.failedTests,
-      report
-    }
-  } finally {
-    runningNodes.delete(node)
-    try {
-      await node.closeAsync()
-    } catch {
-      // may already be closed by stopAttachRpc
-    }
+  if (filtered.length > 0) {
+    const plan = prepareTestRun(filtered as any, testItem.id, pattern)
+    Object.assign(EnableObj, plan.enable)
+    selectedIds = plan.selectedIds
+    leafIds = plan.leafIds
+    logGate.setSelected(selectedIds)
+  }
+  const finalTestInfo = await ctx.runTestInGui(testItem, EnableObj, reportPath)
+  const summary = summarizeTestEvents(finalTestInfo ?? [], {
+    prefix: testItem.id,
+    selectedIds,
+    leafIds: leafIds ? new Set(leafIds) : undefined
+  })
+  return {
+    name,
+    total: summary.total,
+    passed: summary.passed,
+    failed: summary.failed,
+    skipped: summary.skipped,
+    failedTests: summary.failedTests,
+    report: reportPath
+      ? path.isAbsolute(reportPath)
+        ? reportPath
+        : path.join(process.cwd(), reportPath)
+      : undefined
   }
 }
 
@@ -357,6 +359,12 @@ export function getAttachEndpoint(): { port: number; token: string } | undefined
 }
 
 export async function startAttachRpc(ctx: AttachContext): Promise<void> {
+  // rebind in place when the same project keeps serving: existing guest
+  // connections survive measurement stop/start cycles and context refreshes
+  if (rpcServer && attachCtx && attachCtx.projectPath === ctx.projectPath) {
+    attachCtx = ctx
+    return
+  }
   await stopAttachRpc()
   attachCtx = ctx
   registerLogTee()
@@ -426,9 +434,6 @@ export async function stopAttachRpc(): Promise<void> {
   const ctx = attachCtx
   attachCtx = undefined
   activeLeases.clear()
-  const running = [...runningNodes]
-  runningNodes.clear()
-  await Promise.allSettled(running.map((n) => n.closeAsync()))
   if (ctx) {
     try {
       updateInstanceRecord(ctx.userDataDir, process.pid, {

@@ -133,6 +133,20 @@ export class McpSession {
     }
     this.attach = client
     this.mode = 'attach'
+    // "start -> test" flow: if the measurement is idle, start it through the
+    // GUI's own global-start path (visible in the GUI). The guest never stops
+    // the measurement — that always stays with the user.
+    try {
+      const status = await client.call('session.status')
+      if (status && status.measurementRunning === false) {
+        await client.call('session.start', undefined, 60000)
+      }
+    } catch (e) {
+      client.close()
+      this.attach = undefined
+      this.mode = undefined
+      throw e
+    }
     const parsed = await parseProject(projectFile)
     this.data = parsed.data
     this.projectPath = parsed.projectPath

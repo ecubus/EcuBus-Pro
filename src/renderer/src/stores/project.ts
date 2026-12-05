@@ -174,6 +174,10 @@ export const useProjectStore = defineStore('project', {
           const info = window.path.parse(example)
           this.projectInfo.name = info.base
           this.projectInfo.path = info.dir
+          window.electron.ipcRenderer.send('ipc-project-opened', {
+            path: this.projectInfo.path,
+            name: this.projectInfo.name
+          })
           this.open = true
           this.projectDirty = false
           await this.saveProject()
@@ -214,6 +218,10 @@ export const useProjectStore = defineStore('project', {
 
               this.projectInfo.name = parse.base
               this.projectInfo.path = parse.dir
+              window.electron.ipcRenderer.send('ipc-project-opened', {
+                path: this.projectInfo.path,
+                name: this.projectInfo.name
+              })
               const data = useDataStore()
 
               const canData = rdata.data.database?.can
@@ -320,6 +328,10 @@ export const useProjectStore = defineStore('project', {
 
           this.projectInfo.path = parse.dir
           this.projectInfo.name = parse.base
+          window.electron.ipcRenderer.send('ipc-project-opened', {
+            path: this.projectInfo.path,
+            name: this.projectInfo.name
+          })
         }
         const projectData = useDataStore()
 

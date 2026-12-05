@@ -1,7 +1,7 @@
 import { waitForStart } from '../startCancellation'
 import { app, BrowserWindow, ipcMain, shell } from 'electron'
 import { store } from '../store'
-import { startAttachRpc, stopAttachRpc } from '../attachRpc'
+import { startAttachRpc } from '../attachRpc'
 import scriptIndex from '../../../resources/docs/.gitkeep?asset&asarUnpack'
 import esbuild from '../../../resources/bin/esbuild.exe?asset&asarUnpack'
 import ascTransport from '../transport/asc'
@@ -15,6 +15,7 @@ if (process.platform === 'darwin') {
 }
 
 import path from 'path'
+import fsP from 'fs/promises'
 import {
   compileTsc,
   createProject,
@@ -201,12 +202,20 @@ ipcMain.handle('ipc-get-test-info', async (event, ...arg) => {
 })
 
 const testMap = new Map<string, NodeClass>()
-ipcMain.handle('ipc-run-test', async (event, ...arg) => {
-  const projectPath = arg[0] as string
-  const projectName = arg[1] as string
-  const test = arg[2] as NodeItem
-  const testers = arg[3] as Record<string, TesterInfo>
-  const testControl = arg[4] as Record<number, boolean>
+
+/**
+ * Run a test config on the GUI's live device maps (shared core for both the
+ * Test window's ipc-run-test and the attach RPC's test.run). Test events flow
+ * through the normal log bus, so the GUI windows display progress live.
+ */
+export async function executeTestRun(
+  projectPath: string,
+  projectName: string,
+  test: NodeItem,
+  testers: Record<string, TesterInfo>,
+  testControl?: Record<number, boolean>,
+  reportPath?: string
+): Promise<any[] | undefined> {
   const last = testMap.get(test.id)
   if (last) {
     try {
@@ -245,12 +254,32 @@ ipcMain.handle('ipc-run-test', async (event, ...arg) => {
     throw err
   }
   testMap.set(test.id, node)
+  let info: any[] | undefined
   try {
-    await node.getTestInfo()
+    info = (await node.getTestInfo()) as any[] | undefined
   } catch (err: any) {
     null
   }
+  if (reportPath) {
+    try {
+      const html = await node.generateHtml(reportPath, true)
+      const abs = path.isAbsolute(reportPath) ? reportPath : path.join(process.cwd(), reportPath)
+      await fsP.writeFile(abs, html)
+    } catch (err: any) {
+      sysLog.error(err?.message || String(err))
+    }
+  }
   await node.closeAsync()
+  return info
+}
+
+ipcMain.handle('ipc-run-test', async (event, ...arg) => {
+  const projectPath = arg[0] as string
+  const projectName = arg[1] as string
+  const test = arg[2] as NodeItem
+  const testers = arg[3] as Record<string, TesterInfo>
+  const testControl = arg[4] as Record<number, boolean>
+  await executeTestRun(projectPath, projectName, test, testers, testControl)
 })
 ipcMain.handle('ipc-get-test-report', async (event, ...arg) => {
   const testId = arg[0] as string
@@ -694,7 +723,22 @@ async function globalStart(
 const exTransportList: string[] = []
 let isGlobalStarting = false
 let startController: AbortController | undefined
-ipcMain.handle('ipc-global-start', async (event, ...arg) => {
+let measurementRunning = false
+
+export function isMeasurementRunning(): boolean {
+  return measurementRunning
+}
+
+/**
+ * Start the measurement (same flow as the GUI's 启动 button). Usable from the
+ * renderer ipc handler and from the attach RPC so a guest AI session can run
+ * "global start -> test" entirely through the GUI's own execution path.
+ */
+export async function requestGlobalStart(
+  projectInfo: { path: string; name: string },
+  data: DataSet,
+  signalSession?: string
+): Promise<void> {
   if (isGlobalStarting) {
     return
   }
@@ -702,13 +746,7 @@ ipcMain.handle('ipc-global-start', async (event, ...arg) => {
   const controller = new AbortController()
   startController = controller
   try {
-    const projectInfo = arg[0] as {
-      path: string
-      name: string
-    }
-    const data = arg[1] as DataSet
-
-    logQ.signalSession = arg[2]
+    logQ.signalSession = signalSession
     prepareProjectVars(data)
     const prevTransports = exTransportList.splice(0, exTransportList.length)
     await Promise.all(prevTransports.map((t) => removeDeviceTransportAsync(t)))
@@ -734,6 +772,11 @@ ipcMain.handle('ipc-global-start', async (event, ...arg) => {
     exTransportList.push(...startProjectFileLogs(data.logs, projectInfo.path, projectInfo.name))
     controller.signal.throwIfAborted()
     await globalStart(data, projectInfo, controller.signal)
+    measurementRunning = true
+    // keep the renderer's start/stop UI in sync (esp. the 停止 button guard)
+    for (const win of BrowserWindow.getAllWindows()) {
+      win.webContents.send('ipc-global-started')
+    }
     // attach-mode RPC: let an external MCP server join this running session
     const aiSettings = (store.get('ai.settings', {}) ?? {}) as { allowAiAttach?: boolean }
     if (aiSettings.allowAiAttach !== false) {
@@ -742,7 +785,42 @@ ipcMain.handle('ipc-global-start', async (event, ...arg) => {
         projectPath: projectInfo.path,
         projectName: projectInfo.name,
         maps: { canBaseMap, linBaseMap, doips, ethBaseMap, pwmBaseMap, someipMap, serialBaseMap },
-        getDataSet: () => global.dataSet
+        getDataSet: () => global.dataSet,
+        isMeasurementRunning: () => measurementRunning,
+        startMeasurement: async () => {
+          // global.dataSet is not set before the first start: parse the project
+          // file (same one the GUI has open) and run the standard start flow
+          const { parseProject } = await import('src/cli/project')
+          const parsed = await parseProject(path.join(projectInfo.path, projectInfo.name))
+          await requestGlobalStart(projectInfo, parsed.data, undefined)
+        },
+        runTestInGui: async (test, testControl, reportPath) => {
+          return executeTestRun(
+            projectInfo.path,
+            projectInfo.name,
+            test,
+            (global.dataSet as DataSet).tester ?? {},
+            testControl,
+            reportPath
+          )
+        },
+        buildScript: async (entry, isTest) => {
+          const result = await compileTsc(
+            projectInfo.path,
+            projectInfo.name,
+            global.dataSet,
+            entry,
+            esbuild_executable,
+            path.join(libPath, 'js'),
+            isTest
+          )
+          if (result.length > 0) {
+            for (const err of result) {
+              sysLog.error(`${err.file}:${err.line} build error: ${err.message}`)
+            }
+            throw new Error(`Build failed for ${entry}`)
+          }
+        }
       })
     }
   } catch (err: any) {
@@ -755,6 +833,84 @@ ipcMain.handle('ipc-global-start', async (event, ...arg) => {
     if (startController === controller) startController = undefined
     isGlobalStarting = false
   }
+}
+
+/**
+ * Start/refresh the attach-mode RPC for an open project. Called when a project
+ * is opened (idle is fine) and on measurement start: the endpoint lifecycle
+ * follows the project, not the measurement, so a guest AI session can drive
+ * the whole "global start -> test" flow.
+ */
+async function setupAttachRpc(projectInfo: { path: string; name: string }): Promise<void> {
+  const aiSettings = (store.get('ai.settings', {}) ?? {}) as { allowAiAttach?: boolean }
+  if (aiSettings.allowAiAttach === false) {
+    return
+  }
+  // before the first measurement global.dataSet is unset: fall back to the
+  // project file on disk (the same file the GUI has open)
+  let fileData: DataSet | undefined
+  try {
+    const { parseProject } = await import('src/cli/project')
+    fileData = (await parseProject(path.join(projectInfo.path, projectInfo.name))).data
+  } catch {
+    // project file may not exist yet (e.g. new unsaved project)
+  }
+  void startAttachRpc({
+    userDataDir: app.getPath('userData'),
+    projectPath: projectInfo.path,
+    projectName: projectInfo.name,
+    maps: { canBaseMap, linBaseMap, doips, ethBaseMap, pwmBaseMap, someipMap, serialBaseMap },
+    getDataSet: () => global.dataSet ?? fileData ?? ({} as DataSet),
+    isMeasurementRunning: () => measurementRunning,
+    startMeasurement: async () => {
+      const { parseProject } = await import('src/cli/project')
+      const parsed = await parseProject(path.join(projectInfo.path, projectInfo.name))
+      await requestGlobalStart(projectInfo, parsed.data, undefined)
+    },
+    runTestInGui: async (test, testControl, reportPath) => {
+      return executeTestRun(
+        projectInfo.path,
+        projectInfo.name,
+        test,
+        ((global.dataSet ?? fileData) as DataSet).tester ?? {},
+        testControl,
+        reportPath
+      )
+    },
+    buildScript: async (entry, isTest) => {
+      const result = await compileTsc(
+        projectInfo.path,
+        projectInfo.name,
+        global.dataSet ?? (fileData as DataSet),
+        entry,
+        esbuild_executable,
+        path.join(libPath, 'js'),
+        isTest
+      )
+      if (result.length > 0) {
+        for (const err of result) {
+          sysLog.error(`${err.file}:${err.line} build error: ${err.message}`)
+        }
+        throw new Error(`Build failed for ${entry}`)
+      }
+    }
+  })
+}
+
+// a project was opened in a window: publish/refresh the attach endpoint
+ipcMain.on('ipc-project-opened', (_event, info: { path: string; name: string }) => {
+  if (info?.path && info?.name) {
+    void setupAttachRpc(info)
+  }
+})
+
+ipcMain.handle('ipc-global-start', async (event, ...arg) => {
+  const projectInfo = arg[0] as {
+    path: string
+    name: string
+  }
+  const data = arg[1] as DataSet
+  await requestGlobalStart(projectInfo, data, arg[2])
 })
 
 ipcMain.handle('ipc-switch-tester-present', async (event, ...arg) => {
@@ -831,10 +987,9 @@ export function globalStop(emit = false): Promise<void> {
   }
   globalStopPromise = (async () => {
     startController?.abort(new Error('Measurement start cancelled'))
+    measurementRunning = false
     trackEvent('app_stop')
     stopPlugins()
-    // drop attach-mode guests before tearing down devices
-    await stopAttachRpc()
     //clear all replay
     replayMap.forEach((value) => {
       value.stop()

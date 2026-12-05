@@ -125,6 +125,42 @@ describe('attachRpc', () => {
     expect(tail.result.lines[0].message).toBe('attach-test-line')
     client.close()
   })
+
+  it('starts the measurement through the injected GUI flow', async () => {
+    let started = false
+    // rebind the context with measurement support (no client may stay
+    // connected here: stopAttachRpc waits for open connections to close)
+    await stopAttachRpc()
+    await startAttachRpc({
+      userDataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'ecubus-attach-test-')),
+      projectPath: 'C:/proj',
+      projectName: 'demo.ecb',
+      maps: {
+        canBaseMap: new Map(),
+        linBaseMap: new Map(),
+        doips: [],
+        ethBaseMap: new Map(),
+        pwmBaseMap: new Map(),
+        someipMap: new Map(),
+        serialBaseMap: new Map()
+      },
+      getDataSet: () => emptyDataSet,
+      isMeasurementRunning: () => started,
+      startMeasurement: async () => {
+        started = true
+      }
+    })
+    const endpoint = getAttachEndpoint()!
+    const client = rpcClient(endpoint.port)
+    await client.call('attach.hello', { token: endpoint.token })
+    const before = await client.call('session.status')
+    expect(before.result.measurementRunning).toBe(false)
+    const start = await client.call('session.start')
+    expect(start.result.started).toBe(true)
+    const after = await client.call('session.status')
+    expect(after.result.measurementRunning).toBe(true)
+    client.close()
+  })
 })
 
 describe('updateInstanceRecord', () => {

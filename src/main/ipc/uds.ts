@@ -1,5 +1,7 @@
 import { waitForStart } from '../startCancellation'
-import { BrowserWindow, ipcMain, shell } from 'electron'
+import { app, BrowserWindow, ipcMain, shell } from 'electron'
+import { store } from '../store'
+import { startAttachRpc, stopAttachRpc } from '../attachRpc'
 import scriptIndex from '../../../resources/docs/.gitkeep?asset&asarUnpack'
 import esbuild from '../../../resources/bin/esbuild.exe?asset&asarUnpack'
 import ascTransport from '../transport/asc'
@@ -732,6 +734,17 @@ ipcMain.handle('ipc-global-start', async (event, ...arg) => {
     exTransportList.push(...startProjectFileLogs(data.logs, projectInfo.path, projectInfo.name))
     controller.signal.throwIfAborted()
     await globalStart(data, projectInfo, controller.signal)
+    // attach-mode RPC: let an external MCP server join this running session
+    const aiSettings = (store.get('ai.settings', {}) ?? {}) as { allowAiAttach?: boolean }
+    if (aiSettings.allowAiAttach !== false) {
+      void startAttachRpc({
+        userDataDir: app.getPath('userData'),
+        projectPath: projectInfo.path,
+        projectName: projectInfo.name,
+        maps: { canBaseMap, linBaseMap, doips, ethBaseMap, pwmBaseMap, someipMap, serialBaseMap },
+        getDataSet: () => global.dataSet
+      })
+    }
   } catch (err: any) {
     if (!controller.signal.aborted) {
       if (!err?.sysLogged) sysLog.error(err?.message || String(err))
@@ -820,6 +833,8 @@ export function globalStop(emit = false): Promise<void> {
     startController?.abort(new Error('Measurement start cancelled'))
     trackEvent('app_stop')
     stopPlugins()
+    // drop attach-mode guests before tearing down devices
+    await stopAttachRpc()
     //clear all replay
     replayMap.forEach((value) => {
       value.stop()

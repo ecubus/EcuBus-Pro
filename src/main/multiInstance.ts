@@ -16,6 +16,12 @@ export interface InstanceRecord {
   slot: number
   pipePath: string
   startedAt: number
+  /** attach-mode JSON-RPC endpoint (TCP 127.0.0.1), present while a project is started */
+  rpcPort?: number
+  /** bearer token required by the attach RPC, present with rpcPort */
+  rpcToken?: string
+  /** project file directory currently open, present with rpcPort */
+  rpcProject?: string
 }
 
 export interface ProtocolForwardRequest {
@@ -136,6 +142,35 @@ function readRecordFile(recordPath: string): {
     return { status: 'invalid' }
   } catch {
     return { status: 'invalid' }
+  }
+}
+
+/** Merge fields into a live instance record (owned slot only; used for attach-RPC endpoint info). */
+export function updateInstanceRecord(
+  baseDir: string,
+  pid: number,
+  patch: Partial<InstanceRecord>
+): void {
+  const dir = path.join(baseDir, INSTANCES_DIR_NAME)
+  let entries: string[] = []
+  try {
+    entries = fs.readdirSync(dir)
+  } catch {
+    return
+  }
+  for (const entry of entries) {
+    const match = /^slot-(\d+)\.json$/.exec(entry)
+    if (!match) continue
+    const recordPath = path.join(dir, entry)
+    const { status, record } = readRecordFile(recordPath)
+    if (status !== 'valid' || record?.pid !== pid) continue
+    const merged = { ...record, ...patch }
+    try {
+      fs.writeFileSync(recordPath, JSON.stringify(merged), 'utf-8')
+    } catch {
+      // record file may be pruned concurrently
+    }
+    return
   }
 }
 

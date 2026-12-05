@@ -84,5 +84,8 @@ Use the `pattern` argument to filter test cases by regex, and `report_path` to w
 
 - After changing sources under `src/mcp/`, re-run `npm run mcp:build` and restart the MCP connection in your client to load the new version
 - **Disconnect the MCP client before building**: a running MCP server locks native module files under `mcp/out`, which makes the build fail (especially on Windows)
+- **Single-session hardware mutex**: only one MCP session may open hardware devices at a time. Each AI client spawns its own server process, so a second session calling `open_project` gets a `hardware busy` error (including the holding PID); close the holding session and retry. The lock is cleaned up automatically if a process crashes
+- **Use absolute paths in MCP client config**: some clients (e.g. Qoder) do not expand environment variables in MCP configuration, so paths in `args` must be absolute
+- Tools carry `readOnlyHint`/`destructiveHint` annotations: `open_project` and `run_test` are marked destructive (they may touch real ECU hardware or a live vehicle bus); well-behaved AI clients will ask the user for confirmation before executing them
 - All logs go to stderr so the MCP protocol stream stays clean
 - Execution tools such as `run_test` return a clear error when no project is open, preventing accidental hardware access

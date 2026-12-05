@@ -14,6 +14,13 @@ type ToolResult = {
   isError?: boolean
 }
 
+type ToolAnnotations = {
+  readOnlyHint?: boolean
+  destructiveHint?: boolean
+  idempotentHint?: boolean
+  openWorldHint?: boolean
+}
+
 function ok(data: unknown): ToolResult {
   return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] }
 }
@@ -46,6 +53,7 @@ export function registerProjectTools(
         title: string
         description: string
         inputSchema: Record<string, z.ZodType>
+        annotations?: ToolAnnotations
       },
       handler: (args: any) => Promise<ToolResult>
     ) => void
@@ -60,7 +68,8 @@ export function registerProjectTools(
         'Read an EcuBus-Pro project file and list its devices, testers, sequences and test items. Read-only, no hardware access.',
       inputSchema: {
         project_path: z.string().describe('Absolute path of the .ecb project file')
-      }
+      },
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true }
     },
     async (args: { project_path: string }) => {
       try {
@@ -91,10 +100,14 @@ export function registerProjectTools(
     {
       title: 'Open project',
       description:
-        'Open an EcuBus-Pro project and start its hardware devices (CAN/LIN/DoIP/serial). This creates a stateful session required by run_test. Call close_project when done.',
+        'Open an EcuBus-Pro project and start its hardware devices (CAN/LIN/DoIP/serial). ' +
+        'WARNING: the configured devices may be attached to real ECU hardware or a live vehicle bus; ' +
+        'confirm with the user before executing. Creates a stateful session required by run_test. ' +
+        'Call close_project when done.',
       inputSchema: {
         project_path: z.string().describe('Absolute path of the .ecb project file')
-      }
+      },
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false }
     },
     async (args: { project_path: string }) => {
       try {
@@ -116,7 +129,8 @@ export function registerProjectTools(
     {
       title: 'Close project',
       description: 'Stop all hardware devices and close the current project session.',
-      inputSchema: {}
+      inputSchema: {},
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true }
     },
     async () => {
       try {

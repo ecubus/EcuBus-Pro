@@ -84,5 +84,8 @@ AI 将自动依次调用 `open_project`、`run_test`、`close_project` 并汇总
 
 - 修改 `src/mcp/` 下的源码后需要重新执行 `npm run mcp:build`，并在客户端中重启 MCP 连接以加载新版本
 - **构建前请先断开 MCP 客户端连接**：运行中的 MCP server 会锁定 `mcp/out` 下的原生模块文件，导致构建失败（Windows 下尤其明显）
+- **单会话硬件互斥**：同一时刻只允许一个 MCP 会话打开硬件设备。多个 AI 客户端各自启动独立的 server 进程，第二个会话调用 `open_project` 会返回 `hardware busy` 错误（含占用进程的 PID）；关闭占用会话后即可重试。进程异常退出时锁会自动清理
+- **MCP 客户端配置请使用绝对路径**：部分客户端（如 Qoder）不会展开 MCP 配置中的环境变量，`args` 中的路径必须写绝对路径
+- 工具带有 `readOnlyHint`/`destructiveHint` 注解：`open_project` 与 `run_test` 标注为破坏性操作（可能触及真实 ECU 硬件或整车总线），规范的 AI 客户端会在执行前请求用户确认
 - 所有日志输出到 stderr，不会污染 MCP 协议流
 - `run_test` 等执行类工具在未调用 `open_project` 时会返回明确错误，避免误操作硬件

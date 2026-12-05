@@ -27,6 +27,13 @@ type ToolResult = {
   isError?: boolean
 }
 
+type ToolAnnotations = {
+  readOnlyHint?: boolean
+  destructiveHint?: boolean
+  idempotentHint?: boolean
+  openWorldHint?: boolean
+}
+
 function ok(data: unknown): ToolResult {
   return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] }
 }
@@ -50,6 +57,7 @@ export function registerTestTools(
         title: string
         description: string
         inputSchema: Record<string, z.ZodType>
+        annotations?: ToolAnnotations
       },
       handler: (args: any) => Promise<ToolResult>
     ) => void
@@ -65,7 +73,8 @@ export function registerTestTools(
       inputSchema: {
         project_path: z.string().describe('Absolute path of the .ecb project file'),
         name: z.string().describe('Test config name (node name with isTest)')
-      }
+      },
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true }
     },
     async (args: { project_path: string; name: string }) => {
       try {
@@ -119,7 +128,9 @@ export function registerTestTools(
     {
       title: 'Run test',
       description:
-        'Run a test config in the currently open project session. Returns a summary with passed/failed/skipped counts and failed test names. Requires open_project first.',
+        'Run a test config in the currently open project session. Returns a summary with passed/failed/skipped counts and failed test names. ' +
+        'WARNING: tests may send diagnostic requests to real ECU hardware or a live vehicle bus (e.g. UDS write/routine-control operations); ' +
+        'confirm with the user before executing. Requires open_project first.',
       inputSchema: {
         name: z.string().describe('Test config name'),
         pattern: z
@@ -130,7 +141,8 @@ export function registerTestTools(
           .string()
           .optional()
           .describe('If set, write an HTML report to this path')
-      }
+      },
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false }
     },
     async (args: { name: string; pattern?: string; report_path?: string }) => {
       let node1: NodeClass | undefined
@@ -246,7 +258,8 @@ export function registerTestTools(
         'Read a previously generated HTML test report and return a text summary (size and failed-test names). No hardware needed.',
       inputSchema: {
         report_path: z.string().describe('Absolute path of the HTML report file')
-      }
+      },
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true }
     },
     async (args: { report_path: string }) => {
       try {

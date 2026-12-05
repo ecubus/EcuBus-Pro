@@ -9,6 +9,13 @@ type ToolResult = {
   isError?: boolean
 }
 
+type ToolAnnotations = {
+  readOnlyHint?: boolean
+  destructiveHint?: boolean
+  idempotentHint?: boolean
+  openWorldHint?: boolean
+}
+
 export type LogLine = { ts: string; level: string; message: string }
 
 // Ring buffer fed by the stderr logging transport in index.ts.
@@ -37,6 +44,7 @@ export function registerLogTools(server: {
       title: string
       description: string
       inputSchema: Record<string, z.ZodType>
+      annotations?: ToolAnnotations
     },
     handler: (args: any) => Promise<ToolResult>
   ) => void
@@ -54,7 +62,8 @@ export function registerLogTools(server: {
           .optional()
           .describe('Filter by level: debug/info/warn/error. Omit for all.'),
         contains: z.string().optional().describe('Only return lines containing this substring')
-      }
+      },
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true }
     },
     async (args: { lines?: number; level?: string; contains?: string }) => {
       try {

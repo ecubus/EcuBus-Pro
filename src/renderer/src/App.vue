@@ -95,6 +95,11 @@ window.electron.ipcRenderer.on('ipc-global-stop', () => {
   globalStart.value = false
 })
 
+// measurement may also be started by an attach-mode guest (MCP) session
+window.electron.ipcRenderer.on('ipc-global-started', () => {
+  globalStart.value = true
+})
+
 onUnmounted(() => {
   bus.$clear()
 })

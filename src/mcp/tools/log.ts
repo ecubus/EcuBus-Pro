@@ -37,18 +37,21 @@ function fail(message: string): ToolResult {
   return { content: [{ type: 'text', text: message }], isError: true }
 }
 
-export function registerLogTools(server: {
-  registerTool: (
-    name: string,
-    config: {
-      title: string
-      description: string
-      inputSchema: Record<string, z.ZodType>
-      annotations?: ToolAnnotations
-    },
-    handler: (args: any) => Promise<ToolResult>
-  ) => void
-}) {
+export function registerLogTools(
+  server: {
+    registerTool: (
+      name: string,
+      config: {
+        title: string
+        description: string
+        inputSchema: Record<string, z.ZodType>
+        annotations?: ToolAnnotations
+      },
+      handler: (args: any) => Promise<ToolResult>
+    ) => void
+  },
+  session: { attach?: { call: (method: string, params?: any, timeoutMs?: number) => Promise<any> } }
+) {
   server.registerTool(
     'read_logs',
     {
@@ -67,6 +70,11 @@ export function registerLogTools(server: {
     },
     async (args: { lines?: number; level?: string; contains?: string }) => {
       try {
+        // live logs when attached to a GUI session
+        const attach = session.attach
+        if (attach) {
+          return ok(await attach.call('log.tail', args))
+        }
         let out = logBuffer
         if (args.level) {
           out = out.filter((l) => l.level === args.level)

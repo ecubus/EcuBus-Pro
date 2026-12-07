@@ -78,6 +78,12 @@ export function registerTestTools(
     },
     async (args: { project_path: string; name: string }) => {
       try {
+        // live discovery when attached to a GUI session
+        const client = session.attachFor(args.project_path)
+        if (client) {
+          const tree = await client.call('test.discover', { name: args.name }, 60000)
+          return ok({ name: args.name, tree })
+        }
         const { data, projectPath, projectName } = await parseProject(args.project_path)
         const testItem = Object.values(data.nodes).find(
           (t) => t.name == args.name && t.isTest
@@ -147,6 +153,16 @@ export function registerTestTools(
     async (args: { name: string; pattern?: string; report_path?: string }) => {
       let node1: NodeClass | undefined
       try {
+        // attach mode: run inside the GUI's live session (shared device maps)
+        const attach = session.attach
+        if (attach) {
+          const result = await attach.call(
+            'test.run',
+            { name: args.name, pattern: args.pattern, reportPath: args.report_path },
+            600000
+          )
+          return ok(result)
+        }
         const runtime = session.requireRuntime()
         const { data, projectPath, projectName } = session.requireData()
 

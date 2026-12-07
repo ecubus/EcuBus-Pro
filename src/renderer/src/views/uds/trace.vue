@@ -1545,44 +1545,113 @@ function formatHexDump(bytes: number[]): string {
   }
   return lines.join('\n')
 }
-function saveAll(command: string) {
+async function buildExcelBuffer(): Promise<Uint8Array> {
+  const workbook = new ExcelJS.Workbook()
+  const worksheet = workbook.addWorksheet('Log Data')
+
+  // Define columns
+  worksheet.columns = [
+    { header: i18next.t('uds.trace.columns.time'), key: 'ts', width: 15 },
+    { header: i18next.t('uds.trace.columns.name'), key: 'name', width: 20 },
+    { header: i18next.t('uds.trace.columns.data'), key: 'data', width: 40 },
+    { header: i18next.t('uds.trace.columns.dir'), key: 'dir', width: 10 },
+    { header: i18next.t('uds.trace.columns.id'), key: 'id', width: 15 },
+    { header: i18next.t('uds.trace.columns.dlc'), key: 'dlc', width: 10 },
+    { header: i18next.t('uds.trace.columns.len'), key: 'len', width: 10 },
+    { header: i18next.t('uds.trace.columns.type'), key: 'msgType', width: 15 },
+    { header: i18next.t('uds.trace.columns.channel'), key: 'channel', width: 15 },
+    { header: i18next.t('uds.trace.columns.device'), key: 'device', width: 20 }
+  ]
+
+  // Add data
+  allLogData.forEach((log) => {
+    worksheet.addRow(log)
+  })
+
+  // Style the header row
+  worksheet.getRow(1).font = { bold: true }
+  worksheet.getRow(1).fill = {
+    type: 'pattern',
+    pattern: 'solid',
+    fgColor: { argb: 'FFE0E0E0' }
+  }
+
+  return new Uint8Array(await workbook.xlsx.writeBuffer())
+}
+
+async function buildAscContent(): Promise<string> {
+  // A dropped log file is exported from all frames held by the main process
+  if (traceFileSessionId.value) {
+    return await window.electron.ipcRenderer.invoke(
+      'ipc-trace-file-export-asc',
+      traceFileSessionId.value
+    )
+  }
+
+  const deviceKeys = Object.keys(database.devices)
+  const lines = [formatAscHeader(new Date(liveStartMs > 0 ? liveStartMs : Date.now()))]
+  for (const log of allLogData) {
+    // Same numbering as the main-process log transports
+    const channel = (log.deviceId ? deviceKeys.indexOf(log.deviceId) : -1) + 1 || 1
+    const seconds = log.ts / 1000_000
+    let line = ''
+    if (log.method === 'canBase' && log.raw) {
+      line = formatCanMessage(log.raw as CanMessage, channel, seconds)
+    } else if (log.method === 'canError') {
+      line = formatCanError(channel, seconds)
+    } else if (log.method === 'linBase' && log.raw) {
+      line = formatLinMessage(log.raw as LinMsg, channel, seconds)
+    } else if (log.method === 'linError' || log.method === 'linWarning') {
+      line = formatLinError(log.data, log.raw as LinMsg | undefined, channel, seconds)
+    } else if (log.method === 'linEvent') {
+      line = formatLinEvent(log.data, channel, seconds)
+    }
+    if (line) {
+      lines.push(line)
+    }
+  }
+  lines.push(ASC_END, '')
+  return lines.join(ASC_EOL)
+}
+
+// attach-mode (MCP guest) export: serialize the VISIBLE rows through the same
+// builders as the export buttons; the main process saves the returned payload
+async function onAttachExportTrace(
+  _e: unknown,
+  payload: { reqId: string; format: 'xlsx' | 'asc' }
+) {
+  try {
+    if (payload.format === 'xlsx') {
+      const buffer = await buildExcelBuffer()
+      window.electron.ipcRenderer.send('attach-export-trace-result', {
+        reqId: payload.reqId,
+        ok: true,
+        encoding: 'base64',
+        content: Buffer.from(buffer).toString('base64')
+      })
+    } else {
+      window.electron.ipcRenderer.send('attach-export-trace-result', {
+        reqId: payload.reqId,
+        ok: true,
+        encoding: 'utf8',
+        content: await buildAscContent()
+      })
+    }
+  } catch (e) {
+    window.electron.ipcRenderer.send('attach-export-trace-result', {
+      reqId: payload.reqId,
+      ok: false,
+      error: String(e)
+    })
+  }
+}
+
+async function saveAll(command: string) {
   isPaused.value = true
   const loadingInstance = ElLoading.service()
 
   if (command == 'excel') {
-    const workbook = new ExcelJS.Workbook()
-    const worksheet = workbook.addWorksheet('Log Data')
-
-    // Define columns
-    worksheet.columns = [
-      { header: i18next.t('uds.trace.columns.time'), key: 'ts', width: 15 },
-      { header: i18next.t('uds.trace.columns.name'), key: 'name', width: 20 },
-      { header: i18next.t('uds.trace.columns.data'), key: 'data', width: 40 },
-      { header: i18next.t('uds.trace.columns.dir'), key: 'dir', width: 10 },
-      { header: i18next.t('uds.trace.columns.id'), key: 'id', width: 15 },
-      { header: i18next.t('uds.trace.columns.dlc'), key: 'dlc', width: 10 },
-      { header: i18next.t('uds.trace.columns.len'), key: 'len', width: 10 },
-      { header: i18next.t('uds.trace.columns.type'), key: 'msgType', width: 15 },
-      { header: i18next.t('uds.trace.columns.channel'), key: 'channel', width: 15 },
-      { header: i18next.t('uds.trace.columns.device'), key: 'device', width: 20 }
-    ]
-
-    // Add data
-    allLogData.forEach((log) => {
-      worksheet.addRow(log)
-    })
-
-    // Style the header row
-    worksheet.getRow(1).font = { bold: true }
-    worksheet.getRow(1).fill = {
-      type: 'pattern',
-      pattern: 'solid',
-      fgColor: { argb: 'FFE0E0E0' }
-    }
-
-    // Generate and download the file
-    workbook.xlsx
-      .writeBuffer()
+    buildExcelBuffer()
       .then((buffer) => {
         const blob = new Blob([buffer], {
           type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
@@ -1612,40 +1681,11 @@ function saveAll(command: string) {
       document.body.removeChild(a)
     }
 
-    // A dropped log file is exported from all frames held by the main process
-    if (traceFileSessionId.value) {
-      window.electron.ipcRenderer
-        .invoke('ipc-trace-file-export-asc', traceFileSessionId.value)
-        .then(download)
-        .catch((err: any) => ElMessage.error(err.message || String(err)))
-        .finally(() => loadingInstance.close())
-      return
+    try {
+      download(await buildAscContent())
+    } catch (err: any) {
+      ElMessage.error(err.message || String(err))
     }
-
-    const deviceKeys = Object.keys(database.devices)
-    const lines = [formatAscHeader(new Date(liveStartMs > 0 ? liveStartMs : Date.now()))]
-    for (const log of allLogData) {
-      // Same numbering as the main-process log transports
-      const channel = (log.deviceId ? deviceKeys.indexOf(log.deviceId) : -1) + 1 || 1
-      const seconds = log.ts / 1000_000
-      let line = ''
-      if (log.method === 'canBase' && log.raw) {
-        line = formatCanMessage(log.raw as CanMessage, channel, seconds)
-      } else if (log.method === 'canError') {
-        line = formatCanError(channel, seconds)
-      } else if (log.method === 'linBase' && log.raw) {
-        line = formatLinMessage(log.raw as LinMsg, channel, seconds)
-      } else if (log.method === 'linError' || log.method === 'linWarning') {
-        line = formatLinError(log.data, log.raw as LinMsg | undefined, channel, seconds)
-      } else if (log.method === 'linEvent') {
-        line = formatLinEvent(log.data, channel, seconds)
-      }
-      if (line) {
-        lines.push(line)
-      }
-    }
-    lines.push(ASC_END, '')
-    download(lines.join(ASC_EOL))
     loadingInstance.close()
   }
 }
@@ -2309,6 +2349,7 @@ onBeforeMount(() => {
   layout?.changeWinName(props.editIndex, trace.value.name)
 })
 onMounted(() => {
+  window.electron.ipcRenderer.on('attach-export-trace', onAttachExportTrace)
   timer = setInterval(() => {
     if (logData.length) {
       insertData2(logData)
@@ -2470,6 +2511,7 @@ watch([tableWidth, tableHeight], () => {
 })
 
 onUnmounted(() => {
+  ;(window.electron.ipcRenderer as any).off?.('attach-export-trace', onAttachExportTrace)
   LogFilter.value.forEach((v) => {
     for (const val of v.value) {
       window.logBus.off(val, logDisplay)

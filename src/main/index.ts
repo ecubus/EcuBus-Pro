@@ -10,6 +10,7 @@ import { initialize as initAnalytics, trackEvent } from './analytics'
 import { createLogs } from './log'
 import './update'
 import { globalStop } from './ipc/uds'
+import { stopAttachRpc } from './attachRpc'
 import Transport from 'winston-transport'
 import { initMainI18n } from './i18n'
 import { handleIncomingProtocolUrl, setupCasdoor } from './ipc/casdoor'
@@ -45,6 +46,7 @@ function initializeRuntimeInstance(): void {
   }
 
   app.once('will-quit', () => {
+    void stopAttachRpc()
     instanceSession?.dispose()
   })
   process.once('exit', () => {

@@ -11,6 +11,7 @@ import {
   LinMsg
 } from '../../share/lin'
 import { VECTOR, VECTOR_CAN } from '../../docan/vector'
+import { isVectorLinChannel, XL_BUS_TYPE_LIN } from '../../docan/vector/channel'
 import { v4 } from 'uuid'
 import { queue, QueueObject } from 'async'
 import { LinLOG } from 'src/main/log'
@@ -77,8 +78,16 @@ export class VectorLin extends LinBase {
     if (xlStatus !== 0) {
       throw new Error(this.getError(xlStatus))
     } else {
+      if (Number.isNaN(this.index) || this.index < 0 || this.index >= DrvConfig.channelCount) {
+        throw new Error(`Invalid Vector LIN channel handle: ${info.device.handle}`)
+      }
       const channles = VECTOR.CHANNEL_CONFIG.frompointer(DrvConfig.channel) //通道配置
       this.channelConfig = channles.getitem(this.index) //通道数组索引
+    }
+
+    if (!isVectorLinChannel(this.channelConfig)) {
+      const channelName = String(this.channelConfig.name ?? '').replace(/\0/g, '')
+      throw new Error(`Vector channel ${channelName || this.index} does not support LIN`)
     }
 
     // 通道掩码计算
@@ -90,62 +99,66 @@ export class VectorLin extends LinBase {
 
     // 总线类型处理
     try {
-      if (this.channelConfig.busParams.busType === 2) {
-        this.PermissionMask.assign(this.channelMask)
-        xlStatus = VECTOR.xlOpenPort(
-          this.PortHandle.cast(),
-          'EcuBus-Pro',
-          this.channelMask,
-          this.PermissionMask.cast(),
-          256,
-          3,
-          2
-        )
-        if (xlStatus !== 0) {
-          VECTOR.xlClosePort(this.PortHandle.value())
-          throw new Error(this.getError(xlStatus))
-        }
-        this.portOpened = true
-        if (this.PermissionMask.value() == 0) {
-          throw new Error('PermissionMask failed')
-        }
+      this.PermissionMask.assign(this.channelMask)
+      xlStatus = VECTOR.xlOpenPort(
+        this.PortHandle.cast(),
+        'EcuBus-Pro',
+        this.channelMask,
+        this.PermissionMask.cast(),
+        256,
+        3,
+        XL_BUS_TYPE_LIN
+      )
+      if (xlStatus !== 0) {
+        VECTOR.xlClosePort(this.PortHandle.value())
+        throw new Error(this.getError(xlStatus))
+      }
+      this.portOpened = true
+      if (this.PermissionMask.value() == 0) {
+        throw new Error('PermissionMask failed')
+      }
 
-        const baudRate = Number(info.baudRate)
-        if (!Number.isFinite(baudRate) || baudRate <= 0) {
-          throw new Error(`Invalid LIN baud rate: ${info.baudRate}`)
-        }
+      const baudRate = Number(info.baudRate)
+      if (!Number.isFinite(baudRate) || baudRate <= 0) {
+        throw new Error(`Invalid LIN baud rate: ${info.baudRate}`)
+      }
 
-        const LinStatPar = new VECTOR.XLlinStatPar()
-        LinStatPar.LINMode = info.mode == LinMode.MASTER ? 1 : 2
-        LinStatPar.baudrate = baudRate
-        LinStatPar.LINVersion = 3
-        xlStatus = VECTOR.xlLinSetChannelParams(
-          this.PortHandle.value(),
-          this.channelMask,
-          LinStatPar
-        )
-        if (xlStatus !== 0) {
-          throw new Error(this.getError(xlStatus))
-        }
+      const LinStatPar = new VECTOR.XLlinStatPar()
+      LinStatPar.LINMode = info.mode == LinMode.MASTER ? 1 : 2
+      LinStatPar.baudrate = baudRate
+      LinStatPar.LINVersion = 3
+      LinStatPar.reserved = 0
+      xlStatus = VECTOR.xlLinSetChannelParams(
+        this.PortHandle.value(),
+        this.channelMask,
+        LinStatPar
+      )
+      if (xlStatus !== 0) {
+        throw new Error(this.getError(xlStatus))
+      }
 
-        const LinDLC = new VECTOR.UINT8ARRAY(64)
-        for (let j = 0; j < 64; j++) {
-          LinDLC.setitem(j, 8)
-        }
-        xlStatus = VECTOR.xlLinSetDLC(this.PortHandle.value(), this.channelMask, LinDLC.cast())
-        if (xlStatus !== 0) {
-          throw new Error(this.getError(xlStatus))
-        }
+      const LinDLC = new VECTOR.UINT8ARRAY(64)
+      for (let j = 0; j < 64; j++) {
+        LinDLC.setitem(j, 8)
+      }
+      xlStatus = VECTOR.xlLinSetDLC(this.PortHandle.value(), this.channelMask, LinDLC.cast())
+      if (xlStatus !== 0) {
+        throw new Error(this.getError(xlStatus))
+      }
 
-        xlStatus = VECTOR.xlActivateChannel(this.PortHandle.value(), this.channelMask, 2, 8)
-        if (xlStatus !== 0) {
-          throw new Error(this.getError(xlStatus))
-        }
+      xlStatus = VECTOR.xlActivateChannel(
+        this.PortHandle.value(),
+        this.channelMask,
+        XL_BUS_TYPE_LIN,
+        8
+      )
+      if (xlStatus !== 0) {
+        throw new Error(this.getError(xlStatus))
+      }
 
-        xlStatus = VECTOR.xlFlushReceiveQueue(this.PortHandle.value())
-        if (xlStatus !== 0) {
-          throw new Error(this.getError(xlStatus))
-        }
+      xlStatus = VECTOR.xlFlushReceiveQueue(this.PortHandle.value())
+      if (xlStatus !== 0) {
+        throw new Error(this.getError(xlStatus))
       }
 
       VECTOR.CreateTSFN(
@@ -503,7 +516,7 @@ export class VectorLin extends LinBase {
   }
 
   wakeup() {
-    const xlStatus = VECTOR.wakeup(this.PortHandle.value(), this.channelMask)
+    const xlStatus = VECTOR.xlLinWakeUp(this.PortHandle.value(), this.channelMask)
     if (xlStatus !== 0) {
       throw new LinError(LIN_ERROR_ID.LIN_INTERNAL_ERROR, undefined, this.getError(xlStatus))
     }
@@ -528,7 +541,7 @@ export class VectorLin extends LinBase {
           const channel = channles.getitem(num) //通道数组索引
           const channelName = channel.name.replace(/\0/g, '') //通道名称
 
-          if (channel.busParams.busType !== 2) {
+          if (!isVectorLinChannel(channel)) {
             continue
           }
 

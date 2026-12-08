@@ -15,6 +15,7 @@ import { cloneDeep, set } from 'lodash'
 import { addrToId, CanError } from '../../share/can'
 import { CanLOG } from '../../log'
 import VECTOR from './../build/Release/vector.node'
+import { isVectorCanChannel, isVectorVirtualChannel, XL_BUS_TYPE_CAN } from './channel'
 import { platform } from 'os'
 import { CanBase } from '../base'
 
@@ -130,105 +131,112 @@ export class VECTOR_CAN extends CanBase {
     )
 
     // 总线类型处理
-    if (this.channelConfig.busParams.busType === 1) {
-      // CAN端口配置（完整条件分支）
-      this.PermissionMask.assign(this.channelMask)
-      if (info.canfd) {
-        //CANFD使能
-        xlStatus = VECTOR.xlOpenPort(
-          this.PortHandle.cast(),
-          'EcuBus-Pro',
-          this.channelMask,
-          this.PermissionMask.cast(),
-          16384,
-          4,
-          1
-        )
-      } else {
-        //普通CAN
-        xlStatus = VECTOR.xlOpenPort(
-          this.PortHandle.cast(),
-          'EcuBus-Pro',
-          this.channelMask,
-          this.PermissionMask.cast(),
-          4096,
-          3,
-          1
-        )
-      }
-      if (xlStatus !== 0) {
-        VECTOR.xlClosePort(this.PortHandle.value())
-        throw new Error(this.getError(xlStatus))
-      }
-      if (this.PermissionMask.value() == 0) {
-        //allow failed
-        // throw new Error('PermissionMask failed')
-        global.sysLog.warn(
-          `${this.info.name}: No init access for the channel. The channel is configured by another application.`
-        )
-      }
+    if (!isVectorCanChannel(this.channelConfig)) {
+      const channelName = String(this.channelConfig.name ?? '').replace(/\0/g, '')
+      throw new Error(`Vector channel ${channelName || this.index} does not support CAN`)
+    }
+    // CAN端口配置（完整条件分支）
+    this.PermissionMask.assign(this.channelMask)
+    if (info.canfd) {
+      //CANFD使能
+      xlStatus = VECTOR.xlOpenPort(
+        this.PortHandle.cast(),
+        'EcuBus-Pro',
+        this.channelMask,
+        this.PermissionMask.cast(),
+        16384,
+        4,
+        XL_BUS_TYPE_CAN
+      )
+    } else {
+      //普通CAN
+      xlStatus = VECTOR.xlOpenPort(
+        this.PortHandle.cast(),
+        'EcuBus-Pro',
+        this.channelMask,
+        this.PermissionMask.cast(),
+        4096,
+        3,
+        XL_BUS_TYPE_CAN
+      )
+    }
+    if (xlStatus !== 0) {
+      VECTOR.xlClosePort(this.PortHandle.value())
+      throw new Error(this.getError(xlStatus))
+    }
+    if (this.PermissionMask.value() == 0) {
+      //allow failed
+      // throw new Error('PermissionMask failed')
+      global.sysLog.warn(
+        `${this.info.name}: No init access for the channel. The channel is configured by another application.`
+      )
+    }
 
-      // CAN波特率配置（完整逻辑）
-      if (info.canfd && info.bitratefd) {
-        //CANFD使能
-        const fdParams = new VECTOR.XLcanFdConf()
-        fdParams.arbitrationBitRate = info.bitrate.freq //普通波特率
-        fdParams.tseg1Abr = info.bitrate.timeSeg1
-        fdParams.tseg2Abr = info.bitrate.timeSeg2
-        fdParams.sjwAbr = info.bitrate.sjw
+    // CAN波特率配置（完整逻辑）
+    if (info.canfd && info.bitratefd) {
+      //CANFD使能
+      const fdParams = new VECTOR.XLcanFdConf()
+      fdParams.arbitrationBitRate = info.bitrate.freq //普通波特率
+      fdParams.tseg1Abr = info.bitrate.timeSeg1
+      fdParams.tseg2Abr = info.bitrate.timeSeg2
+      fdParams.sjwAbr = info.bitrate.sjw
 
-        fdParams.dataBitRate = info.bitratefd.freq //CANFD波特率
-        fdParams.tseg1Dbr = info.bitratefd.timeSeg1
-        fdParams.tseg2Dbr = info.bitratefd.timeSeg2
-        fdParams.sjwDbr = info.bitratefd.sjw
-        fdParams.options = 0 // 可选：启用 ISO 标准帧格式
+      fdParams.dataBitRate = info.bitratefd.freq //CANFD波特率
+      fdParams.tseg1Dbr = info.bitratefd.timeSeg1
+      fdParams.tseg2Dbr = info.bitratefd.timeSeg2
+      fdParams.sjwDbr = info.bitratefd.sjw
+      fdParams.options = 0 // 可选：启用 ISO 标准帧格式
 
-        xlStatus = VECTOR.xlCanFdSetConfiguration(
-          this.PortHandle.value(),
-          this.channelMask,
-          fdParams
-        )
-        if (xlStatus !== 0) {
-          throw new Error(this.getError(xlStatus))
-        }
-      } else {
-        //普通CAN
-        const params = new VECTOR.XLchipParams()
-        params.bitRate = info.bitrate.freq
-        params.sjw = info.bitrate.sjw
-        params.tseg1 = info.bitrate.timeSeg1
-        params.tseg2 = info.bitrate.timeSeg2
-        params.sam = 1
-
-        xlStatus = VECTOR.xlCanSetChannelParams(this.PortHandle.value(), this.channelMask, params)
-        if (xlStatus !== 0) {
-          throw new Error(this.getError(xlStatus))
-        }
-      }
-
-      // 通道激活（完整操作序列）
-      xlStatus = VECTOR.xlDeactivateChannel(this.PortHandle.value(), this.channelMask)
-
-      xlStatus = VECTOR.xlCanSetChannelOutput(this.PortHandle.value(), this.channelMask, 1)
-      if (xlStatus !== 0) {
-        throw new Error('xlCanSetChannelOutput failed')
-      }
-      xlStatus = VECTOR.xlCanSetChannelMode(this.PortHandle.value(), this.channelMask, 1, 0)
+      xlStatus = VECTOR.xlCanFdSetConfiguration(
+        this.PortHandle.value(),
+        this.channelMask,
+        fdParams
+      )
       if (xlStatus !== 0) {
         throw new Error(this.getError(xlStatus))
       }
-      // xlStatus = VECTOR.xlCanSetReceiveMode(PortHandle.value(),0, 1)
-      // if (xlStatus !== 0) {
-      //   throw new Error('xlCanSetReceiveMode failed')
-      // }
-      // xlStatus = VECTOR.xlCanSetChannelTransceiver(PortHandle.value(),  this.channelMask, 0, 6,0)
-      // if (xlStatus !== 0) {
-      //   throw new Error('xlCanSetChannelTransceiver failed')
-      // }
-      xlStatus = VECTOR.xlActivateChannel(this.PortHandle.value(), this.channelMask, 1, 8)
+    } else {
+      //普通CAN
+      const params = new VECTOR.XLchipParams()
+      params.bitRate = info.bitrate.freq
+      params.sjw = info.bitrate.sjw
+      params.tseg1 = info.bitrate.timeSeg1
+      params.tseg2 = info.bitrate.timeSeg2
+      params.sam = 1
+
+      xlStatus = VECTOR.xlCanSetChannelParams(this.PortHandle.value(), this.channelMask, params)
       if (xlStatus !== 0) {
-        throw new Error('ActivateChannel failed')
+        throw new Error(this.getError(xlStatus))
       }
+    }
+
+    // 通道激活（完整操作序列）
+    xlStatus = VECTOR.xlDeactivateChannel(this.PortHandle.value(), this.channelMask)
+
+    xlStatus = VECTOR.xlCanSetChannelOutput(this.PortHandle.value(), this.channelMask, 1)
+    if (xlStatus !== 0) {
+      throw new Error('xlCanSetChannelOutput failed')
+    }
+    xlStatus = VECTOR.xlCanSetChannelMode(this.PortHandle.value(), this.channelMask, 1, 0)
+    if (xlStatus !== 0) {
+      throw new Error(this.getError(xlStatus))
+    }
+    // xlStatus = VECTOR.xlCanSetReceiveMode(PortHandle.value(),0, 1)
+    // if (xlStatus !== 0) {
+    //   throw new Error('xlCanSetReceiveMode failed')
+    // }
+    // xlStatus = VECTOR.xlCanSetChannelTransceiver(PortHandle.value(),  this.channelMask, 0, 6,0)
+    // if (xlStatus !== 0) {
+    //   throw new Error('xlCanSetChannelTransceiver failed')
+    // }
+    xlStatus = VECTOR.xlActivateChannel(
+      this.PortHandle.value(),
+      this.channelMask,
+      XL_BUS_TYPE_CAN,
+      8
+    )
+    if (xlStatus !== 0) {
+      throw new Error('ActivateChannel failed')
     }
 
     VECTOR.CreateTSFN(
@@ -535,8 +543,8 @@ export class VECTOR_CAN extends CanBase {
           //设备通道循环索引
           const channel = channles.getitem(num) //通道数组索引
           const channelName = channel.name.replace(/\0/g, '') //通道名称
-          const isVirtual = channel.name.indexOf('Virtual') !== -1
-          if (!isVirtual && channel.busParams.busType !== 1) {
+          const isVirtual = isVectorVirtualChannel(channel)
+          if (!isVectorCanChannel(channel)) {
             continue
           }
 

@@ -13,6 +13,7 @@ import { TestEvent } from 'node:test/reporters'
 import { UdsAddress } from './share/uds'
 import { SomeipMessage } from 'nodeCan/someip'
 import { VsomeipAvailabilityInfo } from './share/someip'
+import type { A2lSymbolQuery } from './share/a2l'
 import type { XcpInlineAddr } from './share/xcpConfig'
 import type { VarUpdateItem } from './global'
 import { error } from 'electron-log'
@@ -166,6 +167,36 @@ export type XcpApiCall =
       handle: string
       method: string
       args?: unknown[]
+    }
+  | {
+      op: 'getA2lSummary'
+      target: string
+      strict?: boolean
+    }
+  | {
+      op: 'getA2l'
+      target: string
+      moduleName?: string
+      strict?: boolean
+    }
+  | {
+      op: 'getA2lSymbol'
+      target: string
+      name: string
+      moduleName?: string
+      strict?: boolean
+    }
+  | {
+      op: 'queryA2lSymbols'
+      target: string
+      filter?: A2lSymbolQuery
+      strict?: boolean
+    }
+  | {
+      op: 'getA2lIfData'
+      target: string
+      moduleName?: string
+      strict?: boolean
     }
 
 type EventHandlerMap = {

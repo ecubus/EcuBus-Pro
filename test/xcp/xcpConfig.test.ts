@@ -132,14 +132,19 @@ describe('XCP project config', () => {
       }
     })
     const cfg = loaded.old
-    expect(cfg).not.toHaveProperty('a2lFile')
+    expect(cfg.a2lFile).toBe('/tmp/ecu.a2l')
     expect(cfg).not.toHaveProperty('a2lObjects')
     expect(cfg).not.toHaveProperty('seedKeyDll')
-    expect(cfg.daqEvents).toEqual([{ channel: 1, name: 'tick', source: 'slave' }])
+    expect(cfg.daqEvents).toEqual([
+      { channel: 0, name: 'from-file', source: 'a2l' },
+      { channel: 1, name: 'tick', source: 'slave' }
+    ])
     expect(cfg.daqEvent).toBe(1)
     expect(validateXcpConnection(cfg)).toEqual([])
     const roundTrip = JSON.parse(JSON.stringify(cfg)) as XcpConnectionConfig
-    expect(Object.keys(roundTrip).sort()).toEqual(Object.keys(saved()).sort())
+    expect(Object.keys(roundTrip).sort()).toEqual(
+      Object.keys(saved({ a2lFile: '/tmp/ecu.a2l' })).sort()
+    )
   })
 
   it('links a CAN connection to its device and a UDP connection to Ethernet', () => {

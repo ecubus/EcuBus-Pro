@@ -15,6 +15,7 @@ import UdsTester, {
   SomeipApiCall
 } from './workerClient'
 import { CAN_TP, CAN_TP_SOCKET, TpError as CanTpError } from './docan/cantp'
+import { getCachedA2lDocument } from './a2l'
 import { XcpMaster, XcpTransport } from './xcp'
 import { openTransportFromConfig } from './xcp/openConfig'
 import { noteXcpWorkerClose, noteXcpWorkerOpen } from './xcp/presence'
@@ -153,7 +154,7 @@ export class NodeClass {
   private cantpSocketMap: Map<string, { tp: CAN_TP; socket: CAN_TP_SOCKET }> = new Map()
   private xcpMasterMap: Map<
     string,
-    { master: XcpMaster; transport: XcpTransport; configId?: string }
+    { master: XcpMaster; transport: XcpTransport; configId?: string; a2lFile?: string }
   > = new Map()
   private xcpClosing = false
   private activeLogIds = new Set<string>()
@@ -1153,7 +1154,7 @@ export class NodeClass {
       }
       const handle = `xcp-${Date.now()}-${Math.random().toString(36).slice(2)}`
       const configId = cfg.id !== 'inline' ? cfg.id : undefined
-      this.xcpMasterMap.set(handle, { master, transport, configId })
+      this.xcpMasterMap.set(handle, { master, transport, configId, a2lFile: cfg.a2lFile })
       if (configId) noteXcpWorkerOpen(configId, cfg.name)
       return handle
     }
@@ -1182,6 +1183,73 @@ export class NodeClass {
       const result = await fn.apply(entry.master, args)
       // Normalize Buffers to plain number arrays so they survive worker RPC cleanly.
       return Buffer.isBuffer(result) ? Array.from(result) : result
+    }
+
+    const resolveTargetA2lPath = (target: string): string => {
+      if (typeof target !== 'string' || !target.trim()) {
+        throw new Error('XCP handle, connection name, or A2L file path is required')
+      }
+      const openEntry = this.xcpMasterMap.get(target)
+      if (openEntry) {
+        if (!openEntry.a2lFile) {
+          throw new Error(`XCP connection '${target}' has no A2L file configured`)
+        }
+        return openEntry.a2lFile
+      }
+      const configs = (global.dataSet?.xcp ?? {}) as Record<string, XcpConnectionConfig>
+      const saved = Object.values(configs).find((item) => item.name === target)
+      if (saved) {
+        if (!saved.a2lFile) {
+          throw new Error(`XCP connection '${target}' has no A2L file configured`)
+        }
+        return saved.a2lFile
+      }
+      return target
+    }
+
+    if (op === 'getA2lSummary') {
+      const a2lPath = resolveTargetA2lPath(data.target)
+      const { doc } = await getCachedA2lDocument(a2lPath, {
+        projectPath: this.projectPath,
+        strict: data.strict
+      })
+      return doc.getSummary()
+    }
+
+    if (op === 'getA2l') {
+      const a2lPath = resolveTargetA2lPath(data.target)
+      const { doc } = await getCachedA2lDocument(a2lPath, {
+        projectPath: this.projectPath,
+        strict: data.strict
+      })
+      return doc.getContent(data.moduleName)
+    }
+
+    if (op === 'getA2lSymbol') {
+      const a2lPath = resolveTargetA2lPath(data.target)
+      const { doc } = await getCachedA2lDocument(a2lPath, {
+        projectPath: this.projectPath,
+        strict: data.strict
+      })
+      return doc.getSymbol(data.name, data.moduleName)
+    }
+
+    if (op === 'queryA2lSymbols') {
+      const a2lPath = resolveTargetA2lPath(data.target)
+      const { doc } = await getCachedA2lDocument(a2lPath, {
+        projectPath: this.projectPath,
+        strict: data.strict
+      })
+      return doc.querySymbols(data.filter)
+    }
+
+    if (op === 'getA2lIfData') {
+      const a2lPath = resolveTargetA2lPath(data.target)
+      const { doc } = await getCachedA2lDocument(a2lPath, {
+        projectPath: this.projectPath,
+        strict: data.strict
+      })
+      return doc.getXcpIfData(data.moduleName)
     }
 
     throw new Error(`unknown xcpApi op: ${(data as { op: string }).op}`)

@@ -362,6 +362,7 @@ import resizeIcon from '@iconify/icons-material-symbols/resize'
 import networkNode from '@iconify/icons-material-symbols/network-node'
 import textFields from '@iconify/icons-material-symbols/text-fields'
 import xcpIcon from '@iconify/icons-mdi/chip'
+import a2lIcon from '@iconify/icons-mdi/table'
 import checkIndeterminateSmall from '@iconify/icons-material-symbols/check-indeterminate-small'
 import externalLinkIcon from '@iconify/icons-mdi/external-link'
 import hardware from '@iconify/icons-material-symbols/hardware-outline'
@@ -1065,6 +1066,13 @@ const baseTabsConfig = computed<TabConfig[]>(() => [
         labelKey: 'uds.toolbar.xcp',
         icon: xcpIcon,
         onClick: () => handleSelect(['xcp'])
+      },
+      {
+        type: 'button',
+        label: 'A2L Viewer',
+        labelKey: 'uds.toolbar.a2l',
+        icon: a2lIcon,
+        onClick: () => handleSelect(['a2l'])
       },
       {
         type: 'dropdown',

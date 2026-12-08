@@ -1,15 +1,28 @@
 # XCP
 
-EcuBus-Pro includes an ASAM MCD-1 XCP master for connecting to XCP slaves over **CAN / CAN-FD**, **UDP**, and **TCP**. You can configure connections in the GUI, inspect slave capabilities and DAQ event channels, monitor decoded XCP traffic in the Trace window, and automate measurement, calibration, and programming from TypeScript scripts.
+EcuBus-Pro includes an ASAM MCD-1 XCP master for connecting to XCP slaves over **CAN / CAN-FD**, **UDP**, and **TCP**, together with a native Rust N-API **ASAM MCD-2 MC (A2L)** parser and a virtualized **A2L Viewer**. You can configure connections and A2L files in the GUI, inspect tens of thousands of measurements and characteristics smoothly, monitor decoded XCP traffic in the Trace window, and automate measurement, calibration, and programming from TypeScript scripts.
 
 ## XCP Configuration Window
 
 Open the XCP configuration window from the menu bar via **Diagnostics → XCP**.
 
 1. Click **Add** in the connection tree to create a new XCP connection.
-2. Give the connection a unique **Name** (this name can be referenced directly from user scripts via `XcpCreateConnection('name')`).
-3. Choose the **Transport** and fill in the transport parameters, then save.
-4. Use **Connect / Probe** to send `CONNECT`, read slave properties (`MAX_CTO`, `MAX_DTO`, byte order, address granularity, resources), and optionally query DAQ event channels (`GET_DAQ_EVENT_INFO`).
+2. Give the connection a unique **Name** (this name can be referenced directly from user scripts via `XcpCreateConnection('name')` and A2L helpers such as `XcpGetA2lSymbol('name', ...)`).
+3. Choose the **Transport** and fill in the transport parameters.
+4. Optionally configure an **A2L file** in the **A2L** section:
+   - Click **Browse** to select a `.a2l` file (stored relative to the project folder when possible).
+   - Click **Parse** to parse the file via the Rust N-API addon, preview project/module symbol counts and warnings, and automatically merge XCP DAQ events from `IF_DATA XCP` into the **DAQ event** dropdown.
+   - Click **View** to open the file directly in **A2L Viewer**.
+5. Use **Connect & Read Events** to send `CONNECT`, read slave properties (`MAX_CTO`, `MAX_DTO`, byte order, address granularity, resources), and query live DAQ event channels (`GET_DAQ_EVENT_INFO`).
+
+## A2L Viewer
+
+Open the A2L viewer from the menu bar via **Diagnostics → A2L Viewer** (or click **View** from an XCP connection).
+
+- **High-Performance Rendering**: Parsed A2L ASTs stay cached in the main process (Rust N-API `a2lfile`), while the symbol table renders on an `e-virt-table` Canvas virtual grid with Rust-side filtering and pagination—handling 10,000+ symbol ECU A2L files smoothly.
+- **Flexible Sources**: Switch between any XCP connection that has an `a2lFile` configured, or click **Open A2L** to inspect any standalone `.a2l` file.
+- **Search & Filter**: Filter by **Module**, symbol **Kind** (`Measurement`, `Characteristic`, `Axis`), **Group**, and substring search across names and descriptions.
+- **Symbol Detail & IF_DATA Info**: Click any row to inspect its address, extension, data type, byte order, bit mask, dimensions, limits, and `COMPU_METHOD` details (with one-click copy for symbol name and hex address). Click **Info** to inspect `IF_DATA XCP` CAN/UDP/TCP parameters, DAQ events, and non-fatal parser warnings.
 
 ## Supported Transports
 
@@ -83,9 +96,58 @@ Util.Init(async () => {
 })
 ```
 
+### Reading A2L Content in Scripts
+
+Scripts can query A2L files parsed by the Rust N-API engine without manually parsing text. Every A2L helper accepts a `target` that can be:
+- An open XCP connection handle from `XcpCreateConnection(...)` (uses its configured `a2lFile`),
+- A saved XCP connection name from **Diagnostics → XCP**, or
+- A direct `.a2l` file path (relative to the project directory or absolute).
+
+```ts
+import {
+  XcpCreateConnection,
+  XcpCloseConnection,
+  XcpConnect,
+  XcpDisconnect,
+  XcpGetA2lSummary,
+  XcpGetA2lSymbol,
+  XcpQueryA2lSymbols,
+  XcpShortUpload
+} from 'ECB'
+
+Util.Init(async () => {
+  // Inspect metadata and look up a symbol by name
+  const summary = await XcpGetA2lSummary('xcp_ecu')
+  console.log('A2L project:', summary.projectName, summary.modules[0])
+
+  const sym = await XcpGetA2lSymbol('xcp_ecu', 'ASAM.M.SCALAR.UBYTE.IDENTICAL')
+  const matches = await XcpQueryA2lSymbols('xcp_ecu', { query: 'SCALAR', kind: 'measurement', limit: 10 })
+  console.log('Matched measurements:', matches.total)
+
+  const handle = await XcpCreateConnection('xcp_ecu')
+  try {
+    await XcpConnect(handle)
+    if (sym?.address != null && sym.size) {
+      const bytes = await XcpShortUpload(handle, sym.size, sym.address, sym.ecuAddressExtension)
+      console.log(sym.name, bytes)
+    }
+    await XcpDisconnect(handle)
+  } finally {
+    await XcpCloseConnection(handle)
+  }
+})
+```
+
+> **Performance tip**: Parsed A2L documents are cached in the main process by file path and modification timestamp. For large multi-megabyte A2L files (10,000+ symbols), prefer `XcpGetA2lSummary`, `XcpQueryA2lSymbols`, and `XcpGetA2lSymbol` instead of transferring the full module object with `XcpGetA2l`.
+
 ### Available Worker Helpers
 
 - **Session & Identification**: `XcpCreateConnection`, `XcpCloseConnection`, `XcpConnect`, `XcpDisconnect`, `XcpGetStatus`, `XcpSynch`, `XcpGetCommModeInfo`, `XcpGetVersion`, `XcpGetId`, `XcpReadId`, `XcpSetRequest`, `XcpGetSeed`, `XcpUnlock`
 - **Memory Transfer & Calibration**: `XcpSetMta`, `XcpUpload`, `XcpUploadBytes`, `XcpShortUpload`, `XcpBuildChecksum`, `XcpDownload`, `XcpDownloadNext`, `XcpShortDownload`, `XcpModifyBits`, `XcpSetCalPage`, `XcpGetCalPage`, `XcpCopyCalPage`, `XcpGetPagProcessorInfo`
 - **DAQ**: `XcpGetDaqProcessorInfo`, `XcpGetDaqResolutionInfo`, `XcpGetDaqEventInfo`, `XcpGetDaqClock`, `XcpFreeDaq`, `XcpAllocDaq`, `XcpAllocOdt`, `XcpAllocOdtEntry`, `XcpClearDaqList`, `XcpSetDaqPtr`, `XcpWriteDaq`, `XcpSetDaqListMode`, `XcpStartStopDaqList`, `XcpStartStopSynch`, `XcpReadIndication`
 - **Programming (PGM)**: `XcpProgramStart`, `XcpProgramClear`, `XcpProgram`, `XcpProgramNext`, `XcpProgramReset`, `XcpProgramVerify`
+- **A2L**: `XcpGetA2l`, `XcpGetA2lSummary`, `XcpGetA2lSymbol`, `XcpQueryA2lSymbols`, `XcpGetA2lIfData`
+
+## Example Project
+
+See the built-in **XCP + A2L Demo** example (`resources/examples/xcp/`) for a complete runnable project using a simulated XCP-on-CAN slave (`SIMULATE_0`), `ASAP2_Demo_V161.a2l`, and a 12,387-symbol ECU A2L file (`4520D30S.a2l`).

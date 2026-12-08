@@ -1,0 +1,26 @@
+[package]
+name = "ecubus-a2l"
+version = "0.1.0"
+edition = "2021"
+description = "Rust N-API A2L (ASAM MCD-2 MC) parser addon for EcuBus-Pro"
+license = "Apache-2.0"
+
+[lib]
+name = "a2l"
+crate-type = ["cdylib"]
+
+[dependencies]
+a2lfile = "3.5"
+napi = { version = "2", features = ["napi6", "async", "serde-json"] }
+napi-derive = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[build-dependencies]
+napi-build = "2"
+
+[profile.release]
+lto = true
+codegen-units = 1
+opt-level = 3
+strip = "symbols"

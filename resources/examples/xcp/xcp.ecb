@@ -1,0 +1,193 @@
+{
+  "data": {
+    "devices": {
+      "a1c80a20-7f5e-4e92-9b1c-83b21495c001": {
+        "type": "can",
+        "canDevice": {
+          "id": "a1c80a20-7f5e-4e92-9b1c-83b21495c001",
+          "name": "SIMULATE_0",
+          "handle": 0,
+          "vendor": "simulate",
+          "canfd": false,
+          "database": "",
+          "bitrate": {
+            "sjw": 1,
+            "timeSeg1": 13,
+            "timeSeg2": 2,
+            "preScaler": 10,
+            "freq": 500000,
+            "clock": "80"
+          }
+        }
+      }
+    },
+    "ia": {},
+    "tester": {},
+    "xcp": {
+      "b2d91b30-8a6f-4c11-a23d-94c32506d001": {
+        "id": "b2d91b30-8a6f-4c11-a23d-94c32506d001",
+        "name": "xcp_ecu",
+        "transport": "can",
+        "device": "SIMULATE_0",
+        "timeout": 1000,
+        "canIdCmd": 81,
+        "canIdResp": 80,
+        "extended": false,
+        "canfd": false,
+        "brs": false,
+        "padding": false,
+        "paddingValue": 0,
+        "dlc": 8,
+        "ip": "127.0.0.1",
+        "port": 5555,
+        "a2lFile": "ASAP2_Demo_V161.a2l",
+        "daqEvents": [
+          {
+            "channel": 0,
+            "name": "5ms",
+            "timeCycle": 5,
+            "timeUnit": 6,
+            "priority": 255,
+            "source": "a2l"
+          },
+          {
+            "channel": 1,
+            "name": "extEvent",
+            "timeCycle": 1,
+            "timeUnit": 9,
+            "priority": 255,
+            "source": "a2l"
+          }
+        ],
+        "daqEvent": 0
+      },
+      "c3ea2c40-9b70-4d22-b34e-a5d43617e002": {
+        "id": "c3ea2c40-9b70-4d22-b34e-a5d43617e002",
+        "name": "xcp_large_a2l",
+        "transport": "can",
+        "device": "SIMULATE_0",
+        "timeout": 1000,
+        "canIdCmd": 2016,
+        "canIdResp": 2017,
+        "extended": false,
+        "canfd": false,
+        "brs": false,
+        "padding": false,
+        "paddingValue": 0,
+        "dlc": 8,
+        "ip": "127.0.0.1",
+        "port": 5555,
+        "a2lFile": "4520D30S.a2l",
+        "daqEvents": []
+      }
+    },
+    "subFunction": {},
+    "nodes": {
+      "d4fb3d50-ac81-4e33-c45f-b6e54728f001": {
+        "name": "xcp_slave",
+        "id": "d4fb3d50-ac81-4e33-c45f-b6e54728f001",
+        "channel": [
+          "a1c80a20-7f5e-4e92-9b1c-83b21495c001"
+        ],
+        "script": "xcp_slave.ts",
+        "workNode": ""
+      },
+      "e50c4e60-bd92-4f44-d560-c7f658390002": {
+        "name": "xcp_master",
+        "id": "e50c4e60-bd92-4f44-d560-c7f658390002",
+        "channel": [
+          "a1c80a20-7f5e-4e92-9b1c-83b21495c001"
+        ],
+        "script": "xcp_master.ts",
+        "workNode": ""
+      }
+    },
+    "database": {
+      "lin": {},
+      "can": {},
+      "orti": {}
+    },
+    "graphs": {},
+    "guages": {},
+    "vars": {},
+    "datas": {},
+    "panels": {},
+    "logs": {},
+    "traces": {},
+    "pluginData": {},
+    "replays": {}
+  },
+  "project": {
+    "wins": {
+      "message": {
+        "pos": {
+          "x": 20,
+          "y": 460,
+          "w": 960,
+          "h": 240
+        },
+        "options": {
+          "params": {}
+        },
+        "title": "message",
+        "label": "Message",
+        "id": "message",
+        "layoutType": "bottom",
+        "hide": false
+      },
+      "xcp": {
+        "pos": {
+          "x": 20,
+          "y": 20,
+          "w": 720,
+          "h": 520
+        },
+        "options": {
+          "params": {}
+        },
+        "title": "xcp",
+        "label": "XCP",
+        "id": "xcp",
+        "hide": true
+      },
+      "a2l": {
+        "pos": {
+          "x": 30,
+          "y": 20,
+          "w": 920,
+          "h": 540
+        },
+        "options": {
+          "params": {
+            "a2lFile": "4520D30S.a2l"
+          }
+        },
+        "title": "a2l",
+        "label": "A2L Viewer",
+        "id": "a2l",
+        "hide": false
+      },
+      "trace": {
+        "pos": {
+          "x": 970,
+          "y": 20,
+          "w": 680,
+          "h": 540
+        },
+        "options": {
+          "params": {
+            "edit-index": "trace"
+          },
+          "name": "Trace"
+        },
+        "title": "trace",
+        "label": "Trace",
+        "id": "trace",
+        "hide": false
+      }
+    },
+    "example": {
+      "catalog": "XCP"
+    }
+  }
+}

@@ -37,6 +37,39 @@
 
 import { emitWorkerEventWithReply } from './uds'
 import type { XcpCanInline, XcpEthInline, XcpInlineAddr } from '../share/xcpConfig'
+import type {
+  A2lAxisDescr,
+  A2lAxisPts,
+  A2lCharacteristic,
+  A2lCompuCoeffs,
+  A2lCompuCoeffsLinear,
+  A2lCompuMethod,
+  A2lCompuTab,
+  A2lCompuTabEntry,
+  A2lCompuVtab,
+  A2lCompuVtabEntry,
+  A2lCompuVtabRange,
+  A2lCompuVtabRangeEntry,
+  A2lContent,
+  A2lFncValues,
+  A2lFunction,
+  A2lGroup,
+  A2lMeasurement,
+  A2lMemorySegment,
+  A2lModCommon,
+  A2lModuleSummary,
+  A2lRecordLayout,
+  A2lSummary,
+  A2lSymbol,
+  A2lSymbolBrief,
+  A2lSymbolQuery,
+  A2lSymbolQueryResult,
+  A2lVersionInfo,
+  A2lXcpCanInfo,
+  A2lXcpEthInfo,
+  A2lXcpEvent,
+  A2lXcpIfData
+} from '../share/a2l'
 import {
   AddressGranularity,
   ByteOrder,
@@ -87,7 +120,38 @@ export type {
   StartStopDaqListResponse,
   XcpCanInline,
   XcpEthInline,
-  XcpInlineAddr
+  XcpInlineAddr,
+  A2lAxisDescr,
+  A2lAxisPts,
+  A2lCharacteristic,
+  A2lCompuCoeffs,
+  A2lCompuCoeffsLinear,
+  A2lCompuMethod,
+  A2lCompuTab,
+  A2lCompuTabEntry,
+  A2lCompuVtab,
+  A2lCompuVtabEntry,
+  A2lCompuVtabRange,
+  A2lCompuVtabRangeEntry,
+  A2lContent,
+  A2lFncValues,
+  A2lFunction,
+  A2lGroup,
+  A2lMeasurement,
+  A2lMemorySegment,
+  A2lModCommon,
+  A2lModuleSummary,
+  A2lRecordLayout,
+  A2lSummary,
+  A2lSymbol,
+  A2lSymbolBrief,
+  A2lSymbolQuery,
+  A2lSymbolQueryResult,
+  A2lVersionInfo,
+  A2lXcpCanInfo,
+  A2lXcpEthInfo,
+  A2lXcpEvent,
+  A2lXcpIfData
 }
 
 function toBytes(data: XcpByteInput): number[] {
@@ -886,4 +950,156 @@ export function XcpProgramVerify(
   verificationValue: number
 ): Promise<number[]> {
   return xcpCommand(handle, 'programVerify', [mode, verificationType, verificationValue])
+}
+
+/**
+ * Options for reading an A2L file via {@link XcpGetA2l}, {@link XcpGetA2lSymbol}, or {@link XcpGetA2lIfData}.
+ * @category XCP
+ */
+export interface XcpA2lOptions {
+  /** Target MODULE name inside the A2L project. Defaults to the first module. */
+  moduleName?: string
+  /** Enable strict ASAM A2L syntax checking (default `false`). */
+  strict?: boolean
+}
+
+/**
+ * Parse and return the structured content of an ASAM A2L file associated with an XCP connection
+ * or given directly by file path.
+ *
+ * @remarks
+ * The `target` parameter accepts:
+ * - An open XCP connection handle returned by {@link XcpCreateConnection} (uses its configured `a2lFile`),
+ * - A saved XCP connection name from the XCP configuration window (uses its configured `a2lFile`), or
+ * - A direct `.a2l` file path (absolute or relative to the project directory).
+ *
+ * Parsed A2L documents are cached in the main process by file path and modification timestamp.
+ * For very large A2L files, prefer {@link XcpGetA2lSummary}, {@link XcpQueryA2lSymbols},
+ * or {@link XcpGetA2lSymbol} to avoid transferring tens of thousands of symbols at once.
+ *
+ * @param target - Open XCP connection handle, saved XCP connection name, or A2L file path.
+ * @param options - Optional module selector and strictness flag.
+ * @returns Full structured {@link A2lContent} for the selected module.
+ * @throws If no A2L file is configured on the connection, the file cannot be read, or parsing fails.
+ * @category XCP
+ *
+ * @example
+ * ```ts
+ * import { XcpCreateConnection, XcpGetA2l, XcpShortUpload, XcpCloseConnection } from 'ECB'
+ *
+ * Util.Init(async () => {
+ *   const handle = await XcpCreateConnection('ecu')
+ *   const a2l = await XcpGetA2l(handle)
+ *   const speed = a2l.measurements.find((m) => m.name === 'EngineSpeed')
+ *   if (speed?.ecuAddress != null) {
+ *     const raw = await XcpShortUpload(handle, speed.size, speed.ecuAddress, speed.ecuAddressExtension)
+ *     console.log('raw', raw)
+ *   }
+ *   await XcpCloseConnection(handle)
+ * })
+ * ```
+ */
+export async function XcpGetA2l(target: string, options?: XcpA2lOptions): Promise<A2lContent> {
+  return (await emitWorkerEventWithReply('xcpApi', {
+    op: 'getA2l',
+    target,
+    moduleName: options?.moduleName,
+    strict: options?.strict
+  })) as A2lContent
+}
+
+/**
+ * Return lightweight metadata and object counts for an A2L file without transferring all symbols.
+ *
+ * @param target - Open XCP connection handle, saved XCP connection name, or A2L file path.
+ * @param options - Optional strictness flag.
+ * @returns {@link A2lSummary} with project info, per-module counts, and parser warnings.
+ * @throws If no A2L file is configured on the connection, the file cannot be read, or parsing fails.
+ * @category XCP
+ */
+export async function XcpGetA2lSummary(
+  target: string,
+  options?: Pick<XcpA2lOptions, 'strict'>
+): Promise<A2lSummary> {
+  return (await emitWorkerEventWithReply('xcpApi', {
+    op: 'getA2lSummary',
+    target,
+    strict: options?.strict
+  })) as A2lSummary
+}
+
+/**
+ * Look up a single measurement, characteristic, or axis_pts definition by exact name.
+ *
+ * @param target - Open XCP connection handle, saved XCP connection name, or A2L file path.
+ * @param name - Exact A2L identifier of the measurement, characteristic, or axis_pts.
+ * @param options - Optional module selector and strictness flag.
+ * @returns Resolved {@link A2lSymbol} (including its resolved `compuMethod`), or `null` if not found.
+ * @throws If no A2L file is configured on the connection, the file cannot be read, or parsing fails.
+ * @category XCP
+ *
+ * @example
+ * ```ts
+ * const sym = await XcpGetA2lSymbol(handle, 'EngineSpeed')
+ * if (sym?.address != null && sym.size) {
+ *   const bytes = await XcpShortUpload(handle, sym.size, sym.address, sym.ecuAddressExtension)
+ * }
+ * ```
+ */
+export async function XcpGetA2lSymbol(
+  target: string,
+  name: string,
+  options?: XcpA2lOptions
+): Promise<A2lSymbol | null> {
+  return (await emitWorkerEventWithReply('xcpApi', {
+    op: 'getA2lSymbol',
+    target,
+    name,
+    moduleName: options?.moduleName,
+    strict: options?.strict
+  })) as A2lSymbol | null
+}
+
+/**
+ * Search and paginate symbols (`MEASUREMENT`, `CHARACTERISTIC`, `AXIS_PTS`) inside an A2L file.
+ *
+ * @param target - Open XCP connection handle, saved XCP connection name, or A2L file path.
+ * @param filter - Optional substring query, symbol kind filter, group name, offset, and limit.
+ * @param options - Optional strictness flag.
+ * @returns {@link A2lSymbolQueryResult} with total matches and the requested page of items.
+ * @throws If no A2L file is configured on the connection, the file cannot be read, or parsing fails.
+ * @category XCP
+ */
+export async function XcpQueryA2lSymbols(
+  target: string,
+  filter?: A2lSymbolQuery,
+  options?: Pick<XcpA2lOptions, 'strict'>
+): Promise<A2lSymbolQueryResult> {
+  return (await emitWorkerEventWithReply('xcpApi', {
+    op: 'queryA2lSymbols',
+    target,
+    filter,
+    strict: options?.strict
+  })) as A2lSymbolQueryResult
+}
+
+/**
+ * Extract XCP transport parameters (CAN IDs, UDP/TCP IP & port) and DAQ events from `IF_DATA XCP`.
+ *
+ * @param target - Open XCP connection handle, saved XCP connection name, or A2L file path.
+ * @param options - Optional module selector and strictness flag.
+ * @returns Parsed {@link A2lXcpIfData}, or `null` if the module contains no XCP `IF_DATA` blocks.
+ * @throws If no A2L file is configured on the connection, the file cannot be read, or parsing fails.
+ * @category XCP
+ */
+export async function XcpGetA2lIfData(
+  target: string,
+  options?: XcpA2lOptions
+): Promise<A2lXcpIfData | null> {
+  return (await emitWorkerEventWithReply('xcpApi', {
+    op: 'getA2lIfData',
+    target,
+    moduleName: options?.moduleName,
+    strict: options?.strict
+  })) as A2lXcpIfData | null
 }

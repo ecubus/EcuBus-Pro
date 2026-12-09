@@ -1,0 +1,81 @@
+name: XCP & A2L Check
+
+on:
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+
+jobs:
+  a2l-test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Build Rust A2L N-API addon
+        run: npm run a2l
+
+      - name: Build worker script API bundle
+        run: npm run worker:js
+
+      - name: Run XCP & A2L unit tests
+        run: >
+          npm run test -- --run
+          test/xcp/xcpConfig.test.ts
+          test/xcp/a2lNative.test.ts
+          test/xcp/xcp.test.ts
+          test/xcp/xcpCan.test.ts
+          test/xcp/xcpEth.test.ts
+          test/xcp/xcpTrace.test.ts
+
+  xcp-screenshots:
+    runs-on: ubuntu-latest
+    needs: a2l-test
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Build native addons
+        run: npm run native
+
+      - name: Build Electron app
+        run: npm run build
+
+      - name: Capture real Electron screenshots
+        run: xvfb-run -a -s "-screen 0 1440x900x24" node scripts/capture-xcp-screenshots.mjs
+
+      - name: Upload screenshots
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: xcp-screenshots
+          path: screenshots/*.png
+          if-no-files-found: warn

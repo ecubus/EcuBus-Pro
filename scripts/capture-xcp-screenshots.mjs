@@ -216,10 +216,10 @@ async function main() {
     })()`)
     await sleep(800)
 
-    // Click row #1 inside e-virt-table canvas to open the bottom Symbol Detail panel
+    // Click row #2 inside e-virt-table canvas to open the bottom Symbol Detail panel
     const clickPos = await cdp.eval(`(() => {
       const box = document.querySelector('.a2l-viewer .table-container')?.getBoundingClientRect()
-      return box ? { x: Math.round(box.left + 180), y: Math.round(box.top + 42) } : null
+      return box ? { x: Math.round(box.left + 200), y: Math.round(box.top + 68) } : null
     })()`)
     if (clickPos) {
       await cdp.clickAt(clickPos.x, clickPos.y)
@@ -327,25 +327,29 @@ async function main() {
       await projectStore.openProjectByPath(${escapedPath}, true)
     })()`)
     await waitFor(
-      () => cdp.eval(`Boolean(document.querySelector('.a2l-viewer .total-text'))`),
+      () =>
+        cdp.eval(
+          `Boolean(document.querySelector('.a2l-viewer .total-text') && document.querySelector('#wintrace') && document.querySelector('#winmessage'))`
+        ),
       'Reloaded project for live run',
       20000
     )
+    await sleep(600)
     await cdp.eval(`(() => {
       const pinia = document.querySelector('#app').__vue_app__.config.globalProperties.$pinia
       const projectStore = pinia._s.get('project')
       delete projectStore.project.wins.xcp
       if (projectStore.project.wins.a2l) {
         projectStore.project.wins.a2l.hide = false
-        projectStore.project.wins.a2l.pos = { x: 12, y: 8, w: 680, h: 450 }
+        projectStore.project.wins.a2l.pos = { x: 12, y: 8, w: 620, h: 430 }
       }
       if (projectStore.project.wins.trace) {
         projectStore.project.wins.trace.hide = false
-        projectStore.project.wins.trace.pos = { x: 704, y: 8, w: 724, h: 450 }
+        projectStore.project.wins.trace.pos = { x: 644, y: 8, w: 784, h: 430 }
       }
       if (projectStore.project.wins.message) {
         projectStore.project.wins.message.hide = false
-        projectStore.project.wins.message.pos = { x: 12, y: 468, w: 1416, h: 270 }
+        projectStore.project.wins.message.pos = { x: 12, y: 448, w: 1416, h: 270 }
       }
       const tabs = [...document.querySelectorAll('.el-tabs__item')]
       const home = tabs.find((t) => /Home|主页/i.test(t.textContent || ''))

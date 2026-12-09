@@ -70,7 +70,10 @@ jobs:
         run: npm run build
 
       - name: Capture real Electron screenshots
-        run: xvfb-run -a -s "-screen 0 1440x900x24" node scripts/capture-xcp-screenshots.mjs
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq openbox
+          chmod +x resources/bin/esbuild_linux
+          xvfb-run -a -s "-screen 0 1440x900x24" bash -c "openbox & sleep 1; node scripts/capture-xcp-screenshots.mjs"
 
       - name: Upload screenshots
         uses: actions/upload-artifact@v4

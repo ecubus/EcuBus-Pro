@@ -2,7 +2,7 @@
 /**
  * Headless CI helper that launches the built EcuBus-Pro Electron app under Xvfb,
  * opens `resources/examples/xcp/xcp.ecb`, drives the real UI via CDP, and saves
- * PNG screenshots into `screenshots/`.
+ * crisp 1440x900 PNG screenshots into `screenshots/`.
  */
 import { spawn } from 'child_process'
 import fs from 'fs'
@@ -87,6 +87,23 @@ class CdpClient {
     return res.result?.value
   }
 
+  async clickAt(x, y) {
+    await this.send('Input.dispatchMouseEvent', {
+      type: 'mousePressed',
+      x,
+      y,
+      button: 'left',
+      clickCount: 1
+    })
+    await this.send('Input.dispatchMouseEvent', {
+      type: 'mouseReleased',
+      x,
+      y,
+      button: 'left',
+      clickCount: 1
+    })
+  }
+
   async screenshot(filename) {
     const { data } = await this.send('Page.captureScreenshot', { format: 'png' })
     const dest = path.join(outDir, filename)
@@ -146,23 +163,16 @@ async function main() {
     await cdp.send('Page.enable')
     await cdp.send('Runtime.enable')
 
-    // Resize Electron BrowserWindow to a crisp 1440x900
-    try {
-      const { windowId } = await cdp.send('Browser.getWindowForTarget', { targetId: target.id })
-      await cdp.send('Browser.setWindowBounds', {
-        windowId,
-        bounds: { left: 0, top: 0, width: 1440, height: 900, windowState: 'normal' }
-      })
-    } catch (err) {
-      console.warn('Browser.setWindowBounds fallback:', err.message)
-      await cdp.eval(`window.electron?.ipcRenderer?.send('maximize')`)
-    }
-
     await waitFor(
       () =>
-        cdp.eval(`Boolean(document.querySelector('#app')?.__vue_app__?.config?.globalProperties?.$pinia)`),
+        cdp.eval(
+          `Boolean(document.querySelector('#app')?.__vue_app__?.config?.globalProperties?.$pinia)`
+        ),
       'Vue + Pinia mount'
     )
+
+    // Maximize window under openbox to fill 1440x900
+    await cdp.eval(`window.electron?.ipcRenderer?.send('maximize')`)
     await sleep(800)
 
     // Open the XCP + A2L example project
@@ -178,9 +188,9 @@ async function main() {
       () =>
         cdp.eval(`(() => {
           const el = document.querySelector('.a2l-viewer .total-text')
-          return el && /[1-9]\\d*/.test(el.textContent || '')
+          return el && /12387/.test(el.textContent || '')
         })()`),
-      'A2L Viewer loaded 4520D30S.a2l',
+      'A2L Viewer loaded 4520D30S.a2l (12387 symbols)',
       25000
     )
 
@@ -190,74 +200,103 @@ async function main() {
       const diag = tabs.find((t) => /Diagnostics|诊断/i.test(t.textContent || ''))
       diag?.click()
     })()`)
-    await sleep(600)
+    await sleep(500)
 
-    // Arrange windows neatly: maximize A2L Viewer or give it generous space, and click first symbol row
+    // Close bottom Message window and hide other windows for a clean full-viewport A2L Viewer shot
     await cdp.eval(`(() => {
       const pinia = document.querySelector('#app').__vue_app__.config.globalProperties.$pinia
       const projectStore = pinia._s.get('project')
+      delete projectStore.project.wins.message
+      delete projectStore.project.wins.trace
+      delete projectStore.project.wins.xcp
       if (projectStore.project.wins.a2l) {
-        projectStore.project.wins.a2l.pos = { x: 16, y: 12, w: 1408, h: 690 }
         projectStore.project.wins.a2l.hide = false
+        projectStore.project.wins.a2l.pos = { x: 12, y: 8, w: 1416, h: 730 }
       }
-      if (projectStore.project.wins.trace) projectStore.project.wins.trace.hide = true
-      if (projectStore.project.wins.message) projectStore.project.wins.message.hide = true
-      if (projectStore.project.wins.xcp) projectStore.project.wins.xcp.hide = true
     })()`)
-    await sleep(700)
+    await sleep(800)
 
-    // Click the first row inside the e-virt-table canvas to open the bottom symbol detail panel
+    // Click row #1 inside e-virt-table canvas to open the bottom Symbol Detail panel
     const clickPos = await cdp.eval(`(() => {
       const box = document.querySelector('.a2l-viewer .table-container')?.getBoundingClientRect()
       return box ? { x: Math.round(box.left + 180), y: Math.round(box.top + 42) } : null
     })()`)
     if (clickPos) {
-      await cdp.send('Input.dispatchMouseEvent', {
-        type: 'mousePressed',
-        x: clickPos.x,
-        y: clickPos.y,
-        button: 'left',
-        clickCount: 1
-      })
-      await cdp.send('Input.dispatchMouseEvent', {
-        type: 'mouseReleased',
-        x: clickPos.x,
-        y: clickPos.y,
-        button: 'left',
-        clickCount: 1
-      })
+      await cdp.clickAt(clickPos.x, clickPos.y)
     }
     await waitFor(
       () => cdp.eval(`Boolean(document.querySelector('.a2l-viewer .detail-panel'))`),
       'Symbol detail panel',
       8000
-    ).catch(() => console.warn('Detail panel did not open on canvas click'))
+    ).catch(() => console.warn('Detail panel did not open'))
     await sleep(500)
 
-    // Screenshot 1: A2L Viewer showing 12,387 symbols in e-virt-table + detail panel + Diagnostics toolbar
+    // Shot 1: A2L Viewer with 12,387 symbols in e-virt-table + Symbol Detail panel + Diagnostics menu
     await cdp.screenshot('a2l-viewer.png')
 
-    // Screenshot 2: Open XCP configuration window, select xcp_ecu, click Parse to show A2L preview
+    // Shot 2: Switch source to xcp_ecu (ASAP2_Demo_V161.a2l) and open Info dialog (IF_DATA XCP + DAQ Events)
     await cdp.eval(`(() => {
-      const btns = [...document.querySelectorAll('.toolbar-item, button, .menu-item, span')]
-      const xcpBtn = [...document.querySelectorAll('.el-tab-pane .menu-button, .el-tab-pane div')].find(
-        (el) => el.childElementCount <= 2 && /^XCP$/i.test((el.textContent || '').trim())
-      )
-      xcpBtn?.click()
+      const sel = document.querySelector('.a2l-viewer .toolbar .el-select')
+      sel?.click()
     })()`)
+    await sleep(400)
+    await cdp.eval(`(() => {
+      const items = [...document.querySelectorAll('.el-select-dropdown__item')]
+      const target = items.find((i) => (i.textContent || '').includes('ASAP2_Demo_V161'))
+      target?.click()
+    })()`)
+    await waitFor(
+      () =>
+        cdp.eval(`(() => {
+          const el = document.querySelector('.a2l-viewer .total-text')
+          return el && /77/.test(el.textContent || '')
+        })()`),
+      'Switched to ASAP2_Demo_V161.a2l',
+      15000
+    ).catch(() => sleep(1000))
+    await sleep(400)
+    await cdp.eval(`(() => {
+      const btns = [...document.querySelectorAll('.a2l-viewer .toolbar button')]
+      const infoBtn = btns.find((b) => /Info/i.test((b.textContent || '').trim()))
+      infoBtn?.click()
+    })()`)
+    await waitFor(
+      () => cdp.eval(`Boolean(document.querySelector('.el-dialog__body'))`),
+      'A2L Info dialog',
+      8000
+    ).catch(() => undefined)
     await sleep(500)
+    await cdp.screenshot('a2l-viewer-info.png')
+
+    // Close Info dialog
+    await cdp.eval(`(() => {
+      document.querySelector('.el-dialog__headerbtn')?.click()
+    })()`)
+    await sleep(300)
+
+    // Shot 3: Open XCP configuration window via toolbar button, select xcp_ecu, click Parse, scroll to A2L section
     await cdp.eval(`(() => {
       const pinia = document.querySelector('#app').__vue_app__.config.globalProperties.$pinia
       const projectStore = pinia._s.get('project')
-      if (projectStore.project.wins.a2l) projectStore.project.wins.a2l.hide = true
+      delete projectStore.project.wins.a2l
+    })()`)
+    await sleep(300)
+    await cdp.eval(`(() => {
+      const items = [...document.querySelectorAll('.el-tab-pane .menu-button, .el-tab-pane div')]
+      const xcpBtn = items.find((el) => el.childElementCount <= 2 && /^XCP$/i.test((el.textContent || '').trim()))
+      xcpBtn?.click()
+    })()`)
+    await waitFor(() => cdp.eval(`Boolean(document.querySelector('#winxcp'))`), 'XCP window', 10000)
+    await cdp.eval(`(() => {
+      const pinia = document.querySelector('#app').__vue_app__.config.globalProperties.$pinia
+      const projectStore = pinia._s.get('project')
       if (projectStore.project.wins.xcp) {
         projectStore.project.wins.xcp.hide = false
-        projectStore.project.wins.xcp.pos = { x: 16, y: 12, w: 1020, h: 660 }
+        projectStore.project.wins.xcp.pos = { x: 12, y: 8, w: 1120, h: 720 }
       }
     })()`)
-    await sleep(700)
+    await sleep(600)
 
-    // Click xcp_ecu node in the XCP tree, then click Parse
     await cdp.eval(`(() => {
       const nodes = [...document.querySelectorAll('#winxcp .el-tree-node__content')]
       const target = nodes.find((n) => (n.textContent || '').includes('xcp_ecu'))
@@ -271,34 +310,48 @@ async function main() {
     })()`)
     await waitFor(
       () => cdp.eval(`Boolean(document.querySelector('#winxcp .probe-detail'))`),
-      'XCP config A2L Parse preview',
+      'XCP A2L Parse preview',
       15000
-    ).catch(() => console.warn('Parse preview did not appear'))
+    ).catch(() => undefined)
+    await cdp.eval(`(() => {
+      const right = document.querySelector('#winxcp .right')
+      if (right) right.scrollTop = right.scrollHeight
+    })()`)
     await sleep(500)
     await cdp.screenshot('xcp-config-a2l.png')
 
-    // Screenshot 3: Run the XCP + A2L simulation (xcp_slave.ts + xcp_master.ts) and show Trace + Message
+    // Shot 4: Reopen project cleanly with Trace + Message + A2L Viewer, click Start and capture live XCP traffic!
+    await cdp.eval(`(async () => {
+      const pinia = document.querySelector('#app').__vue_app__.config.globalProperties.$pinia
+      const projectStore = pinia._s.get('project')
+      await projectStore.openProjectByPath(${escapedPath}, true)
+    })()`)
+    await waitFor(
+      () => cdp.eval(`Boolean(document.querySelector('.a2l-viewer .total-text'))`),
+      'Reloaded project for live run',
+      20000
+    )
     await cdp.eval(`(() => {
       const pinia = document.querySelector('#app').__vue_app__.config.globalProperties.$pinia
       const projectStore = pinia._s.get('project')
-      if (projectStore.project.wins.xcp) projectStore.project.wins.xcp.hide = true
+      delete projectStore.project.wins.xcp
       if (projectStore.project.wins.a2l) {
         projectStore.project.wins.a2l.hide = false
-        projectStore.project.wins.a2l.pos = { x: 16, y: 12, w: 720, h: 430 }
+        projectStore.project.wins.a2l.pos = { x: 12, y: 8, w: 680, h: 450 }
       }
       if (projectStore.project.wins.trace) {
         projectStore.project.wins.trace.hide = false
-        projectStore.project.wins.trace.pos = { x: 748, y: 12, w: 676, h: 430 }
+        projectStore.project.wins.trace.pos = { x: 704, y: 8, w: 724, h: 450 }
       }
       if (projectStore.project.wins.message) {
         projectStore.project.wins.message.hide = false
-        projectStore.project.wins.message.pos = { x: 16, y: 454, w: 1408, h: 250 }
+        projectStore.project.wins.message.pos = { x: 12, y: 468, w: 1416, h: 270 }
       }
       const tabs = [...document.querySelectorAll('.el-tabs__item')]
       const home = tabs.find((t) => /Home|主页/i.test(t.textContent || ''))
       home?.click()
     })()`)
-    await sleep(600)
+    await sleep(800)
 
     await cdp.eval(`(() => {
       const pinia = document.querySelector('#app').__vue_app__.config.globalProperties.$pinia
@@ -306,8 +359,17 @@ async function main() {
       dataStore.globalRun('start')
     })()`)
 
-    // Wait for script build + simulation execution
-    await sleep(8000)
+    // Wait for xcp_master.ts to complete its XCP + large A2L run
+    await waitFor(
+      () =>
+        cdp.eval(`(() => {
+          const text = document.querySelector('#winmessage')?.textContent || ''
+          return text.includes('Large A2L') || text.includes('Updated ASAM.C.SCALAR')
+        })()`),
+      'xcp_master simulation output',
+      25000
+    ).catch(() => console.warn('Timed out waiting for xcp_master output'))
+    await sleep(1000)
     await cdp.screenshot('xcp-demo-run.png')
 
     await cdp.eval(`(() => {

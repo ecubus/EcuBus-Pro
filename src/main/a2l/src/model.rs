@@ -36,6 +36,7 @@ pub struct A2lModuleSummary {
 #[derive(Clone, Debug)]
 pub struct A2lSummary {
     pub file_path: Option<String>,
+    #[napi(js_name = "asap2Version")]
     pub asap2_version: Option<A2lVersionInfo>,
     pub project_name: String,
     pub project_description: String,
@@ -280,6 +281,7 @@ pub struct A2lMemorySegment {
 #[derive(Clone, Debug)]
 pub struct A2lContent {
     pub file_path: Option<String>,
+    #[napi(js_name = "asap2Version")]
     pub asap2_version: Option<A2lVersionInfo>,
     pub project_name: String,
     pub project_description: String,

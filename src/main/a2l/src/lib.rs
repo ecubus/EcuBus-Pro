@@ -423,7 +423,7 @@ impl Task for OpenStringTask {
 }
 
 /// Asynchronously parse an A2L file on the libuv worker thread pool.
-#[napi]
+#[napi(js_name = "openA2lFile")]
 pub fn open_a2l_file(file_path: String, strict: Option<bool>) -> AsyncTask<OpenFileTask> {
     AsyncTask::new(OpenFileTask {
         file_path,
@@ -432,7 +432,7 @@ pub fn open_a2l_file(file_path: String, strict: Option<bool>) -> AsyncTask<OpenF
 }
 
 /// Synchronously parse an A2L file.
-#[napi]
+#[napi(js_name = "openA2lFileSync")]
 pub fn open_a2l_file_sync(file_path: String, strict: Option<bool>) -> Result<A2lDocument> {
     let (a2l, warnings) = a2lfile::load(&file_path, None, strict.unwrap_or(false))
         .map_err(|e| Error::new(Status::GenericFailure, e.to_string()))?;
@@ -445,7 +445,7 @@ pub fn open_a2l_file_sync(file_path: String, strict: Option<bool>) -> Result<A2l
 }
 
 /// Asynchronously parse A2L text content on the libuv worker thread pool.
-#[napi]
+#[napi(js_name = "openA2lString")]
 pub fn open_a2l_string(content: String, strict: Option<bool>) -> AsyncTask<OpenStringTask> {
     AsyncTask::new(OpenStringTask {
         content,
@@ -454,7 +454,7 @@ pub fn open_a2l_string(content: String, strict: Option<bool>) -> AsyncTask<OpenS
 }
 
 /// Synchronously parse A2L text content.
-#[napi]
+#[napi(js_name = "openA2lStringSync")]
 pub fn open_a2l_string_sync(content: String, strict: Option<bool>) -> Result<A2lDocument> {
     let (a2l, warnings) = a2lfile::load_from_string(&content, None, strict.unwrap_or(false))
         .map_err(|e| Error::new(Status::GenericFailure, e.to_string()))?;

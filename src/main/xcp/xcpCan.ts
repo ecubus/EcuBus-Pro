@@ -102,12 +102,13 @@ export class XcpCanTransport implements XcpTransport {
         this.wakeAll()
         return
       }
-      this.trace?.rx(val.data, val.ts)
-      if (isCtoResponse(val.data)) {
-        this.responses.push(val.data)
+      const packet = Buffer.isBuffer(val.data) ? val.data : Buffer.from(val.data)
+      this.trace?.rx(packet, val.ts)
+      if (isCtoResponse(packet)) {
+        this.responses.push(packet)
         this.wakeResponses()
       } else {
-        this.indications.push(val.data)
+        this.indications.push(packet)
         this.wakeIndications()
       }
     }

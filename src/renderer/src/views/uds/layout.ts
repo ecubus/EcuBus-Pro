@@ -3,6 +3,7 @@ import hardwareOutline from '@iconify/icons-material-symbols/hardware-outline'
 import networkNode from '@iconify/icons-material-symbols/network-node'
 import textFields from '@iconify/icons-material-symbols/text-fields'
 import xcpIcon from '@iconify/icons-mdi/chip'
+import a2lIcon from '@iconify/icons-mdi/table'
 import PhAddressBook from '@iconify/icons-ph/address-book'
 import database from '@iconify/icons-material-symbols/database'
 import { Component, Ref, defineAsyncComponent, nextTick, ref } from 'vue'
@@ -204,6 +205,20 @@ export const layoutMap: Record<string, LayoutItem> = {
     key: 'xcp',
     component: defineAsyncComponent(() => import('./xcp/index.vue')),
     icon: xcpIcon
+  },
+  a2l: {
+    i: 'A2l',
+    x: 0,
+    y: 0,
+    w: 920,
+    h: 580,
+    minW: 680,
+    minH: 400,
+    label: 'A2L Viewer',
+    labelKey: 'uds.windows.a2l',
+    key: 'a2l',
+    component: defineAsyncComponent(() => import('./xcp/a2lViewer.vue')),
+    icon: a2lIcon
   },
   // can: {
   //   i: 'CanConfig',

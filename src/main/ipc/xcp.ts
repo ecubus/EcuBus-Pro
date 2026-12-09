@@ -2,9 +2,17 @@
  * GUI probe: connect with a project XCP config, read status and DAQ events, then disconnect.
  */
 import { BrowserWindow, ipcMain } from 'electron'
+import { getCachedA2lDocument } from '../a2l'
 import { listXcpWorkerPresence, onXcpWorkerPresence } from '../xcp/presence'
 import { XcpMaster } from '../xcp/xcpMaster'
 import { openTransportFromConfig, readSlaveDaqEvents } from '../xcp/openConfig'
+import type {
+  A2lGroup,
+  A2lParsePreview,
+  A2lSymbol,
+  A2lSymbolQuery,
+  A2lSymbolQueryResult
+} from '../share/a2l'
 import { XcpConnectionConfig, XcpDaqEvent, validateXcpConnection } from '../share/xcpConfig'
 import { findOpenCanDevice } from './uds'
 
@@ -86,3 +94,86 @@ ipcMain.handle('ipc-xcp-probe', async (_event, raw: XcpConnectionConfig) => {
     return { connect, status, events }
   })
 })
+
+ipcMain.handle(
+  'ipc-xcp-parse-a2l',
+  async (
+    _event,
+    payload: { filePath: string; projectPath?: string; strict?: boolean; moduleName?: string }
+  ): Promise<A2lParsePreview> => {
+    if (!payload || typeof payload.filePath !== 'string' || !payload.filePath.trim()) {
+      throw new Error('A2L file path is required')
+    }
+    const { resolvedPath, doc } = await getCachedA2lDocument(payload.filePath, {
+      projectPath: payload.projectPath,
+      strict: payload.strict
+    })
+    return {
+      resolvedPath,
+      summary: doc.getSummary(),
+      xcpIfData: doc.getXcpIfData(payload.moduleName)
+    }
+  }
+)
+
+ipcMain.handle(
+  'ipc-xcp-a2l-groups',
+  async (
+    _event,
+    payload: { filePath: string; projectPath?: string; moduleName?: string; strict?: boolean }
+  ): Promise<A2lGroup[]> => {
+    if (!payload || typeof payload.filePath !== 'string' || !payload.filePath.trim()) {
+      throw new Error('A2L file path is required')
+    }
+    const { doc } = await getCachedA2lDocument(payload.filePath, {
+      projectPath: payload.projectPath,
+      strict: payload.strict
+    })
+    return doc.getGroups(payload.moduleName)
+  }
+)
+
+ipcMain.handle(
+  'ipc-xcp-a2l-query',
+  async (
+    _event,
+    payload: {
+      filePath: string
+      projectPath?: string
+      filter?: A2lSymbolQuery
+      strict?: boolean
+    }
+  ): Promise<A2lSymbolQueryResult> => {
+    if (!payload || typeof payload.filePath !== 'string' || !payload.filePath.trim()) {
+      throw new Error('A2L file path is required')
+    }
+    const { doc } = await getCachedA2lDocument(payload.filePath, {
+      projectPath: payload.projectPath,
+      strict: payload.strict
+    })
+    return doc.querySymbols(payload.filter)
+  }
+)
+
+ipcMain.handle(
+  'ipc-xcp-a2l-symbol',
+  async (
+    _event,
+    payload: {
+      filePath: string
+      projectPath?: string
+      name: string
+      moduleName?: string
+      strict?: boolean
+    }
+  ): Promise<A2lSymbol | null> => {
+    if (!payload || typeof payload.filePath !== 'string' || !payload.filePath.trim()) {
+      throw new Error('A2L file path is required')
+    }
+    const { doc } = await getCachedA2lDocument(payload.filePath, {
+      projectPath: payload.projectPath,
+      strict: payload.strict
+    })
+    return doc.getSymbol(payload.name, payload.moduleName)
+  }
+)

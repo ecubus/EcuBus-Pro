@@ -973,6 +973,7 @@
       "replay": "Replay",
       "udsTester": "UDS Tester",
       "xcp": "XCP",
+      "a2l": "A2L Viewer",
       "services": "Services",
       "sequence": "Sequence",
       "soaConfig": "SOA Config",
@@ -1065,6 +1066,9 @@
       "sequence": {
         "noTester": "No Tester"
       },
+      "a2l": {
+        "noXcp": "No XCP Connection"
+      },
 
       "panel": {
         "addPanel": "Add Panel"
@@ -1095,6 +1099,7 @@
       "hardware": "Devices",
       "tester": "UDS Tester",
       "xcp": "XCP",
+      "a2l": "A2L Viewer",
       "message": "Message",
       "testerService": "Service",
       "testerSequence": "Sequence",
@@ -1588,11 +1593,15 @@
         "deleteConfirm": "Are you sure to delete this XCP connection?",
         "warning": "Warning",
         "ok": "OK",
-        "cancel": "Cancel"
+        "cancel": "Cancel",
+        "selectA2lTitle": "Select A2L File",
+        "a2lFiles": "A2L Files",
+        "allFiles": "All Files"
       },
       "placeholders": {
         "selectDevice": "Select a CAN device",
-        "selectEthernetDevice": "Select an Ethernet device"
+        "selectEthernetDevice": "Select an Ethernet device",
+        "a2lFile": "Path to .a2l file (relative to project or absolute)"
       },
       "validation": {
         "nameRequired": "Name is required",
@@ -1615,6 +1624,7 @@
         "general": "General",
         "can": "CAN",
         "ethernet": "Ethernet",
+        "a2l": "A2L",
         "daq": "DAQ"
       },
       "labels": {
@@ -1632,10 +1642,69 @@
         "dlc": "DLC",
         "ip": "IP",
         "port": "Port",
+        "a2lFile": "A2L file",
         "daqEvent": "DAQ event"
       },
       "actions": {
-        "probe": "Connect & Read Events"
+        "probe": "Connect & Read Events",
+        "browseA2l": "Browse",
+        "parseA2l": "Parse",
+        "viewA2l": "View"
+      },
+      "a2l": {
+        "counts": "{{measurements}} measurements, {{characteristics}} characteristics, {{compuMethods}} compu methods, {{events}} events",
+        "warnings": "{{count}} parser warning(s)"
+      },
+      "viewer": {
+        "selectSource": "Select XCP A2L source",
+        "openFile": "Open A2L",
+        "module": "Module",
+        "reload": "Reload",
+        "info": "Info",
+        "infoTitle": "A2L File & XCP IF_DATA Info",
+        "searchPlaceholder": "Search name or description...",
+        "groupPlaceholder": "Filter by group",
+        "totalSymbols": "{{count}} symbols",
+        "emptyText": "No A2L file configured for this XCP connection",
+        "noA2lConfigured": "No A2L file configured for this XCP connection",
+        "copyName": "Copy Name",
+        "copyAddress": "Copy Addr",
+        "copied": "Copied to clipboard",
+        "kinds": {
+          "all": "All Types",
+          "measurement": "Measurement",
+          "characteristic": "Characteristic",
+          "axis": "Axis"
+        },
+        "columns": {
+          "kind": "Kind",
+          "name": "Name",
+          "address": "Address",
+          "ext": "Ext",
+          "type": "Type",
+          "size": "Size",
+          "unit": "Unit",
+          "range": "Range",
+          "conversion": "Conversion",
+          "description": "Description"
+        },
+        "detail": {
+          "byteOrder": "Byte Order",
+          "compuDetail": "Compu Detail",
+          "eventChannel": "Event Channel",
+          "charType": "Char Type / Layout",
+          "bitMask": "Bit Mask",
+          "dimensions": "Dimensions"
+        },
+        "infoFields": {
+          "project": "Project",
+          "asap2Version": "ASAP2 Version",
+          "filePath": "File Path",
+          "xcpCan": "XCP on CAN",
+          "xcpUdp": "XCP on UDP",
+          "xcpTcp": "XCP on TCP",
+          "events": "XCP DAQ Events"
+        }
       },
       "probe": {
         "maxCto": "MAX_CTO",
@@ -1649,7 +1718,8 @@
         "no": "No"
       },
       "messages": {
-        "probeFailed": "Probe failed: {{error}}"
+        "probeFailed": "Probe failed: {{error}}",
+        "a2lParseFailed": "Failed to parse A2L: {{error}}"
       },
       "open": "Open"
     },

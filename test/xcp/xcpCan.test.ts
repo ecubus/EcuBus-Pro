@@ -245,4 +245,36 @@ describe('XcpCanTransport framing, errors, live DAQ, and close semantics', () =>
     await expect(transport.request(Buffer.from([0xfd]), 500)).rejects.toThrow(/closed/i)
     expect(traceClosed).toBe(1)
   })
+
+  it('normalizes plain Uint8Array RX payloads into Buffer instances for XcpMaster', async () => {
+    const { base, event } = makeFakeBase(false)
+    const transport = new XcpCanTransport(base, {
+      name: 'u8',
+      canIdCmd: 0x51,
+      canIdResp: 0x50
+    })
+    const master = new XcpMaster(transport, 1000)
+    const rxId = base.getReadBaseId(0x50, {
+      idType: CAN_ID_TYPE.STANDARD,
+      brs: false,
+      canfd: false,
+      remote: false
+    })
+    try {
+      const connectPromise = master.connect(0)
+      setTimeout(() => {
+        // Simulate worker_threads structured clone delivering a plain Uint8Array
+        event.emit(rxId, {
+          data: new Uint8Array([0xff, 0x05, 0x00, 8, 8, 0, 0x11, 0x11]),
+          ts: 100
+        })
+      }, 5)
+      const info = await connectPromise
+      expect(info.maxCto).toBe(8)
+      expect(info.maxDto).toBe(8)
+      expect(info.resource.calpag).toBe(true)
+    } finally {
+      master.close()
+    }
+  })
 })

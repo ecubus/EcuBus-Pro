@@ -36,6 +36,8 @@ runs:
       if: inputs.run-docs-build == 'true'
       shell: bash
       run: npm run docs:build
+    - name: Setup Rust
+      uses: dtolnay/rust-toolchain@stable
     - name: Build native
       shell: bash
       run: npm run native

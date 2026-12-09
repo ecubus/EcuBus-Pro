@@ -105,6 +105,7 @@ function nodeClick(data: TreeNode, node: { parent?: { data?: { append?: boolean 
 function nodeChange(id: string, name: string) {
   const node = treeRef.value?.getNode(id)
   if (node) node.data.label = name
+  layout?.changeWinName(`${id}_a2l`, name)
 }
 
 function removeConnection(data: TreeNode) {
@@ -121,6 +122,7 @@ function removeConnection(data: TreeNode) {
   )
     .then(() => {
       delete db.xcp![data.id]
+      layout?.removeWin(`${data.id}_a2l`, true)
       if (activeTree.value?.id === data.id) activeTree.value = undefined
     })
     .catch(() => {

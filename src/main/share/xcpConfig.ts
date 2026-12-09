@@ -10,8 +10,8 @@ export interface XcpDaqEvent {
   timeCycle?: number
   timeUnit?: number
   priority?: number
-  /** Filled from GET_DAQ_EVENT_INFO. */
-  source: 'slave'
+  /** Filled from GET_DAQ_EVENT_INFO (`slave`) or parsed from A2L IF_DATA (`a2l`). */
+  source: 'slave' | 'a2l'
 }
 
 export interface XcpConnectionConfig {
@@ -34,7 +34,9 @@ export interface XcpConnectionConfig {
   dlc: number
   ip: string
   port: number
-  /** Event channels read from the slave with GET_DAQ_EVENT_INFO. */
+  /** Optional ASAM A2L file path (relative to the project directory or absolute). */
+  a2lFile?: string
+  /** Event channels read from the slave with GET_DAQ_EVENT_INFO or imported from A2L. */
   daqEvents: XcpDaqEvent[]
   /** Selected DAQ event channel. */
   daqEvent?: number
@@ -53,6 +55,7 @@ export interface XcpCanInline {
   paddingValue?: number
   dlc?: number
   timeout?: number
+  a2lFile?: string
 }
 
 export interface XcpEthInline {
@@ -61,13 +64,14 @@ export interface XcpEthInline {
   ip: string
   port: number
   timeout?: number
+  a2lFile?: string
 }
 
 export type XcpInlineAddr = XcpCanInline | XcpEthInline
 
 const CANFD_VALID_DLCS = new Set([1, 2, 3, 4, 5, 6, 7, 8, 12, 16, 20, 24, 32, 48, 64])
 
-/** Keep slave events. Drop A2L-sourced events from older project files. */
+/** Normalize saved DAQ events (from slave probe or A2L IF_DATA). */
 export function slaveDaqEvents(events: unknown): XcpDaqEvent[] {
   if (!Array.isArray(events)) return []
   const out: XcpDaqEvent[] = []
@@ -81,7 +85,6 @@ export function slaveDaqEvents(events: unknown): XcpDaqEvent[] {
       timeUnit?: unknown
       priority?: unknown
     }
-    if (item.source === 'a2l') continue
     if (typeof item.channel !== 'number' || !Number.isInteger(item.channel) || item.channel < 0) {
       continue
     }
@@ -91,15 +94,22 @@ export function slaveDaqEvents(events: unknown): XcpDaqEvent[] {
       timeCycle: typeof item.timeCycle === 'number' ? item.timeCycle : undefined,
       timeUnit: typeof item.timeUnit === 'number' ? item.timeUnit : undefined,
       priority: typeof item.priority === 'number' ? item.priority : undefined,
-      source: 'slave'
+      source: item.source === 'a2l' ? 'a2l' : 'slave'
     })
   }
   return out
 }
 
+function normalizeA2lFile(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  return trimmed ? trimmed : undefined
+}
+
 export function defaultXcpConnection(
   partial: Partial<XcpConnectionConfig> & { id: string; name: string }
 ): XcpConnectionConfig {
+  const a2lFile = normalizeA2lFile(partial.a2lFile)
   return {
     id: partial.id,
     name: partial.name,
@@ -116,6 +126,7 @@ export function defaultXcpConnection(
     dlc: partial.dlc ?? 8,
     ip: partial.ip ?? '127.0.0.1',
     port: partial.port ?? 5555,
+    ...(a2lFile ? { a2lFile } : {}),
     daqEvents: slaveDaqEvents(partial.daqEvents),
     daqEvent:
       partial.daqEvent != null && Number.isInteger(partial.daqEvent) && partial.daqEvent >= 0
@@ -125,8 +136,8 @@ export function defaultXcpConnection(
 }
 
 /**
- * Rebuild saved connections so older project files that still carry A2L or
- * seed & key fields load. Those fields are not kept.
+ * Rebuild saved connections so older project files load cleanly, preserving
+ * supported fields (including `a2lFile`) while dropping legacy unsupported ones.
  */
 export function normalizeXcpProject(xcp: unknown): Record<string, XcpConnectionConfig> {
   if (!xcp || typeof xcp !== 'object' || Array.isArray(xcp)) return {}
@@ -317,7 +328,8 @@ export function resolveXcpConnection(
       transport,
       ip: eth.ip ?? '',
       port: eth.port ?? 0,
-      timeout: eth.timeout ?? 1000
+      timeout: eth.timeout ?? 1000,
+      a2lFile: eth.a2lFile
     })
     const errors = validateXcpConnection(cfg)
     if (errors.length) throw new Error(errors.join('; '))
@@ -338,7 +350,8 @@ export function resolveXcpConnection(
       brs: can.brs,
       padding: can.padding,
       paddingValue: can.paddingValue,
-      dlc: can.dlc
+      dlc: can.dlc,
+      a2lFile: can.a2lFile
     })
     const errors = validateXcpConnection(cfg, { allowEmptyDevice: true })
     if (errors.length) throw new Error(errors.join('; '))

@@ -342,6 +342,16 @@
         }
       ],
       "collapsed": true
+    },
+    {
+      "text": "XCP",
+      "items": [
+        {
+          "text": "XCP + A2L 示例",
+          "link": "xcp/readme.md"
+        }
+      ],
+      "collapsed": true
     }
   ],
   "developerManual": [

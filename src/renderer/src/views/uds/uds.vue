@@ -362,6 +362,7 @@ import resizeIcon from '@iconify/icons-material-symbols/resize'
 import networkNode from '@iconify/icons-material-symbols/network-node'
 import textFields from '@iconify/icons-material-symbols/text-fields'
 import xcpIcon from '@iconify/icons-mdi/chip'
+import a2lIcon from '@iconify/icons-mdi/table'
 import checkIndeterminateSmall from '@iconify/icons-material-symbols/check-indeterminate-small'
 import externalLinkIcon from '@iconify/icons-mdi/external-link'
 import hardware from '@iconify/icons-material-symbols/hardware-outline'
@@ -671,6 +672,26 @@ const SequenceDropdown = {
             ]
           : [])
       ])
+  }
+}
+
+const A2lDropdown = {
+  setup() {
+    return () => {
+      const entries = Object.entries(dataBase.xcp ?? {})
+      return h(ElDropdownMenu, { size: 'small' }, () => [
+        ...entries.map(([key, item]) =>
+          h(ElDropdownItem, { key, command: key }, () => item.name)
+        ),
+        ...(entries.length === 0
+          ? [
+              h(ElDropdownItem, { disabled: true }, () =>
+                i18next.t('uds.dropdowns.a2l.noXcp')
+              )
+            ]
+          : [])
+      ])
+    }
   }
 }
 const fileExtMap = {
@@ -1068,6 +1089,14 @@ const baseTabsConfig = computed<TabConfig[]>(() => [
       },
       {
         type: 'dropdown',
+        label: 'A2L Viewer',
+        labelKey: 'uds.toolbar.a2l',
+        icon: a2lIcon,
+        onCommand: openA2l,
+        dropdownContent: A2lDropdown
+      },
+      {
+        type: 'dropdown',
         label: 'Services',
         labelKey: 'uds.toolbar.services',
         icon: diagServiceIcon,
@@ -1257,6 +1286,16 @@ function openService(testerIndex: string) {
     name: dataBase.tester[testerIndex].name,
     params: {
       'edit-index': testerIndex
+    }
+  })
+}
+function openA2l(xcpIndex: string) {
+  const item = dataBase.xcp?.[xcpIndex]
+  if (!item) return
+  layoutMaster.addWin('a2l', `${xcpIndex}_a2l`, {
+    name: item.name,
+    params: {
+      'edit-index': xcpIndex
     }
   })
 }

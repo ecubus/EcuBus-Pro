@@ -55,3 +55,4 @@ src/main/share/index.d.ts.html
 
 resources/python
 resources/get-pip.py*.tsbuildinfo
+src/main/a2l/target

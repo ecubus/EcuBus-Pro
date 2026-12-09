@@ -139,6 +139,33 @@
         </el-form-item>
       </template>
 
+      <el-divider content-position="left">{{ i18next.t('uds.xcp.sections.a2l') }}</el-divider>
+      <el-form-item :label="i18next.t('uds.xcp.labels.a2lFile')" prop="a2lFile">
+        <div class="a2l-row">
+          <el-input
+            v-model="data.a2lFile"
+            clearable
+            :placeholder="i18next.t('uds.xcp.placeholders.a2lFile')"
+          />
+          <el-button :disabled="globalStart" @click="browseA2l">
+            {{ i18next.t('uds.xcp.actions.browseA2l') }}
+          </el-button>
+          <el-button
+            :loading="a2lBusy"
+            :disabled="globalStart || !data.a2lFile?.trim()"
+            @click="parseA2l"
+          >
+            {{ i18next.t('uds.xcp.actions.parseA2l') }}
+          </el-button>
+          <el-button :disabled="!data.a2lFile?.trim()" @click="openA2lViewer">
+            {{ i18next.t('uds.xcp.actions.viewA2l') }}
+          </el-button>
+        </div>
+      </el-form-item>
+      <el-alert v-if="a2lSummaryText" type="info" :closable="false" style="margin-bottom: 12px">
+        <pre class="probe-detail">{{ a2lSummaryText }}</pre>
+      </el-alert>
+
       <el-divider content-position="left">{{ i18next.t('uds.xcp.sections.daq') }}</el-divider>
       <el-form-item :label="i18next.t('uds.xcp.labels.daqEvent')" prop="daqEvent">
         <el-select v-model="data.daqEvent" clearable filterable>
@@ -172,15 +199,19 @@
 </template>
 
 <script lang="ts" setup>
-import { computed, nextTick, onBeforeMount, onUnmounted, ref, watch } from 'vue'
+import { computed, inject, nextTick, onBeforeMount, onUnmounted, ref, watch } from 'vue'
 import type { FormInstance, FormRules } from 'element-plus'
 import { ElMessage } from 'element-plus'
 import { cloneDeep } from 'lodash'
 import i18next from 'i18next'
 import { useDataStore } from '@r/stores/data'
+import { useProjectStore } from '@r/stores/project'
 import { useGlobalStart } from '@r/stores/runtime'
+import type { Layout } from '../layout'
+import type { A2lParsePreview } from 'nodeCan/a2l'
 import {
   defaultXcpConnection,
+  mergeDaqEvents,
   validateXcpConnection,
   type XcpConnectionConfig,
   type XcpDaqEvent
@@ -192,19 +223,24 @@ const props = defineProps<{ index: string; height: number }>()
 const emit = defineEmits<{ change: [id: string, name: string] }>()
 
 const db = useDataStore()
+const project = useProjectStore()
 const globalStart = useGlobalStart()
+const layout = inject<Layout | undefined>('layout', undefined)
 const ruleFormRef = ref<FormInstance>()
 const data = ref<XcpConnectionConfig>(defaultXcpConnection({ id: props.index, name: '' }))
 const canIdCmdText = ref('')
 const canIdRespText = ref('')
 const paddingValueText = ref('')
 const busy = ref(false)
+const a2lBusy = ref(false)
 const resultText = ref('')
+const a2lSummaryText = ref('')
 const hasValidationError = ref(false)
 
 let isLoading = false
 let unmounted = false
 let probeToken = 0
+let a2lToken = 0
 
 const maxDlc = computed(() => (data.value.canfd ? 64 : 8))
 
@@ -444,9 +480,10 @@ async function probe() {
   try {
     const payload = await window.electron.ipcRenderer.invoke('ipc-xcp-probe', cloneDeep(data.value))
     if (unmounted || token !== probeToken || globalStart.value) return
-    data.value.daqEvents = payload.events
-    if (data.value.daqEvent == null && payload.events.length) {
-      data.value.daqEvent = payload.events[0].channel
+    const existingA2l = data.value.daqEvents.filter((event) => event.source === 'a2l')
+    data.value.daqEvents = mergeDaqEvents(existingA2l, payload.events)
+    if (data.value.daqEvent == null && data.value.daqEvents.length) {
+      data.value.daqEvent = data.value.daqEvents[0].channel
     }
     resultText.value = formatProbe(payload)
   } catch (err) {
@@ -463,11 +500,103 @@ async function probe() {
   }
 }
 
+function formatA2lPreview(preview: A2lParsePreview): string {
+  const { summary } = preview
+  const version = summary.asap2Version
+    ? `ASAP2 ${summary.asap2Version.major}.${summary.asap2Version.minor}`
+    : ''
+  const moduleLines = summary.modules.map(
+    (mod) =>
+      `${mod.name}: ${i18next.t('uds.xcp.a2l.counts', {
+        measurements: mod.measurementCount,
+        characteristics: mod.characteristicCount,
+        compuMethods: mod.compuMethodCount,
+        events: mod.eventCount
+      })}`
+  )
+  const lines = [[summary.projectName, version].filter(Boolean).join('  '), ...moduleLines].filter(
+    Boolean
+  )
+  return lines.join('\n')
+}
+
+async function browseA2l() {
+  if (globalStart.value) return
+  const r = await window.electron.ipcRenderer.invoke('ipc-show-open-dialog', {
+    defaultPath: project.projectInfo.path || undefined,
+    title: i18next.t('uds.xcp.dialogs.selectA2lTitle'),
+    properties: ['openFile'],
+    filters: [
+      { name: i18next.t('uds.xcp.dialogs.a2lFiles'), extensions: ['a2l', 'A2L'] },
+      { name: i18next.t('uds.xcp.dialogs.allFiles'), extensions: ['*'] }
+    ]
+  })
+  const file = r?.filePaths?.[0]
+  if (!file) return
+  data.value.a2lFile = project.projectInfo.path
+    ? window.path.relative(project.projectInfo.path, file)
+    : file
+  await parseA2l()
+}
+
+function openA2lViewer() {
+  if (!data.value.a2lFile?.trim() || !layout) return
+  layout.addWin('a2l', `${data.value.id}_a2l`, {
+    name: data.value.name,
+    params: { 'edit-index': data.value.id }
+  })
+}
+
+async function parseA2l() {
+  const filePath = data.value.a2lFile?.trim()
+  if (globalStart.value || a2lBusy.value || !filePath) return
+  const token = ++a2lToken
+  a2lBusy.value = true
+  a2lSummaryText.value = ''
+  try {
+    const preview = (await window.electron.ipcRenderer.invoke('ipc-xcp-parse-a2l', {
+      filePath,
+      projectPath: project.projectInfo.path || undefined
+    })) as A2lParsePreview
+    if (unmounted || token !== a2lToken || globalStart.value) return
+    const a2lEvents: XcpDaqEvent[] = (preview.xcpIfData?.events ?? []).map((ev) => ({
+      channel: ev.channel,
+      name: ev.name,
+      timeCycle: ev.timeCycle,
+      timeUnit: ev.timeUnit,
+      priority: ev.priority,
+      source: 'a2l'
+    }))
+    if (a2lEvents.length) {
+      const slaveEvents = data.value.daqEvents.filter((event) => event.source === 'slave')
+      data.value.daqEvents = mergeDaqEvents(a2lEvents, slaveEvents)
+      if (data.value.daqEvent == null && data.value.daqEvents.length) {
+        data.value.daqEvent = data.value.daqEvents[0].channel
+      }
+    }
+    a2lSummaryText.value = formatA2lPreview(preview)
+  } catch (err) {
+    if (unmounted || token !== a2lToken) return
+    ElMessage.error(
+      i18next.t('uds.xcp.messages.a2lParseFailed', {
+        error: err instanceof Error ? err.message : String(err)
+      })
+    )
+  } finally {
+    if (!unmounted && token === a2lToken) {
+      a2lBusy.value = false
+    }
+  }
+}
+
 function loadConnection(id: string) {
   isLoading = true
   probeToken += 1
+  a2lToken += 1
   busy.value = false
+  a2lBusy.value = false
   resultText.value = ''
+  a2lSummaryText.value = ''
   hasValidationError.value = false
 
   const saved = db.xcp?.[id]
@@ -558,6 +687,16 @@ watch(
   }
 )
 
+watch(
+  () => data.value.a2lFile,
+  (val) => {
+    if (isLoading) return
+    if (!val || !val.trim()) {
+      a2lSummaryText.value = ''
+    }
+  }
+)
+
 watch(data, () => save(), { deep: true })
 
 watch(
@@ -574,10 +713,16 @@ onBeforeMount(() => {
 onUnmounted(() => {
   unmounted = true
   probeToken += 1
+  a2lToken += 1
 })
 </script>
 
 <style scoped>
+.a2l-row {
+  display: flex;
+  gap: 8px;
+  width: 100%;
+}
 .actions {
   display: flex;
   gap: 8px;

@@ -1066,6 +1066,9 @@
       "sequence": {
         "noTester": "No Tester"
       },
+      "a2l": {
+        "noXcp": "No XCP Connection"
+      },
 
       "panel": {
         "addPanel": "Add Panel"
@@ -1662,7 +1665,8 @@
         "searchPlaceholder": "Search name or description...",
         "groupPlaceholder": "Filter by group",
         "totalSymbols": "{{count}} symbols",
-        "emptyText": "Select an XCP A2L source or open an .a2l file",
+        "emptyText": "No A2L file configured for this XCP connection",
+        "noA2lConfigured": "No A2L file configured for this XCP connection",
         "copyName": "Copy Name",
         "copyAddress": "Copy Addr",
         "copied": "Copied to clipboard",

@@ -19,10 +19,10 @@ EcuBus-Pro 包含一个 ASAM MCD-1 XCP 主站，用于通过 **CAN / CAN-FD**、
 
 ## A2L 查看窗口（A2L Viewer）
 
-通过菜单栏中的 **诊断 → A2L Viewer** 打开（或在 XCP 配置窗口点击 **View** 直达）。
+与 **Services** 按 UDS Tester 展开下拉类似，点击顶部 **诊断 → A2L Viewer** 下拉菜单即可选择任意 XCP 实例打开对应的 A2L 查看窗口（也可以在 XCP 配置页直接点击 **View**）。
 
 - **高性能架构**：A2L 解析结果常驻主进程 Rust 侧并按文件修改时间缓存，表格采用 `e-virt-table` Canvas 虚拟渲染，关键字搜索、类型过滤、分组过滤与分页均在 Rust 侧完成，上万条符号也能流畅滚动。
-- **多数据源切换**：支持在当前工程所有配置了 `a2lFile` 的 XCP 连接间快速切换，也支持点击 **Open A2L** 直接浏览任意独立 `.a2l` 文件。
+- **按 XCP 实例独立窗口**：每个 XCP 实例拥有独立的 `A2L Viewer` 窗口并自动绑定其配置的 `a2lFile`，修改 A2L 路径或重命名连接时窗口会自动同步。
 - **多维检索**：支持切换 **Module**、按类型（`Measurement` / `Characteristic` / `Axis`）筛选、按 **Group** 筛选及名称/描述模糊搜索。
 - **符号详情与 IF_DATA 信息**：点击表格任意行即可在底部面板查看地址、地址扩展、数据类型、字节序、BitMask、数组维度、上下限与 `COMPU_METHOD` 详情（支持一键复制符号名与十六进制地址）；点击 **Info** 可查看 `IF_DATA XCP` 的 CAN/UDP/TCP 参数、DAQ 事件表与解析警告。
 

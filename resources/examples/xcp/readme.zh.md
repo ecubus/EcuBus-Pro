@@ -16,9 +16,9 @@
 
 1. 在 EcuBus-Pro 中打开 `xcp.ecb`。
 2. **体验 A2L 查看窗口**（**诊断 → A2L Viewer**）：
-   - 工程默认打开 `4520D30S.a2l`（12,387 个符号由 `e-virt-table` Canvas 虚拟表格渲染）。
-   - 可在搜索框输入关键字（如 `TCO`）、按 **Measurement / Characteristic / Axis** 类型筛选、翻页浏览，点击任意行查看底部完整详情与 `COMPU_METHOD` 参数。
-   - 在左上角数据源切换为 `xcp_ecu (ASAP2_Demo_V161.a2l)`，可体验按 `GROUP` 过滤，并点击 **Info** 查看解析出的 `IF_DATA XCP` CAN 参数与 DAQ Event 列表。
+   - 顶部 **A2L Viewer** 下拉菜单会列出当前工程中的所有 XCP 实例（`xcp_ecu`、`xcp_large_a2l`），与 **Services** 交互一致。
+   - 工程默认打开 **A2L Viewer - xcp_large_a2l**（`4520D30S.a2l`，12,387 个符号由 `e-virt-table` Canvas 虚拟表格渲染），可在搜索框输入关键字（如 `TCO`）、按 **Measurement / Characteristic / Axis** 类型筛选、翻页浏览，点击任意行查看底部完整详情与 `COMPU_METHOD` 参数。
+   - 通过 **诊断 → A2L Viewer → xcp_ecu** 打开 `ASAP2_Demo_V161.a2l`，可体验按 `GROUP` 过滤，并点击 **Info** 查看解析出的 `IF_DATA XCP` CAN 参数与 DAQ Event 列表。
 3. **查看 XCP 配置**（**诊断 → XCP**）：
    - 选中 `xcp_ecu`，可查看/修改 `A2L file` 路径，点击 **Parse** 预览摘要并同步 DAQ Events，或点击 **View** 直接跳转到 A2L Viewer。
 4. **运行仿真脚本**：

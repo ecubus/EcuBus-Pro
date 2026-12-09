@@ -16,9 +16,9 @@ This example demonstrates EcuBus-Pro's **XCP-on-CAN** master, **Rust N-API A2L p
 
 1. Open `xcp.ecb` in EcuBus-Pro.
 2. **Explore the A2L Viewer** (**Diagnostics → A2L Viewer**):
-   - By default the viewer opens `4520D30S.a2l` (12,387 symbols rendered smoothly with `e-virt-table`).
-   - Try typing in the search box (e.g. `TCO`), filtering by **Measurement / Characteristic / Axis**, paging through results, or clicking any row to inspect full symbol details and `COMPU_METHOD` parameters.
-   - Switch the source dropdown to `xcp_ecu (ASAP2_Demo_V161.a2l)` and click **Info** to view parsed `IF_DATA XCP` CAN parameters, DAQ Events, and `GROUP` filtering.
+   - The **A2L Viewer** dropdown lists every XCP connection (`xcp_ecu`, `xcp_large_a2l`), just like **Services** lists UDS testers.
+   - By default the project opens **A2L Viewer - xcp_large_a2l** (`4520D30S.a2l`, 12,387 symbols rendered smoothly with `e-virt-table`). Try typing in the search box (e.g. `TCO`), filtering by **Measurement / Characteristic / Axis**, paging through results, or clicking any row to inspect full symbol details and `COMPU_METHOD` parameters.
+   - Open **Diagnostics → A2L Viewer → xcp_ecu** (`ASAP2_Demo_V161.a2l`) and click **Info** to view parsed `IF_DATA XCP` CAN parameters, DAQ Events, and `GROUP` filtering.
 3. **Configure / Inspect XCP** (**Diagnostics → XCP**):
    - Select `xcp_ecu` to see its `a2lFile` setting (`ASAP2_Demo_V161.a2l`), click **Parse** to preview summary/events, or click **View** to jump directly into the A2L Viewer.
 4. **Run the Simulation**:

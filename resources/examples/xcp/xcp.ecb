@@ -150,7 +150,7 @@
         "id": "xcp",
         "hide": true
       },
-      "a2l": {
+      "c3ea2c40-9b70-4d22-b34e-a5d43617e002_a2l": {
         "pos": {
           "x": 30,
           "y": 20,
@@ -158,13 +158,14 @@
           "h": 540
         },
         "options": {
+          "name": "xcp_large_a2l",
           "params": {
-            "a2lFile": "4520D30S.a2l"
+            "edit-index": "c3ea2c40-9b70-4d22-b34e-a5d43617e002"
           }
         },
         "title": "a2l",
         "label": "A2L Viewer",
-        "id": "a2l",
+        "id": "c3ea2c40-9b70-4d22-b34e-a5d43617e002_a2l",
         "hide": false
       },
       "trace": {

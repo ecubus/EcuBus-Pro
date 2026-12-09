@@ -19,10 +19,10 @@ Open the XCP configuration window from the menu bar via **Diagnostics → XCP**.
 
 ## A2L Viewer
 
-Open the A2L viewer from the menu bar via **Diagnostics → A2L Viewer** (or click **View** from an XCP connection).
+Open the A2L viewer from the **Diagnostics → A2L Viewer** dropdown by selecting any configured XCP connection (just like **Services** lists UDS testers), or click **View** from an XCP connection.
 
 - **High-Performance Rendering**: Parsed A2L ASTs stay cached in the main process (Rust N-API `a2lfile`), while the symbol table renders on an `e-virt-table` Canvas virtual grid with Rust-side filtering and pagination—handling 10,000+ symbol ECU A2L files smoothly.
-- **Flexible Sources**: Switch between any XCP connection that has an `a2lFile` configured, or click **Open A2L** to inspect any standalone `.a2l` file.
+- **Per-Instance Windows**: Each XCP connection opens its own `A2L Viewer` window tied to its configured `a2lFile`, automatically updating when the file path changes or when the connection is renamed.
 - **Search & Filter**: Filter by **Module**, symbol **Kind** (`Measurement`, `Characteristic`, `Axis`), **Group**, and substring search across names and descriptions.
 - **Symbol Detail & IF_DATA Info**: Click any row to inspect its address, extension, data type, byte order, bit mask, dimensions, limits, and `COMPU_METHOD` details (with one-click copy for symbol name and hex address). Click **Info** to inspect `IF_DATA XCP` CAN/UDP/TCP parameters, DAQ events, and non-fatal parser warnings.
 

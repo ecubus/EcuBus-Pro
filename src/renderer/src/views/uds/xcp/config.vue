@@ -162,12 +162,7 @@
           </el-button>
         </div>
       </el-form-item>
-      <el-alert
-        v-if="a2lSummaryText"
-        :type="a2lHasWarnings ? 'warning' : 'info'"
-        :closable="false"
-        style="margin-bottom: 12px"
-      >
+      <el-alert v-if="a2lSummaryText" type="info" :closable="false" style="margin-bottom: 12px">
         <pre class="probe-detail">{{ a2lSummaryText }}</pre>
       </el-alert>
 
@@ -240,7 +235,6 @@ const busy = ref(false)
 const a2lBusy = ref(false)
 const resultText = ref('')
 const a2lSummaryText = ref('')
-const a2lHasWarnings = ref(false)
 const hasValidationError = ref(false)
 
 let isLoading = false
@@ -520,13 +514,9 @@ function formatA2lPreview(preview: A2lParsePreview): string {
         events: mod.eventCount
       })}`
   )
-  const lines = [
-    [summary.projectName, version].filter(Boolean).join('  '),
-    ...moduleLines,
-    summary.warnings.length
-      ? i18next.t('uds.xcp.a2l.warnings', { count: summary.warnings.length })
-      : ''
-  ].filter(Boolean)
+  const lines = [[summary.projectName, version].filter(Boolean).join('  '), ...moduleLines].filter(
+    Boolean
+  )
   return lines.join('\n')
 }
 
@@ -550,9 +540,11 @@ async function browseA2l() {
 }
 
 function openA2lViewer() {
-  const filePath = data.value.a2lFile?.trim()
-  if (!filePath || !layout) return
-  layout.addWin('a2l', 'a2l', { params: { a2lFile: filePath } })
+  if (!data.value.a2lFile?.trim() || !layout) return
+  layout.addWin('a2l', `${data.value.id}_a2l`, {
+    name: data.value.name,
+    params: { 'edit-index': data.value.id }
+  })
 }
 
 async function parseA2l() {
@@ -561,7 +553,6 @@ async function parseA2l() {
   const token = ++a2lToken
   a2lBusy.value = true
   a2lSummaryText.value = ''
-  a2lHasWarnings.value = false
   try {
     const preview = (await window.electron.ipcRenderer.invoke('ipc-xcp-parse-a2l', {
       filePath,
@@ -583,7 +574,6 @@ async function parseA2l() {
         data.value.daqEvent = data.value.daqEvents[0].channel
       }
     }
-    a2lHasWarnings.value = preview.summary.warnings.length > 0
     a2lSummaryText.value = formatA2lPreview(preview)
   } catch (err) {
     if (unmounted || token !== a2lToken) return
@@ -607,7 +597,6 @@ function loadConnection(id: string) {
   a2lBusy.value = false
   resultText.value = ''
   a2lSummaryText.value = ''
-  a2lHasWarnings.value = false
   hasValidationError.value = false
 
   const saved = db.xcp?.[id]
@@ -704,7 +693,6 @@ watch(
     if (isLoading) return
     if (!val || !val.trim()) {
       a2lSummaryText.value = ''
-      a2lHasWarnings.value = false
     }
   }
 )

@@ -2,29 +2,10 @@
   <div class="a2l-viewer" :style="{ width: w + 'px', height: h + 'px' }">
     <div class="toolbar">
       <el-select
-        v-model="selectedSource"
-        size="small"
-        style="width: 220px"
-        :placeholder="i18next.t('uds.xcp.viewer.selectSource')"
-        @change="onSourceChange"
-      >
-        <el-option
-          v-for="src in sourceOptions"
-          :key="src.value"
-          :label="src.label"
-          :value="src.value"
-        />
-      </el-select>
-
-      <el-button size="small" @click="browseFile">
-        {{ i18next.t('uds.xcp.viewer.openFile') }}
-      </el-button>
-
-      <el-select
         v-if="moduleOptions.length > 0"
         v-model="selectedModule"
         size="small"
-        style="width: 150px"
+        style="width: 170px"
         :placeholder="i18next.t('uds.xcp.viewer.module')"
         @change="onModuleChange"
       >
@@ -42,18 +23,13 @@
 
       <el-button size="small" :disabled="!preview" @click="showInfoDialog = true">
         {{ i18next.t('uds.xcp.viewer.info') }}
-        <el-tag
-          v-if="preview && preview.summary.warnings.length > 0"
-          type="warning"
-          size="small"
-          style="margin-left: 4px"
-        >
-          {{ preview.summary.warnings.length }}
-        </el-tag>
       </el-button>
 
       <span v-if="activeFilePath" class="file-path" :title="activeFilePath">
         {{ activeFilePath }}
+      </span>
+      <span v-else class="file-path">
+        {{ i18next.t('uds.xcp.viewer.noA2lConfigured') }}
       </span>
     </div>
 
@@ -320,6 +296,7 @@ const props = defineProps<{
   height: number
   width: number
   id?: string
+  editIndex?: string
   a2lFile?: string
 }>()
 
@@ -335,8 +312,6 @@ const DETAIL_DEFAULT_HEIGHT = 175
 const PAGE_SIZE = 5000
 
 const tableContainerRef = ref<HTMLElement | null>(null)
-const selectedSource = ref('')
-const customFilePath = ref('')
 const selectedModule = ref('')
 const searchQuery = ref('')
 const kindFilter = ref<'all' | 'measurement' | 'characteristic' | 'axis'>('all')
@@ -360,35 +335,10 @@ let symbolToken = 0
 let unmounted = false
 
 const activeFilePath = computed(() => {
-  if (selectedSource.value.startsWith('xcp:')) {
-    const connId = selectedSource.value.slice(4)
-    return db.xcp?.[connId]?.a2lFile?.trim() || ''
+  if (props.editIndex) {
+    return db.xcp?.[props.editIndex]?.a2lFile?.trim() || ''
   }
-  if (selectedSource.value.startsWith('file:')) {
-    return selectedSource.value.slice(5)
-  }
-  return customFilePath.value.trim()
-})
-
-const sourceOptions = computed(() => {
-  const options: { label: string; value: string }[] = []
-  for (const conn of Object.values(db.xcp ?? {})) {
-    if (conn.a2lFile?.trim()) {
-      const base = conn.a2lFile.split(/[\\/]/).pop() || conn.a2lFile
-      options.push({
-        label: `${conn.name} (${base})`,
-        value: `xcp:${conn.id}`
-      })
-    }
-  }
-  if (customFilePath.value.trim()) {
-    const base = customFilePath.value.split(/[\\/]/).pop() || customFilePath.value
-    options.push({
-      label: base,
-      value: `file:${customFilePath.value}`
-    })
-  }
-  return options
+  return props.a2lFile?.trim() || ''
 })
 
 const moduleOptions = computed(() => preview.value?.summary.modules.map((m) => m.name) ?? [])
@@ -607,10 +557,6 @@ function resetPageAndQuery() {
   querySymbols()
 }
 
-function onSourceChange() {
-  loadA2lFile(activeFilePath.value)
-}
-
 async function onModuleChange() {
   const filePath = activeFilePath.value
   if (!filePath) return
@@ -648,44 +594,6 @@ function reloadCurrentFile() {
   loadA2lFile(activeFilePath.value)
 }
 
-async function browseFile() {
-  const r = await window.electron.ipcRenderer.invoke('ipc-show-open-dialog', {
-    defaultPath: project.projectInfo.path || undefined,
-    title: i18next.t('uds.xcp.dialogs.selectA2lTitle'),
-    properties: ['openFile'],
-    filters: [
-      { name: i18next.t('uds.xcp.dialogs.a2lFiles'), extensions: ['a2l', 'A2L'] },
-      { name: i18next.t('uds.xcp.dialogs.allFiles'), extensions: ['*'] }
-    ]
-  })
-  const file = r?.filePaths?.[0]
-  if (!file) return
-  const rel = project.projectInfo.path ? window.path.relative(project.projectInfo.path, file) : file
-  customFilePath.value = rel
-  selectedSource.value = `file:${rel}`
-  await loadA2lFile(rel)
-}
-
-function initSourceFromPropsOrProject(initialFile?: string) {
-  const target = initialFile?.trim()
-  if (target) {
-    const matched = Object.values(db.xcp ?? {}).find((c) => c.a2lFile?.trim() === target)
-    if (matched) {
-      selectedSource.value = `xcp:${matched.id}`
-    } else {
-      customFilePath.value = target
-      selectedSource.value = `file:${target}`
-    }
-    loadA2lFile(target)
-    return
-  }
-  const firstWithA2l = Object.values(db.xcp ?? {}).find((c) => c.a2lFile?.trim())
-  if (firstWithA2l?.a2lFile) {
-    selectedSource.value = `xcp:${firstWithA2l.id}`
-    loadA2lFile(firstWithA2l.a2lFile)
-  }
-}
-
 watch(searchQuery, () => {
   if (searchTimer) clearTimeout(searchTimer)
   searchTimer = setTimeout(() => {
@@ -700,14 +608,9 @@ watch([tableWidth, tableHeight], () => {
   })
 })
 
-watch(
-  () => props.a2lFile,
-  (nextFile) => {
-    if (nextFile && nextFile.trim() && nextFile.trim() !== activeFilePath.value) {
-      initSourceFromPropsOrProject(nextFile)
-    }
-  }
-)
+watch(activeFilePath, (nextFile) => {
+  loadA2lFile(nextFile)
+})
 
 onMounted(() => {
   if (tableContainerRef.value) {
@@ -757,7 +660,7 @@ onMounted(() => {
     })
   }
 
-  initSourceFromPropsOrProject(props.a2lFile)
+  loadA2lFile(activeFilePath.value)
 })
 
 onUnmounted(() => {

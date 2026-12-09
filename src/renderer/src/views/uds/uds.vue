@@ -674,6 +674,26 @@ const SequenceDropdown = {
       ])
   }
 }
+
+const A2lDropdown = {
+  setup() {
+    return () => {
+      const entries = Object.entries(dataBase.xcp ?? {})
+      return h(ElDropdownMenu, { size: 'small' }, () => [
+        ...entries.map(([key, item]) =>
+          h(ElDropdownItem, { key, command: key }, () => item.name)
+        ),
+        ...(entries.length === 0
+          ? [
+              h(ElDropdownItem, { disabled: true }, () =>
+                i18next.t('uds.dropdowns.a2l.noXcp')
+              )
+            ]
+          : [])
+      ])
+    }
+  }
+}
 const fileExtMap = {
   lin: ['ldf'],
   can: ['dbc', 'arxml'],
@@ -1068,11 +1088,12 @@ const baseTabsConfig = computed<TabConfig[]>(() => [
         onClick: () => handleSelect(['xcp'])
       },
       {
-        type: 'button',
+        type: 'dropdown',
         label: 'A2L Viewer',
         labelKey: 'uds.toolbar.a2l',
         icon: a2lIcon,
-        onClick: () => handleSelect(['a2l'])
+        onCommand: openA2l,
+        dropdownContent: A2lDropdown
       },
       {
         type: 'dropdown',
@@ -1265,6 +1286,16 @@ function openService(testerIndex: string) {
     name: dataBase.tester[testerIndex].name,
     params: {
       'edit-index': testerIndex
+    }
+  })
+}
+function openA2l(xcpIndex: string) {
+  const item = dataBase.xcp?.[xcpIndex]
+  if (!item) return
+  layoutMaster.addWin('a2l', `${xcpIndex}_a2l`, {
+    name: item.name,
+    params: {
+      'edit-index': xcpIndex
     }
   })
 }

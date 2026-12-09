@@ -15,6 +15,8 @@ EcuBus-Pro 包含一个 ASAM MCD-1 XCP 主站，用于通过 **CAN / CAN-FD**、
    - 点击 **View** 可直接在 **A2L Viewer** 窗口中打开该文件。
 5. 使用 **连接并读取事件** 发送 `CONNECT`、读取从站属性（`MAX_CTO`、`MAX_DTO`、字节序、地址粒度、资源），并查询实时 DAQ 事件通道（`GET_DAQ_EVENT_INFO`）。
 
+![XCP 配置与 A2L 预览](../../../media/um/xcp/xcp-config-a2l.png)
+
 ## A2L 查看窗口（A2L Viewer）
 
 通过菜单栏中的 **诊断 → A2L Viewer** 打开（或在 XCP 配置窗口点击 **View** 直达）。
@@ -23,6 +25,10 @@ EcuBus-Pro 包含一个 ASAM MCD-1 XCP 主站，用于通过 **CAN / CAN-FD**、
 - **多数据源切换**：支持在当前工程所有配置了 `a2lFile` 的 XCP 连接间快速切换，也支持点击 **Open A2L** 直接浏览任意独立 `.a2l` 文件。
 - **多维检索**：支持切换 **Module**、按类型（`Measurement` / `Characteristic` / `Axis`）筛选、按 **Group** 筛选及名称/描述模糊搜索。
 - **符号详情与 IF_DATA 信息**：点击表格任意行即可在底部面板查看地址、地址扩展、数据类型、字节序、BitMask、数组维度、上下限与 `COMPU_METHOD` 详情（支持一键复制符号名与十六进制地址）；点击 **Info** 可查看 `IF_DATA XCP` 的 CAN/UDP/TCP 参数、DAQ 事件表与解析警告。
+
+![A2L 查看器渲染 12,387 个符号](../../../media/um/xcp/a2l-viewer.png)
+
+![A2L 文件与 XCP IF_DATA 信息](../../../media/um/xcp/a2l-viewer-info.png)
 
 ## 支持的传输层
 
@@ -155,3 +161,5 @@ Util.Init(async () => {
 ## 示例工程
 
 内置示例 **XCP + A2L 示例**（`resources/examples/xcp/`）包含零硬件可运行的仿真 XCP-on-CAN 从站（`SIMULATE_0`）、标准 `ASAP2_Demo_V161.a2l` 以及包含 12,387 个符号的大型车规 ECU A2L（`4520D30S.a2l`），开箱即可体验 XCP 通信与 A2L 查看器。
+
+![XCP + A2L 示例运行效果](../../../media/um/xcp/xcp-demo-run.png)

@@ -15,6 +15,8 @@ Open the XCP configuration window from the menu bar via **Diagnostics → XCP**.
    - Click **View** to open the file directly in **A2L Viewer**.
 5. Use **Connect & Read Events** to send `CONNECT`, read slave properties (`MAX_CTO`, `MAX_DTO`, byte order, address granularity, resources), and query live DAQ event channels (`GET_DAQ_EVENT_INFO`).
 
+![XCP Configuration with A2L](../../../media/um/xcp/xcp-config-a2l.png)
+
 ## A2L Viewer
 
 Open the A2L viewer from the menu bar via **Diagnostics → A2L Viewer** (or click **View** from an XCP connection).
@@ -23,6 +25,10 @@ Open the A2L viewer from the menu bar via **Diagnostics → A2L Viewer** (or cli
 - **Flexible Sources**: Switch between any XCP connection that has an `a2lFile` configured, or click **Open A2L** to inspect any standalone `.a2l` file.
 - **Search & Filter**: Filter by **Module**, symbol **Kind** (`Measurement`, `Characteristic`, `Axis`), **Group**, and substring search across names and descriptions.
 - **Symbol Detail & IF_DATA Info**: Click any row to inspect its address, extension, data type, byte order, bit mask, dimensions, limits, and `COMPU_METHOD` details (with one-click copy for symbol name and hex address). Click **Info** to inspect `IF_DATA XCP` CAN/UDP/TCP parameters, DAQ events, and non-fatal parser warnings.
+
+![A2L Viewer Rendering 12,387 Symbols](../../../media/um/xcp/a2l-viewer.png)
+
+![A2L File and XCP IF_DATA Info](../../../media/um/xcp/a2l-viewer-info.png)
 
 ## Supported Transports
 
@@ -151,3 +157,5 @@ Util.Init(async () => {
 ## Example Project
 
 See the built-in **XCP + A2L Demo** example (`resources/examples/xcp/`) for a complete runnable project using a simulated XCP-on-CAN slave (`SIMULATE_0`), `ASAP2_Demo_V161.a2l`, and a 12,387-symbol ECU A2L file (`4520D30S.a2l`).
+
+![XCP + A2L Demo Execution in Trace and Message](../../../media/um/xcp/xcp-demo-run.png)

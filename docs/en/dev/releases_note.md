@@ -1,5 +1,24 @@
 # EcuBus-Pro Release Notes
 
+## 0.8.70
+Changes since v0.8.69:
+
+* feat(xcp): add Rust N-API A2L parser, viewer, worker API, and example ([#503](https://github.com/ecubus/EcuBus-Pro/pull/503))
+* fix(vector): detect LIN and CAN piggybacks via active bus capabilities ([#501](https://github.com/ecubus/EcuBus-Pro/pull/501)) ([#502](https://github.com/ecubus/EcuBus-Pro/pull/502))
+* feat(attach): shared-session attach mode — AI joins the running GUI session ([#500](https://github.com/ecubus/EcuBus-Pro/pull/500))
+* feat(mcp): add MCP server for AI-driven ECU testing ([#499](https://github.com/ecubus/EcuBus-Pro/pull/499))
+* fix build
+* feat(cli): enhance build process and logging for project scripts
+* fix(build): give planned test nodes a required children array
+* fix(cli): share test selection and serial open with the GUI
+* feat(xcp): add XCP master, XCPlite coverage, and a connection UI ([#432](https://github.com/ecubus/EcuBus-Pro/pull/432))
+* fix(panel): align marquee with drag coordinates ([#496](https://github.com/ecubus/EcuBus-Pro/pull/496))
+* feat(can): added the CSS Electronics CANsub device ([#495](https://github.com/ecubus/EcuBus-Pro/pull/495))
+* docs(lincable): add Tindie link to international purchase options ([#494](https://github.com/ecubus/EcuBus-Pro/pull/494))
+* fix(log): await full async flush of all loggers on globalStop and test stop
+* feat(ostrace): enhance OS trace parsing, timeline overview, and timing analysis
+* feat(worker): add ASC/BLF log recording API and fix test lifecycle hooks
+
 ## 0.8.69
 Changes since v0.8.68:
 

@@ -1,6 +1,7 @@
 const path = require('path');
 const webpack = require('webpack');
 const fs=require('fs');
+const { builtinModules } = require('module');
 const { rollup } = require('rollup');
 const nodeResolve = require('@rollup/plugin-node-resolve');
 const dts = require('rollup-plugin-dts').default;
@@ -14,9 +15,12 @@ async function bundleDts(
       // 创建 bundle
       const bundle = await rollup({
         input,
+        // keep Node.js built-ins external, else 'events' resolves to the npm polyfill
+        external: [...builtinModules, /^node:/],
         plugins: [
           nodeResolve(),
-          dts()
+          // inline the types of npm packages (canopen)
+          dts({ respectExternal: true })
         ]
       });
   
@@ -62,20 +66,14 @@ class MyCustomPlugin {
 
        
 
-        // Copy canopen .d.ts files to dist so rollup can resolve them
-        const canopenSrcDir = path.resolve(__dirname,'src/main/worker/canopen')
-        const canopenDistDir = path.resolve(__dirname,'dist/src/main/worker/canopen')
-        fs.cpSync(canopenSrcDir, canopenDistDir, {
-          recursive: true,
-          filter: (src) => fs.statSync(src).isDirectory() || src.endsWith('.d.ts')
-        })
-
         // merge worker typings into one worker.d.ts
         const workerDtsEntry = path.resolve(__dirname,'dist','src/main/worker','index.d.ts')
         const workerBundledDts = path.resolve(__dirname,'dist','src/main/worker','index.bundled.d.ts')
         
         await bundleDts(workerDtsEntry,workerBundledDts)
         let content=fs.readFileSync(workerBundledDts,'utf-8')
+        // content becomes a Handlebars template: escape the "{{" of JSDoc types like {{a: number}}
+        content=content.replace(/(?<!\{)\{\{(?!\{)/g,'\\{{')
         const globalDtsPath = path.resolve(__dirname,'src','main','worker','global.d.ts')
         if(fs.existsSync(globalDtsPath) && !content.includes('declare global {')){
             let globalContent = fs.readFileSync(globalDtsPath,'utf-8')

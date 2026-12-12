@@ -26,7 +26,7 @@ Each script wires the stack to the bus with `Util.OnCan` → `device.receive(...
 
 1. Adds object `0x2000` (8-bit unsigned test value) and `0x2001` (motor speed, `0-100`).
 2. Declares a **transmit PDO** with `transmissionType: 254` (send when mapped value changes), COB-ID `0x180`, payload from `0x2000` + `0x2001`.
-3. Calls `device.start()` and `device.nmt.startNode()` so the device is operational.
+3. Calls `device.start()` and `device.nmt.sendInternalCommand(canopen.NmtCommand.ENTER_OPERATIONAL)` so the device is operational.
 4. Every 100 ms increments `0x2000` three times (`1 -> 2 -> 3`), which triggers TPDO sends.
 5. Speed (`0x2001`) is controlled by panel variables:
    - `MotorSpeedPlus`: increment speed by 1 (clamped to `100`)
@@ -36,7 +36,7 @@ Each script wires the stack to the bus with `Util.OnCan` → `device.receive(...
 ## Consumer (`pdo_consumer.ts`)
 
 1. Adds `0x2000` and `0x2001` and a **receive PDO** on COB-ID `0x180` mapped to both objects.
-2. After `start()` / `startNode()`, listens with `device.pdo.on('pdo', ...)` and logs COB-ID and each mapped object’s value.
+2. After `start()` / `sendInternalCommand()`, listens with `device.pdo.on('pdo', ...)` and logs COB-ID and each mapped object’s value.
 3. When object `0x2001` is received, it writes the value to global variable `MotorSpeed` via `setVar("MotorSpeed", value)`.
 
 ## How to run

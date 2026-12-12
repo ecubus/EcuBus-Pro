@@ -13,7 +13,7 @@ export * from '../worker/cantp'
 export * from '../worker/crc'
 export * from '../worker/cryptoExt'
 export * from '../worker/utli'
-export * as canopen from 'canopen'
+export * as canopen from '../worker/canopen'
 
 type ServiceMap = {
   [key: string]: any

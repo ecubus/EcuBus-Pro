@@ -54,4 +54,4 @@ export * from './utli'
  * @module canopen
  * @category canopen
  */
-export * as canopen from 'canopen'
+export * as canopen from './canopen'

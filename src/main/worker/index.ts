@@ -49,7 +49,7 @@ export * from './utli'
  * CANopen API (nested namespace to avoid symbol collisions with the flat UDS worker surface).
  *
  * @remarks
- * Implemented under `worker/canopen/`; types may ship as `index.d.ts` next to the runtime `index.js`.
+ * Re-exports the `canopen` npm package (node-canopen), which ships its own types.
  *
  * @module canopen
  * @category canopen

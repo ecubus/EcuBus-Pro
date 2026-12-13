@@ -1187,14 +1187,14 @@ watchEffect(() => {
     //check log
     for (const from of Object.keys(dataBase.logs)) {
       for (const to of Object.keys(dataBase.devices)) {
-        if (dataBase.logs[from].channel.indexOf(to) == -1) {
+        if (!dataBase.logs[from].channel?.includes(to)) {
           udsView.removeLink(to, from)
         }
       }
     }
     //add new link
     for (const key of Object.keys(dataBase.logs)) {
-      for (const to of dataBase.logs[key].channel) {
+      for (const to of dataBase.logs[key].channel ?? []) {
         if (dataBase.devices[to]) {
           udsView.addLink(to, key)
         }
@@ -1326,15 +1326,9 @@ function buildView() {
   //add log
   for (const key of Object.keys(dataBase.logs)) {
     udsView.addLog(key, dataBase.logs[key])
-    //check devices if device is not in the list remove it
-    const ff = dataBase.logs[key].channel.filter((v) => {
-      return dataBase.devices[v] != undefined
-    })
-    if (ff.length != dataBase.logs[key].channel.length) {
-      dataBase.logs[key].channel = ff
-    }
-    for (const to of dataBase.logs[key].channel) {
-      udsView.addLink(to, key)
+    // Keep stale assignments visible for validation and explicit removal in the editor.
+    for (const to of dataBase.logs[key].channel ?? []) {
+      if (dataBase.devices[to]) udsView.addLink(to, key)
     }
   }
   //add replay

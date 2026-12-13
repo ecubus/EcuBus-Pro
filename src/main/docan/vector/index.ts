@@ -3,13 +3,13 @@ import {
   CAN_ID_TYPE,
   CanMsgType,
   CAN_ERROR_ID,
-  getLenByDlc,
   CanBaseInfo,
   CanDevice,
   getTsUs,
   CanMessage,
   getDlcByLen
 } from '../../share/can'
+import { canDlc2Len } from '../../share/asc'
 import { EventEmitter } from 'events'
 import { cloneDeep, set } from 'lodash'
 import { addrToId, CanError } from '../../share/can'
@@ -21,9 +21,21 @@ import { CanBase } from '../base'
 
 interface CANFrame {
   canId: number
+  dlc: number
   msgType: CanMsgType
   data: Buffer
   isEcho: boolean
+}
+
+function readPayload(pointer: unknown, dlc: number, canfd: boolean, remote: boolean): Buffer {
+  const data = Buffer.alloc(remote ? 0 : canDlc2Len(dlc, canfd))
+  if (data.length > 0) {
+    const bytes = VECTOR.UINT8ARRAY.frompointer(pointer)
+    for (let i = 0; i < data.length; i++) {
+      data[i] = bytes.getitem(i)
+    }
+  }
+  return data
 }
 
 //export导出类ZLG_CAN，extends继承类CanBase
@@ -187,11 +199,7 @@ export class VECTOR_CAN extends CanBase {
       fdParams.sjwDbr = info.bitratefd.sjw
       fdParams.options = 0 // 可选：启用 ISO 标准帧格式
 
-      xlStatus = VECTOR.xlCanFdSetConfiguration(
-        this.PortHandle.value(),
-        this.channelMask,
-        fdParams
-      )
+      xlStatus = VECTOR.xlCanFdSetConfiguration(this.PortHandle.value(), this.channelMask, fdParams)
       if (xlStatus !== 0) {
         throw new Error(this.getError(xlStatus))
       }
@@ -333,6 +341,7 @@ export class VECTOR_CAN extends CanBase {
           device: this.info.name,
           dir: 'OUT',
           id: frame.canId,
+          dlc: frame.dlc,
           data: frame.data,
           ts: ts,
           msgType: frame.msgType,
@@ -348,6 +357,7 @@ export class VECTOR_CAN extends CanBase {
           const message: CanMessage = {
             dir: 'OUT',
             id: frame.canId,
+            dlc: frame.dlc,
             data: frame.data,
             ts: ts,
             msgType: frame.msgType,
@@ -366,6 +376,7 @@ export class VECTOR_CAN extends CanBase {
         device: this.info.name,
         dir: 'IN',
         id: frame.canId,
+        dlc: frame.dlc,
         data: frame.data,
         ts: ts,
         msgType: frame.msgType,
@@ -397,13 +408,6 @@ export class VECTOR_CAN extends CanBase {
           if (frame.tag == 1) {
             const msg = frame.tagData.msg
 
-            const id = msg.id
-            const data = Buffer.alloc(msg.dlc)
-            const b = VECTOR.UINT8ARRAY.frompointer(msg.data)
-            for (let j = 0; j < msg.dlc; j++) {
-              data[j] = b.getitem(j)
-            }
-            //
             if (msg.flags & (0x4 | 0x1 | 0x2)) {
               //error
               this.log.error(this.toRelativeTs(frame.timeStamp / 1000), 'bus error')
@@ -411,15 +415,18 @@ export class VECTOR_CAN extends CanBase {
               break
             }
 
+            const { id, dlc } = msg
+            const remote = (msg.flags & 0x10) !== 0
             const jsFrame: CANFrame = {
               canId: id & 0x1fffffff,
+              dlc,
               msgType: {
                 idType: id & 0x80000000 ? CAN_ID_TYPE.EXTENDED : CAN_ID_TYPE.STANDARD,
                 brs: false,
                 canfd: false,
-                remote: msg.flags & 0x10 ? true : false
+                remote
               },
-              data: data,
+              data: readPayload(msg.data, dlc, false, remote),
               isEcho: msg.flags & 0x40 ? true : false
             }
             this._read(jsFrame, frame.timeStamp / 1000)
@@ -454,24 +461,25 @@ export class VECTOR_CAN extends CanBase {
     // convert to us
     const ts = frame.timeStampSync / 1000
     if (frame.tag == 0x0404 || frame.tag == 0x0400) {
-      const f = frame.tagData.canRxOkMsg
-      const id = f.canId
-      const data = Buffer.alloc(getLenByDlc(f.dlc, true))
-      const b = VECTOR.UINT8ARRAY.frompointer(f.data)
-      for (let j = 0; j < data.length; j++) {
-        data[j] = b.getitem(j)
-      }
+      const isEcho = frame.tag === 0x0404
+      const f = isEcho ? frame.tagData.canTxOkMsg : frame.tagData.canRxOkMsg
+      const { canId: id, dlc, msgFlags } = f
+      // An FD port can also deliver classic CAN frames.
+      const canfd = (msgFlags & 0x01) !== 0
+      const remote = (msgFlags & 0x10) !== 0
 
       const jsFrame: CANFrame = {
         canId: id & 0x1fffffff,
+        dlc,
         msgType: {
           idType: id & 0x80000000 ? CAN_ID_TYPE.EXTENDED : CAN_ID_TYPE.STANDARD,
-          brs: f.msgFlags & 0x02 ? true : false,
-          canfd: f.msgFlags & 0x01 ? true : false,
-          remote: f.msgFlags & 0x10 ? true : false
+          brs: canfd && (msgFlags & 0x02) !== 0,
+          esi: canfd && (msgFlags & 0x04) !== 0,
+          canfd,
+          remote
         },
-        data: data,
-        isEcho: frame.tag == 0x0404 ? true : false
+        data: readPayload(f.data, dlc, canfd, remote),
+        isEcho
       }
 
       this._read(jsFrame, ts) //读取解析后的报文

@@ -1756,6 +1756,7 @@ ipcMain.handle(
     totalFrames: number
     channels: number[]
     measurementStartTimeMs: number
+    skippedSymbolicFrames: number
   }> => {
     const ext = path.extname(filePath).toLowerCase()
     let reader: ReplayReader
@@ -1794,13 +1795,20 @@ ipcMain.handle(
     }
 
     const measurementStartTimeMs = reader.measurementStartTimeMs ?? 0
+    const skippedSymbolicFrames = reader.skippedSymbolicFrames ?? 0
     reader.close()
 
     const sessionId = `trace-${++traceSessionCounter}`
     const channels = Array.from(channelSet).sort((a, b) => a - b)
     traceFileSessions.set(sessionId, { frames, channels, measurementStartTimeMs })
 
-    return { sessionId, totalFrames: frames.length, channels, measurementStartTimeMs }
+    return {
+      sessionId,
+      totalFrames: frames.length,
+      channels,
+      measurementStartTimeMs,
+      skippedSymbolicFrames
+    }
   }
 )
 

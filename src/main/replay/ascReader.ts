@@ -105,8 +105,10 @@ export class AscTransform extends Transform {
   bytesRead = 0
   /** Measurement start time from file header (ms since epoch, UTC) */
   measurementStartTimeMs = 0
-  /** Number base from the `base hex|dec` header */
-  private base = 16
+  /** Classic CAN records with a symbolic name but no usable numeric ID. */
+  skippedSymbolicFrames = 0
+  /** The file base applies to classic CAN identifiers and data bytes only. */
+  private base: 10 | 16 = 16
   /** `timestamps relative`: each timestamp is relative to the preceding event */
   private relative = false
   private lastTs = 0
@@ -245,26 +247,34 @@ export class AscTransform extends Transform {
     return null
   }
 
-  private parseId(text: string): { id: number; extended: boolean } | null {
+  private parseId(text: string, base: 10 | 16): { id: number; extended: boolean } | null {
     const extended = /x$/i.test(text)
     const digits = extended ? text.slice(0, -1) : text
-    const valid = this.base === 16 ? /^[0-9a-f]+$/i : /^\d+$/
+    const valid = base === 16 ? /^[0-9a-f]+$/i : /^\d+$/
     if (!valid.test(digits)) return null
-    return { id: parseInt(digits, this.base), extended }
+    return { id: parseInt(digits, base), extended }
   }
 
-  private parseNumber(text: string | undefined, line: string): number {
-    const valid = this.base === 16 ? /^[0-9a-f]{1,2}$/i : /^\d{1,3}$/
-    if (text === undefined || !valid.test(text)) {
+  private parseDlc(text: string, line: string): number {
+    if (!/^0?[0-9a-f]$/i.test(text)) {
       throw new Error(`Invalid ASC line: ${line}`)
     }
-    return parseInt(text, this.base)
+    return parseInt(text, 16)
   }
 
-  private parseData(tokens: string[], start: number, count: number, line: string): Buffer {
+  private parseData(
+    tokens: string[],
+    start: number,
+    count: number,
+    base: 10 | 16,
+    line: string
+  ): Buffer {
+    const valid = base === 16 ? /^[0-9a-f]{1,2}$/i : /^\d{1,3}$/
     const data = Buffer.alloc(count)
     for (let i = 0; i < count; i++) {
-      const value = this.parseNumber(tokens[start + i], line)
+      const text = tokens[start + i]
+      if (!valid.test(text)) throw new Error(`Invalid ASC line: ${line}`)
+      const value = parseInt(text, base)
       if (value > 0xff) throw new Error(`Invalid ASC line: ${line}`)
       data[i] = value
     }
@@ -278,20 +288,28 @@ export class AscTransform extends Transform {
     ts: number,
     line: string
   ): ReplayCanFrame | null {
-    const arbId = this.parseId(tokens[2])
-    if (!arbId) return null
+    let arbId = this.parseId(tokens[2], this.base)
+    if (!arbId) {
+      // Vector can replace the primary ID with a name and append a decimal ID.
+      const suffix = /\sID\s*=\s*(\d+x?)$/i.exec(line)
+      arbId = suffix && this.parseId(suffix[1], 10)
+      if (!arbId || arbId.id > (arbId.extended ? 0x1fffffff : 0x7ff)) {
+        this.skippedSymbolicFrames++
+        return null
+      }
+    }
     const remote = tokens[4].toLowerCase() === 'r'
 
     let dlc = 0
     let data: Buffer = Buffer.alloc(0)
     if (remote) {
       // Remote frames written before v8.5 carry no DLC
-      if (tokens[5] !== undefined && tokens[5] !== 'Length') {
-        dlc = this.parseNumber(tokens[5], line)
+      if (tokens[5] !== undefined && !/^(Length|ID)(=|$)/i.test(tokens[5])) {
+        dlc = this.parseDlc(tokens[5], line)
       }
     } else {
-      dlc = this.parseNumber(tokens[5], line)
-      data = this.parseData(tokens, 6, Math.min(dlc, 8), line)
+      dlc = this.parseDlc(tokens[5], line)
+      data = this.parseData(tokens, 6, Math.min(dlc, 8), this.base, line)
     }
 
     return {
@@ -340,10 +358,10 @@ export class AscTransform extends Transform {
       if (!isFdFieldStart(tokens, i)) return null
       brs = tokens[i] === '1'
       esi = tokens[i + 1] === '1'
-      dlc = this.parseNumber(tokens[i + 2], line)
+      dlc = this.parseDlc(tokens[i + 2], line)
       const dataLength = parseInt(tokens[i + 3], 10)
       if (dataLength > 64) throw new Error(`Invalid ASC line: ${line}`)
-      data = this.parseData(tokens, i + 4, dataLength, line)
+      data = this.parseData(tokens, i + 4, dataLength, 16, line)
       const flagsText = tokens[i + 4 + dataLength + 2]
       if (flagsText !== undefined && /^[0-9a-f]+$/i.test(flagsText)) {
         const flags = parseInt(flagsText, 16)
@@ -356,17 +374,17 @@ export class AscTransform extends Transform {
       brs = tokens[5] === '1'
       esi = tokens[6] === '1'
       remote = tokens[7]?.toLowerCase() === 'r'
-      dlc = this.parseNumber(tokens[8], line)
+      dlc = this.parseDlc(tokens[8], line)
       if (!remote) {
         const dataLength = parseInt(tokens[9], 10)
         if (!(dataLength <= 64)) throw new Error(`Invalid ASC line: ${line}`)
-        data = this.parseData(tokens, 10, dataLength, line)
+        data = this.parseData(tokens, 10, dataLength, 16, line)
       }
     } else {
       return null
     }
 
-    const arbId = this.parseId(idText)
+    const arbId = this.parseId(idText, 16)
     if (!arbId) return null
 
     return {
@@ -408,6 +426,10 @@ export class AscReader implements ReplayReader {
 
   get measurementStartTimeMs(): number {
     return this.transform?.measurementStartTimeMs ?? 0
+  }
+
+  get skippedSymbolicFrames(): number {
+    return this.transform?.skippedSymbolicFrames ?? 0
   }
 
   private initStream(speedFactor: number): void {

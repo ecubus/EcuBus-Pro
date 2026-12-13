@@ -5,7 +5,8 @@ import path from 'path'
 import i18next from 'i18next'
 import translation from '../../resources/locales/en/translation.json'
 import { ReplayLOG } from '../../src/main/log'
-import { Replay, scanReplayLogChannels } from '../../src/main/replay'
+import { Replay, scanReplayLogChannels, type ReplayCanFrame } from '../../src/main/replay'
+import * as can from '../../src/main/share/can'
 import { writeBlfCanFrames } from '../../src/main/transport/blf'
 import type { CanBase } from '../../src/main/docan/base'
 import type { ReplayChannelMap, ReplayItem } from '../../src/preload/data'
@@ -37,7 +38,7 @@ async function waitUntilDone(replay: Replay): Promise<void> {
   throw new Error(`replay did not finish (state=${replay.getState()})`)
 }
 
-async function replayFile(channelMap: ReplayChannelMap[]) {
+async function replayFile(channelMap: ReplayChannelMap[], filePath = blfPath, repeatCount = 1) {
   const delivered: number[] = []
   const canBaseMap = new Map<string, CanBase>()
   canBaseMap.set('sim', {
@@ -52,16 +53,21 @@ async function replayFile(channelMap: ReplayChannelMap[]) {
   const config: ReplayItem = {
     id: 'replay-1',
     name: 'file-replay',
-    filePath: blfPath,
-    format: 'blf',
+    filePath,
+    format: filePath.endsWith('.asc') ? 'asc' : 'blf',
     channel: ['sim'],
     channelMap,
     mode: 'offline',
     speedFactor: 0,
-    repeatCount: 1,
+    repeatCount,
     useOriginalTime: false
   }
-  const replay = new Replay(
+  const state = await runReplay(config, canBaseMap)
+  return { state, delivered }
+}
+
+function createReplay(config: ReplayItem, canBaseMap: Map<string, CanBase>) {
+  return new Replay(
     config,
     { path: tempDir, name: 'replay-test' },
     canBaseMap,
@@ -71,10 +77,14 @@ async function replayFile(channelMap: ReplayChannelMap[]) {
     new Map(),
     new Map()
   )
+}
+
+async function runReplay(config: ReplayItem, canBaseMap: Map<string, CanBase>) {
+  const replay = createReplay(config, canBaseMap)
   try {
     replay.start()
     await waitUntilDone(replay)
-    return { state: replay.getState(), delivered }
+    return replay.getState()
   } finally {
     replay.close()
   }
@@ -111,6 +121,29 @@ afterAll(() => {
 })
 
 describe('replay channel map', () => {
+  it('reports missing numeric IDs on a full scan and warns only once across repeats', async () => {
+    const ascPath = path.join(tempDir, 'symbolic.asc')
+    const symbols = '0.001 1 Speed Rx d 1 02\n0.002 1 Status Tx r 2\n'
+    fs.writeFileSync(ascPath, symbols)
+    expect(await scanReplayLogChannels(ascPath, 'asc')).toEqual({
+      channels: [],
+      truncated: false,
+      scanned: 0,
+      skippedSymbolicFrames: 2
+    })
+
+    fs.appendFileSync(ascPath, '0.003 1 Engine Rx d 0 ID = 272\n0.004 1 123 Tx d 0\n')
+    expect(await scanReplayLogChannels(ascPath, 'asc', 1)).toEqual({
+      channels: [1],
+      truncated: true,
+      scanned: 2
+    })
+    const { delivered } = await replayFile([{ logChannel: 1, deviceIds: ['sim'] }], ascPath, 2)
+    expect(delivered).toEqual([272, 0x123, 272, 0x123])
+    expect(warnText()).toEqual([expect.stringMatching(/file-replay.*2 .*numeric CAN ID/)])
+    expect(replayWarn).toHaveBeenCalledOnce()
+  })
+
   it('drops every frame and warns once per missing channel when the map does not match', async () => {
     const { state, delivered } = await replayFile([{ logChannel: 1, deviceIds: ['sim'] }])
 
@@ -158,6 +191,134 @@ describe('replay channel map', () => {
     expect(capped.truncated).toBe(true)
     expect(capped.channels).toEqual([4])
     expect(capped.scanned).toBe(2)
+  })
+})
+
+describe('offline replay with multiple targets', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  it('isolates BLF payloads and refreshes DBC names when playback starts again', async () => {
+    const msg = { id: 0x56b, is_extended_frame: false, name: 'OldName' }
+    vi.stubGlobal('dataSet', { database: { can: { db: { messages: [msg] } } } })
+    const seen: ReplayCanFrame[] = []
+    const bases = new Map<string, CanBase>()
+    for (const id of ['A', 'B']) {
+      bases.set(id, {
+        info: { id, database: 'db' },
+        log: {
+          canBase(frame: ReplayCanFrame) {
+            if (id === 'A') {
+              frame.data[0] = 0xff
+              frame.msgType.idType = can.CAN_ID_TYPE.EXTENDED
+            } else if (frame.id === msg.id) {
+              seen.push(frame)
+            }
+          }
+        }
+      } as unknown as CanBase)
+    }
+    const replay = createReplay(
+      {
+        id: 'restart',
+        name: 'restart',
+        filePath: blfPath,
+        format: 'blf',
+        channel: ['A', 'B'],
+        channelMap: [4, 2].map((logChannel) => ({ logChannel, deviceIds: ['A', 'B'] })),
+        mode: 'offline',
+        speedFactor: 0
+      },
+      bases
+    )
+    try {
+      for (const name of ['OldName', 'NewName']) {
+        msg.name = name
+        replay.start()
+        await waitUntilDone(replay)
+        expect(replay.getState()).toBe('completed')
+      }
+      expect(seen.map((frame) => frame.name)).toEqual(['OldName', 'NewName'])
+      for (const frame of seen) {
+        expect(frame.data).toEqual(Buffer.from([0x11]))
+        expect(frame.msgType.idType).toBe(can.CAN_ID_TYPE.STANDARD)
+      }
+    } finally {
+      replay.close()
+    }
+  })
+
+  it.each([
+    { devices: ['A', 'B'], header: true, original: true },
+    { devices: ['B', 'A'], header: true, original: undefined },
+    { devices: ['A', 'B'], header: true, original: false },
+    { devices: ['A', 'B'], header: false, original: true }
+  ])('isolates time and DBC metadata for %o', async ({ devices, header, original }) => {
+    vi.spyOn(can, 'getTsUs').mockReturnValue(50_000)
+    const db = (name: string, id = 0x123) => ({
+      messages: [{ id, is_extended_frame: false, name }]
+    })
+    vi.stubGlobal('dataSet', {
+      database: { can: { A: db('Speed'), B: db('RPM'), miss: db('Other', 0x456) } }
+    })
+    const filePath = path.join(tempDir, 'multi.asc')
+    fs.writeFileSync(
+      filePath,
+      (header ? 'date Wed Apr 16 09:21:13.159 2014\n' : '') +
+        '0.100 1 123 Rx d 1 42\n0.120 1 ErrorFrame\n'
+    )
+    const targets = [...devices, 'miss', 'noDb']
+    const bases = new Map<string, CanBase>()
+    const snapshots: ReplayCanFrame[] = []
+    const retained: ReplayCanFrame[] = []
+    const errors: [string, number][] = []
+    for (const id of targets) {
+      bases.set(id, {
+        info: { id, database: id === 'noDb' ? undefined : id },
+        log: {
+          canBase(frame: ReplayCanFrame) {
+            snapshots.push({ ...frame })
+            retained.push(frame)
+          },
+          error(ts: number) {
+            errors.push([id, ts])
+          }
+        }
+      } as unknown as CanBase)
+    }
+    const state = await runReplay(
+      {
+        id: 'multi',
+        name: 'multiple targets',
+        filePath,
+        format: 'asc',
+        channel: targets,
+        channelMap: [{ logChannel: 1, deviceIds: targets }],
+        mode: 'offline',
+        speedFactor: 0,
+        repeatCount: 2,
+        useOriginalTime: original
+      },
+      bases
+    )
+    expect(state).toBe('completed')
+    const order = [...targets, ...targets]
+    const withTime = header && original !== false
+    const utc = new Date(2014, 3, 16, 9, 21, 13, 259).toISOString().slice(0, 23).replace('T', ' ')
+    expect(snapshots.map((f) => f.ts)).toEqual(order.map(() => 150_000))
+    expect(snapshots.map((f) => [f.originalTs, f.absTimeStr])).toEqual(
+      order.map(() => (withTime ? [100_000, utc] : [undefined, undefined]))
+    )
+    expect(snapshots.map((f) => [f.database, f.name])).toEqual(
+      order.map((id) =>
+        id === 'A' ? ['A', 'Speed'] : id === 'B' ? ['B', 'RPM'] : [undefined, undefined]
+      )
+    )
+    expect(new Set(retained).size).toBe(order.length)
+    expect(retained).toEqual(snapshots)
+    expect(errors).toEqual(order.map((id) => [id, 170_000]))
   })
 })
 

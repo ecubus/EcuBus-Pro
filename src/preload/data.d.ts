@@ -231,6 +231,7 @@ export type ReplayLogChannelScan = {
   channels: number[]
   truncated: boolean
   scanned: number
+  skippedSymbolicFrames?: number
 }
 
 export type ReplayItem = {

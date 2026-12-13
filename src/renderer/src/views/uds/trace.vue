@@ -748,6 +748,9 @@ function CanMsgType2Str(msgType: CanMsgType) {
   if (msgType.brs) {
     str += 'BRS '
   }
+  if (msgType.canfd && msgType.esi) {
+    str += 'ESI '
+  }
   if (msgType.idType == CAN_ID_TYPE.STANDARD) {
     str += 'STD'
   } else {
@@ -1891,6 +1894,7 @@ function framesToLogData(
     const msgType: CanMsgType = {
       idType: frame.msgType.idType as CAN_ID_TYPE,
       brs: frame.msgType.brs,
+      esi: frame.msgType.esi,
       canfd: frame.msgType.canfd,
       remote: frame.msgType.remote
     }
@@ -2026,12 +2030,14 @@ async function onDrop(e: DragEvent) {
 
   try {
     const openResult = await window.electron.ipcRenderer.invoke('ipc-trace-file-open', filePath)
-    const { sessionId, totalFrames, channels, measurementStartTimeMs } = openResult as {
-      sessionId: string
-      totalFrames: number
-      channels: number[]
-      measurementStartTimeMs: number
-    }
+    const { sessionId, totalFrames, channels, measurementStartTimeMs, skippedSymbolicFrames } =
+      openResult as {
+        sessionId: string
+        totalFrames: number
+        channels: number[]
+        measurementStartTimeMs: number
+        skippedSymbolicFrames: number
+      }
 
     traceFileSessionId.value = sessionId
     traceFileTotalFrames.value = totalFrames
@@ -2071,12 +2077,18 @@ async function onDrop(e: DragEvent) {
       grid.loadData(allLogData)
       grid.scrollYTo(0)
 
-      ElMessage.success(
-        i18next.t('uds.trace.messages.parseComplete', {
-          count: totalFrames,
-          channels: channels.length
+      const summary = i18next.t('uds.trace.messages.parseComplete', {
+        count: totalFrames,
+        channels: channels.length
+      })
+      if (skippedSymbolicFrames) {
+        const warning = i18next.t('uds.trace.messages.skippedSymbolicFrames', {
+          count: skippedSymbolicFrames
         })
-      )
+        ElMessage.warning(`${summary}. ${warning}`)
+      } else {
+        ElMessage.success(summary)
+      }
     } finally {
       loadingInstance2.close()
     }

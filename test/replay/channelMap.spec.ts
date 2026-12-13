@@ -121,6 +121,29 @@ afterAll(() => {
 })
 
 describe('replay channel map', () => {
+  it.each(['online', undefined] as const)(
+    'delivers frames locally without bus writes for legacy mode %s',
+    async (mode) => {
+      const canBase = vi.fn()
+      const writeBase = vi.fn()
+      const device = { info: { id: 'sim' }, log: { canBase }, writeBase } as unknown as CanBase
+      const config: ReplayItem = {
+        id: 'legacy',
+        name: 'legacy',
+        filePath: blfPath,
+        format: 'blf',
+        channel: ['sim'],
+        channelMap: [4, 2].map((logChannel) => ({ logChannel, deviceIds: ['sim'] })),
+        mode,
+        speedFactor: 0
+      }
+      const state = await runReplay(config, new Map([['sim', device]]))
+      expect(state).toBe('completed')
+      expect(writeBase).not.toHaveBeenCalled()
+      expect(canBase.mock.calls.map(([frame]) => frame.id)).toEqual([0x56b, 0x100, 0x200])
+    }
+  )
+
   it('reports missing numeric IDs on a full scan and warns only once across repeats', async () => {
     const ascPath = path.join(tempDir, 'symbolic.asc')
     const symbols = '0.001 1 Speed Rx d 1 02\n0.002 1 Status Tx r 2\n'

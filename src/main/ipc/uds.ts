@@ -4,7 +4,7 @@ import { store } from '../store'
 import { startAttachRpc } from '../attachRpc'
 import scriptIndex from '../../../resources/docs/.gitkeep?asset&asarUnpack'
 import esbuild from '../../../resources/bin/esbuild.exe?asset&asarUnpack'
-import ascTransport from '../transport/asc'
+import ascTransport, { getMeasurementStartMs } from '../transport/asc'
 import blfTransport from '../transport/blf'
 import { resolveLogFilePath } from '../transport/filePath'
 let esbuild_executable = esbuild
@@ -862,9 +862,10 @@ export async function requestGlobalStart(
     controller.signal.throwIfAborted()
     await globalStart(data, projectInfo, controller.signal)
     measurementRunning = true
+    const measurementStartMs = getMeasurementStartMs()
     // keep the renderer's start/stop UI in sync (esp. the 停止 button guard)
     for (const win of BrowserWindow.getAllWindows()) {
-      win.webContents.send('ipc-global-started')
+      win.webContents.send('ipc-global-started', measurementStartMs)
     }
     // attach-mode RPC: let an external MCP server join this running session
     // (rebind keeps existing guest connections; ctx carries the UI-mirror hooks)

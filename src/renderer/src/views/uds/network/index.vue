@@ -694,6 +694,7 @@ function pasteNode() {
       ...cloneDeep(replayData),
       id: id,
       name: newName,
+      mode: 'offline',
       channel: [] // Clear channel connections
     }
     udsView.addReplay(id, dataBase.replays[id])
@@ -1565,7 +1566,7 @@ function addNode(type: string, parent?: Tree) {
       format: 'asc',
       channel: [],
       channelMap: [],
-      mode: 'online',
+      mode: 'offline',
       speedFactor: 1,
       repeatCount: 1
     }

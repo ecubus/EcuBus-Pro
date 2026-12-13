@@ -280,9 +280,8 @@ if (formData.value.speedFactor === undefined) {
 if (formData.value.repeatCount === undefined) {
   formData.value.repeatCount = 1
 }
-if (formData.value.mode === undefined) {
-  formData.value.mode = 'offline'
-}
+// Older projects defaulted to the disabled online option.
+formData.value.mode = 'offline'
 if (formData.value.useOriginalTime === undefined) {
   formData.value.useOriginalTime = true
 }

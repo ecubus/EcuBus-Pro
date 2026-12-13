@@ -269,8 +269,7 @@ export class Replay {
       this.noteUnmappedFrame(frame.channel)
       return
     }
-    if (this.config.mode !== 'offline') return
-
+    // Replay is offline only, including projects saved with the old online default.
     const ts = frame.ts + this.tsOffset
     const startMs = this.reader?.measurementStartTimeMs ?? 0
     const useOriginalTime = !frame.isError && this.config.useOriginalTime !== false && startMs > 0

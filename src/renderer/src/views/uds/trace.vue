@@ -700,10 +700,10 @@ interface LogItem {
 const globalStart = useGlobalStart()
 watch(globalStart, (val) => {
   if (val) {
+    void closeTraceFileSession()
     clearLog(i18next.t('uds.trace.messages.startTrace'))
     isPaused.value = false
     logData = []
-    liveStartMs = Date.now()
   } else {
     isPaused.value = true
   }
@@ -714,9 +714,6 @@ function clearLog(msg = i18next.t('uds.trace.tooltips.clearTrace')) {
   idList.value.clear()
   xcpInstanceList.value.clear()
   liveSeqCounter = 0
-  if (!globalStart.value) {
-    liveStartMs = 0
-  }
 
   scrollY = -1
 
@@ -873,7 +870,6 @@ function insertData2(data: LogData[]) {
 let logData: LogData[] = []
 let timer: any = null
 let liveSeqCounter = 0
-let liveStartMs = 0
 
 function withUniqueChildKeys(
   children: { key?: string; name: string; data: string; children?: any[] }[] | undefined,
@@ -907,8 +903,8 @@ function logDisplay({ values }: { values: LogItem[] }) {
     liveSeqCounter++
     data.seqIndex = liveSeqCounter
     // UTC time: use pre-computed absTimeStr (from replay original time) or compute from start wall clock
-    if (!data.absTimeStr && liveStartMs > 0) {
-      const d = new Date(liveStartMs + data.ts / 1000)
+    if (!data.absTimeStr && runtimeStore.measurementStartMs > 0) {
+      const d = new Date(runtimeStore.measurementStartMs + data.ts / 1000)
       const y = d.getUTCFullYear()
       const mo = String(d.getUTCMonth() + 1).padStart(2, '0')
       const day = String(d.getUTCDate()).padStart(2, '0')
@@ -1592,7 +1588,7 @@ async function buildAscContent(): Promise<string> {
   }
 
   const deviceKeys = Object.keys(database.devices)
-  const lines = [formatAscHeader(new Date(liveStartMs > 0 ? liveStartMs : Date.now()))]
+  const lines = [formatAscHeader(new Date(runtimeStore.measurementStartMs || Date.now()))]
   for (const log of allLogData) {
     // Same numbering as the main-process log transports
     const channel = (log.deviceId ? deviceKeys.indexOf(log.deviceId) : -1) + 1 || 1
@@ -1701,6 +1697,7 @@ function getData() {
 
 // ---- Drag-and-drop BLF/ASC file support with pagination ----
 const isDragOver = ref(false)
+let traceFileRevision = 0
 const traceFileSessionId = ref<string | null>(null)
 const traceFileTotalFrames = ref(0)
 const traceFilePageSize = ref(100000)
@@ -1937,30 +1934,33 @@ function framesToLogData(
 }
 
 async function closeTraceFileSession() {
-  if (traceFileSessionId.value) {
-    await window.electron.ipcRenderer.invoke('ipc-trace-file-close', traceFileSessionId.value)
-    traceFileSessionId.value = null
-  }
+  traceFileRevision++
+  const sessionId = traceFileSessionId.value
+  traceFileSessionId.value = null
+  if (channelMapDialogVisible.value) cancelChannelMap()
   traceFileTotalFrames.value = 0
   traceFileCurrentPage.value = 0
   traceFileChannelCount.value = 0
   traceFileMeasurementStartMs.value = 0
   channelDbcMapCache = null
   channelMsgNameCache = null
+  if (sessionId) await window.electron.ipcRenderer.invoke('ipc-trace-file-close', sessionId)
 }
 
 async function loadTraceFilePage(page: number) {
-  if (!traceFileSessionId.value || traceFileLoading.value) return
+  const sessionId = traceFileSessionId.value
+  if (!sessionId || traceFileLoading.value) return
   if (page < 0 || page >= traceFileTotalPages.value) return
 
   traceFileLoading.value = true
   try {
     const result = await window.electron.ipcRenderer.invoke(
       'ipc-trace-file-page',
-      traceFileSessionId.value,
+      sessionId,
       page,
       traceFilePageSize.value
     )
+    if (traceFileSessionId.value !== sessionId) return
     const { frames, prevLastTs } = result as {
       frames: ParsedFrame[]
       totalFrames: number
@@ -1974,6 +1974,7 @@ async function loadTraceFilePage(page: number) {
     grid.scrollYTo(0)
     traceFileCurrentPage.value = page
   } catch (err: any) {
+    if (traceFileSessionId.value !== sessionId) return
     ElMessage.error(i18next.t('uds.trace.messages.parseError', { msg: err.message || err }))
   } finally {
     traceFileLoading.value = false
@@ -2018,8 +2019,12 @@ async function onDrop(e: DragEvent) {
   const filePath = window.electron.webUtils.getPathForFile(file)
   if (!filePath) return
 
-  await closeTraceFileSession()
+  const closing = closeTraceFileSession()
+  const revision = traceFileRevision
+  await closing
+  if (revision !== traceFileRevision) return
   clearLog(i18next.t('uds.trace.messages.dropFileHint'))
+  logData = []
   isPaused.value = true
   channelDbcMapCache = null
   channelMsgNameCache = null
@@ -2030,6 +2035,10 @@ async function onDrop(e: DragEvent) {
 
   try {
     const openResult = await window.electron.ipcRenderer.invoke('ipc-trace-file-open', filePath)
+    if (revision !== traceFileRevision) {
+      await window.electron.ipcRenderer.invoke('ipc-trace-file-close', openResult.sessionId)
+      return
+    }
     const { sessionId, totalFrames, channels, measurementStartTimeMs, skippedSymbolicFrames } =
       openResult as {
         sessionId: string
@@ -2050,6 +2059,7 @@ async function onDrop(e: DragEvent) {
     if (canDeviceOptions.value.length > 0 && channels.length > 0) {
       loadingInstance.close()
       await showChannelMapDialog(channels)
+      if (traceFileSessionId.value !== sessionId) return
     }
 
     channelDbcMapCache = null
@@ -2066,6 +2076,7 @@ async function onDrop(e: DragEvent) {
         0,
         traceFilePageSize.value
       )
+      if (traceFileSessionId.value !== sessionId) return
       const { frames: firstFrames, prevLastTs: firstPrevLastTs } = pageResult as {
         frames: ParsedFrame[]
         totalFrames: number
@@ -2093,6 +2104,7 @@ async function onDrop(e: DragEvent) {
       loadingInstance2.close()
     }
   } catch (err: any) {
+    if (revision !== traceFileRevision) return
     ElMessage.error(i18next.t('uds.trace.messages.parseError', { msg: err.message || err }))
     await closeTraceFileSession()
   } finally {

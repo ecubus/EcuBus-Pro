@@ -57,6 +57,8 @@ export interface ReplayReader {
   close(): void
   /** Measurement start time in ms since epoch (UTC), if available from file header */
   measurementStartTimeMs?: number
+  /** ASC frames with symbolic names and no usable numeric CAN ID. */
+  readonly skippedSymbolicFrames?: number
 }
 
 /**
@@ -79,7 +81,6 @@ export class Replay {
   private lastProgressPercent: number | null = null
   private channelIdMap: Map<number, ReplayChannelMap | undefined> = new Map()
   private tsOffset: number = 0
-  private measurementStartTimeMs: number = 0
   /** Log channels that already produced an unmapped-channel warning. */
   private warnedMissingChannels: Set<number> = new Set()
   private droppedUnmappedFrames = 0
@@ -208,6 +209,7 @@ export class Replay {
       this.reader = this.createReader()
       this.reader.init()
       this.channelIdMap.clear()
+      this.frameDbInfoCache.clear()
       this.warnedMissingChannels.clear()
       this.droppedUnmappedFrames = 0
       this.dropSummaryEmitted = false
@@ -254,10 +256,6 @@ export class Replay {
   }
 
   private processReplayFrame(frame: ReplayCanFrame): void {
-    // Lazily capture measurement start time after header is parsed
-    if (this.measurementStartTimeMs === 0 && this.reader?.measurementStartTimeMs) {
-      this.measurementStartTimeMs = this.reader.measurementStartTimeMs
-    }
     if (this.reader) {
       const progress = this.reader.getProgress()
       const intPercent = Math.floor(progress.percent)
@@ -271,38 +269,40 @@ export class Replay {
       this.noteUnmappedFrame(frame.channel)
       return
     }
+    // Replay is offline only, including projects saved with the old online default.
+    const ts = frame.ts + this.tsOffset
+    const startMs = this.reader?.measurementStartTimeMs ?? 0
+    const useOriginalTime = !frame.isError && this.config.useOriginalTime !== false && startMs > 0
+    const absTimeStr = useOriginalTime
+      ? new Date(startMs + frame.ts / 1000).toISOString().slice(0, 23).replace('T', ' ')
+      : undefined
+
     for (const deviceId of channelMap.deviceIds) {
       const base = this.canBaseMap.get(deviceId)
-      if (base && frame.isError) {
-        if (this.config.mode == 'offline') {
-          base.log.error(frame.ts + this.tsOffset, 'error frame')
-        }
-      } else if (base) {
-        if (base.info.database) {
-          const dbInfo = this.getFrameDbInfo(base.info.database, frame)
-          if (dbInfo) {
-            frame.database = dbInfo.database
-            frame.name = dbInfo.name
-          }
-        }
-        if (this.config.mode == 'offline') {
-          // Attach original recording time (enabled by default, can be disabled via config)
-          if (this.config.useOriginalTime !== false && this.measurementStartTimeMs > 0) {
-            frame.originalTs = frame.ts
-            const d = new Date(this.measurementStartTimeMs + frame.ts / 1000)
-            const y = d.getUTCFullYear()
-            const mo = String(d.getUTCMonth() + 1).padStart(2, '0')
-            const day = String(d.getUTCDate()).padStart(2, '0')
-            const h = String(d.getUTCHours()).padStart(2, '0')
-            const mi = String(d.getUTCMinutes()).padStart(2, '0')
-            const s = String(d.getUTCSeconds()).padStart(2, '0')
-            const ms = String(d.getUTCMilliseconds()).padStart(3, '0')
-            frame.absTimeStr = `${y}-${mo}-${day} ${h}:${mi}:${s}.${ms}`
-          }
-          frame.ts += this.tsOffset
-          base.log.canBase(frame)
+      if (!base) continue
+      if (frame.isError) {
+        base.log.error(ts, 'error frame')
+        continue
+      }
+
+      const message = { ...frame, ts }
+      // canBase emits synchronously. A listener must not change another target's frame.
+      if (channelMap.deviceIds.length > 1) {
+        message.msgType = { ...frame.msgType }
+        message.data = Buffer.from(frame.data)
+      }
+      if (useOriginalTime) {
+        message.originalTs = frame.ts
+        message.absTimeStr = absTimeStr
+      }
+      if (base.info.database) {
+        const dbInfo = this.getFrameDbInfo(base.info.database, frame)
+        if (dbInfo) {
+          message.database = dbInfo.database
+          message.name = dbInfo.name
         }
       }
+      base.log.canBase(message)
     }
   }
 
@@ -311,6 +311,15 @@ export class Replay {
 
     const repeatCount = this.config.repeatCount ?? 1
     this.currentRepeat++
+    const skipped = this.reader?.skippedSymbolicFrames
+    if (this.currentRepeat === 1 && skipped) {
+      this.emitReplayWarning(
+        i18next.t('uds.network.replayConfig.messages.skippedSymbolicFrames', {
+          name: this.config.name,
+          count: skipped
+        })
+      )
+    }
 
     if (repeatCount === 0 || this.currentRepeat < repeatCount) {
       // Repeat: close current reader and create new one
@@ -427,12 +436,17 @@ export async function scanReplayLogChannels(
         truncated = true
       }
     }
+    const result: ReplayLogChannelScan = {
+      channels: [...channels].sort((a, b) => a - b),
+      truncated,
+      scanned
+    }
+    // The transform can read ahead. Only a complete scan has an exact count.
+    if (!truncated && reader.skippedSymbolicFrames) {
+      result.skippedSymbolicFrames = reader.skippedSymbolicFrames
+    }
+    return result
   } finally {
     reader.close()
-  }
-  return {
-    channels: [...channels].sort((a, b) => a - b),
-    truncated,
-    scanned
   }
 }

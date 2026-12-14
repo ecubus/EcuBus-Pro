@@ -229,13 +229,20 @@ import dangerIcon from '@iconify/icons-material-symbols/dangerous-outline-rounde
 import newIcon from '@iconify/icons-material-symbols/new-window'
 import { Icon } from '@iconify/vue'
 import { useProjectStore } from '@r/stores/project'
-import { ElMessageBox, FormInstance, FormRules, TransferKey } from 'element-plus'
+import { ElMessage, ElMessageBox, FormInstance, FormRules, TransferKey } from 'element-plus'
 import { cloneDeep } from 'lodash'
 import { TesterInfo } from 'nodeCan/tester'
 import { getCeilInstance } from './udsView'
 import { useGlobalStart } from '@r/stores/runtime'
 import i18next from 'i18next'
-import { isValidLogFileNameRule, LOG_FILE_FIELD_CODES, resolveLogFileName } from 'nodeCan/logFile'
+import {
+  CAN_LOG_METHODS,
+  LIN_LOG_METHODS,
+  isValidLogFileNameRule,
+  LOG_FILE_FIELD_CODES,
+  resolveLogFileName,
+  resolveLogSelection
+} from 'nodeCan/logFile'
 
 const activeName = ref('general')
 const props = defineProps<{
@@ -247,6 +254,8 @@ const dataBase = useDataStore()
 const methodRef = ref<Record<string, boolean>>({})
 const project = useProjectStore()
 const formData = ref(cloneDeep(dataBase.logs[editIndex.value]))
+formData.value.channel ??= []
+formData.value.method ??= []
 if (formData.value.format === 'blf' && formData.value.compression === undefined) {
   formData.value.compression = -1
 }
@@ -301,13 +310,13 @@ const methods = [
   {
     label: i18next.t('uds.network.logConfig.recordTypes.can'),
     value: 'CAN',
-    methods: ['canBase', 'canError'],
+    methods: CAN_LOG_METHODS,
     disabled: false
   },
   {
     label: i18next.t('uds.network.logConfig.recordTypes.lin'),
     value: 'LIN',
-    methods: ['linBase', 'linError', 'linEvent'],
+    methods: LIN_LOG_METHODS,
     disabled: false
   },
   {
@@ -331,6 +340,15 @@ const rules = computed(() => {
         required: true,
         trigger: 'blur',
         validator: nameCheck
+      }
+    ],
+    method: [
+      {
+        validator: (_rule, _value, callback) => {
+          if (selection.value.hasRecordType) return callback()
+          const key = formData.value.format === 'blf' ? 'selectCan' : 'selectRecordType'
+          callback(new Error(i18next.t(`uds.network.logConfig.validation.${key}`)))
+        }
       }
     ],
     path: [
@@ -374,6 +392,7 @@ function handleMethodChange(
       }
     }
   }
+  ruleFormRef.value?.clearValidate('method')
 }
 async function browseDirectory() {
   const r = await window.electron.ipcRenderer.invoke('ipc-show-open-dialog', {
@@ -446,6 +465,15 @@ const allDeviceLabel = computed(() => {
       disabled: globalStart.value || deviceDisabled
     })
   }
+  for (const id of formData.value.channel) {
+    if (!allDevices.value[id]) {
+      dd.push({
+        key: id,
+        label: i18next.t('uds.network.logConfig.validation.missingDevice', { id }),
+        disabled: globalStart.value
+      })
+    }
+  }
   return dd
 })
 const allDevices = computed(() => {
@@ -472,6 +500,7 @@ const allDevices = computed(() => {
 })
 
 const ruleFormRef = ref<FormInstance>()
+const selection = computed(() => resolveLogSelection(formData.value, dataBase.devices))
 
 // 取消修改
 const handleCancel = () => {
@@ -482,20 +511,31 @@ const handleCancel = () => {
 const handleConfirm = async () => {
   if (!ruleFormRef.value) return
 
-  await ruleFormRef.value.validate((valid, fields) => {
-    if (valid) {
-      // 验证通过，更新数据
-      formData.value.path = buildConfiguredLogPath()
-      dataBase.logs[editIndex.value] = cloneDeep(formData.value)
-
-      const ceil = getCeilInstance(editIndex.value)
-      if (ceil) {
-        ceil.changeName(dataBase.logs[editIndex.value].name)
-      }
-
-      ElMessageBox.close()
-    }
-  })
+  const valid = await ruleFormRef.value.validate().catch(() => false)
+  if (!valid) {
+    activeName.value = 'general'
+    await nextTick()
+    if (!selection.value.hasRecordType) ruleFormRef.value.scrollToField('method')
+    return
+  }
+  const { channels, ignoredDevices, ignoredMethods } = selection.value
+  if (!channels.length) {
+    activeName.value = 'Connected'
+    const key = formData.value.channel.length ? 'noMatchingDevice' : 'selectDevice'
+    ElMessage.warning(i18next.t(`uds.network.logConfig.validation.${key}`))
+    return
+  }
+  if (ignoredDevices.length || ignoredMethods.length) {
+    ElMessage.warning(
+      i18next.t('uds.network.logConfig.validation.ignoredSelections', {
+        items: [...ignoredDevices, ...ignoredMethods].join(', ')
+      })
+    )
+  }
+  formData.value.path = buildConfiguredLogPath()
+  dataBase.logs[editIndex.value] = cloneDeep(formData.value)
+  getCeilInstance(editIndex.value)?.changeName(formData.value.name)
+  ElMessageBox.close()
 }
 
 // 监听data变化，更新formData

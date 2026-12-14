@@ -2303,6 +2303,7 @@
         "startTrace": "Start Trace",
         "parsingFile": "Parsing file...",
         "parseComplete": "Parsed {{count}} frames from {{channels}} channels",
+        "skippedSymbolicFrames": "Skipped {{count}} symbolic frames without a valid numeric CAN ID.",
         "parseError": "Failed to parse file: {{msg}}",
         "unsupportedFormat": "Unsupported file format. Please drop a .blf or .asc file.",
         "dropFileHint": "Drop BLF/ASC file here",
@@ -2527,7 +2528,13 @@
           "inputNodeName": "Please input node name",
           "inputDestinationFolder": "Please select a destination folder",
           "inputFileNameRule": "Please input a file name rule",
-          "invalidFileNameRule": "The file name rule contains invalid characters"
+          "invalidFileNameRule": "The file name rule contains invalid characters",
+          "selectRecordType": "Select CAN or LIN to record.",
+          "selectCan": "Select CAN to record a BLF file. BLF does not support LIN.",
+          "selectDevice": "Assign at least one device to this logger.",
+          "noMatchingDevice": "Assign a device that matches the selected record types and file format.",
+          "missingDevice": "Missing device ({{id}})",
+          "ignoredSelections": "The logger will ignore these unmatched selections: {{items}}."
         },
         "dialog": {
           "selectLogFolder": "Select Log Destination Folder",
@@ -2540,6 +2547,7 @@
           "startFailed": "Failed to start replay: {{msg}}",
           "unmappedChannel": "Replay \"{{name}}\": log channel {{channel}} is not in the channel map (mapped: {{mapped}}). Frames on this channel are dropped.",
           "droppedFrames": "Replay \"{{name}}\": dropped {{count}} frame(s) on unmapped log channel(s) {{channels}}.",
+          "skippedSymbolicFrames": "Replay \"{{name}}\": skipped {{count}} symbolic frames without a valid numeric CAN ID.",
           "noMappedChannels": "none",
           "scanFailed": "Failed to scan replay log channels in {{file}}: {{msg}}"
         },

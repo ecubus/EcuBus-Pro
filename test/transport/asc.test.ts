@@ -4,11 +4,13 @@ import path from 'path'
 import winston from 'winston'
 import { describe, expect, it, vi } from 'vitest'
 import { CAN_ID_TYPE, type CanMessage } from '../../src/main/share/can'
+import * as can from '../../src/main/share/can'
 import { LinChecksumType, LinDirection } from '../../src/main/share/lin'
 import { AscReader } from '../../src/main/replay/ascReader'
 import ascTransport, {
   formatAscArbitrationId,
   formatCanMessage,
+  getMeasurementStartMs,
   isExtendedCanId
 } from '../../src/main/transport/asc'
 import {
@@ -34,6 +36,25 @@ function createCanMessage(overrides: Partial<CanMessage> & Pick<CanMessage, 'id'
     }
   }
 }
+
+it('keeps one wall clock origin for Trace and loggers until the next measurement', () => {
+  const previous = global.startTs
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(10000)
+  const timer = vi.spyOn(can, 'getTsUs').mockReturnValue(2_000_000)
+  try {
+    global.startTs = 1_000_000
+    expect(getMeasurementStartMs()).toBe(9000)
+    clock.mockReturnValue(12000)
+    timer.mockReturnValue(4_002_000)
+    expect(getMeasurementStartMs()).toBe(9000)
+    global.startTs = 4_002_000
+    expect(getMeasurementStartMs()).toBe(12000)
+  } finally {
+    global.startTs = previous
+    timer.mockRestore()
+    clock.mockRestore()
+  }
+})
 
 describe('ASC extended ID formatting', () => {
   it('appends x for explicit extended frames, including 11-bit values', () => {

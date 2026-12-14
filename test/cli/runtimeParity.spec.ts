@@ -1,4 +1,5 @@
 import fs from 'fs/promises'
+import { EventEmitter } from 'events'
 import os from 'os'
 import path from 'path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -7,14 +8,20 @@ vi.mock('src/main/docan/cansub', () => ({
   CANSUB_CAN: class {}
 }))
 
-const { ProjectRuntime, prepareProjectVars } = await import('src/main/projectRuntime')
+const { ProjectRuntime, prepareProjectVars, startProjectFileLogs } = await import(
+  'src/main/projectRuntime'
+)
+const { CanLOG, LinLOG, removeDeviceTransportAsync } = await import('src/main/log')
+const { AscReader } = await import('src/main/replay/ascReader')
+const { BlfReader } = await import('src/main/replay/blfReader')
 const { NodeClass } = await import('src/main/nodeItem')
 const { parseProject } = await import('src/cli/project')
 const { default: testMain } = await import('src/cli/test')
 import { testSentinelFooterJs } from 'src/main/docan/testSentinelFooter'
 import type { NodeClass as NodeClassType } from 'src/main/nodeItem'
 import { CAN_ADDR_FORMAT, CAN_ADDR_TYPE, CAN_ID_TYPE } from 'src/main/share/can'
-import type { DataSet } from 'src/preload/data'
+import { LinMode } from 'src/main/share/lin'
+import type { DataSet, LogItem } from 'src/preload/data'
 
 const bundlePath = path.resolve(__dirname, '../../resources/lib/js/index.js')
 
@@ -345,6 +352,15 @@ ${testSentinelFooterJs}
         }
       },
       logs: {
+        invalid: {
+          id: 'invalid',
+          name: 'Unconnected',
+          type: 'file',
+          format: 'blf',
+          path: 'invalid/unconnected.blf',
+          channel: [],
+          method: ['canBase']
+        },
         log_1: {
           id: 'log_1',
           name: 'BusLog',
@@ -379,6 +395,7 @@ ${testSentinelFooterJs}
       await runtime.stop()
 
       const logsDir = path.join(tempDir, 'logs')
+      await expect(fs.stat(path.join(tempDir, 'invalid'))).rejects.toMatchObject({ code: 'ENOENT' })
       const files = await fs.readdir(logsDir)
       const ascFile = files.find((f) => f.startsWith('capture_') && f.endsWith('.asc'))
       expect(ascFile).toBeDefined()
@@ -394,6 +411,124 @@ ${testSentinelFooterJs}
       originalDeviceIndexMap.forEach((channel, deviceId) => {
         global.deviceIndexMap.set(deviceId, channel)
       })
+      await fs.rm(tempDir, { recursive: true, force: true })
+    }
+  })
+
+  it.each(['asc', 'blf'])('validates %s file loggers before creating any files', async (format) => {
+    const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'ecubus-project-log-'))
+    const warn = vi.spyOn(global.sysLog, 'warn').mockImplementation(() => global.sysLog)
+    const can = new CanLOG('TEST', 'CAN1', 'can', new EventEmitter())
+    const lin = new LinLOG('TEST', 'LIN1', 'lin', new EventEmitter())
+    const logger = (name: string, channel: string[], method: string[]): LogItem => ({
+      name,
+      id: name,
+      type: 'file',
+      format,
+      path: `${name}/capture.${format}`,
+      channel,
+      method
+    })
+    const data = makeBaseDataSet({
+      devices: {
+        can: {
+          type: 'can',
+          canDevice: {
+            id: 'can',
+            name: 'CAN1',
+            vendor: 'simulate',
+            handle: 1,
+            canfd: false,
+            bitrate: { freq: 500000, timeSeg1: 1, timeSeg2: 1, sjw: 1, preScaler: 1 }
+          }
+        },
+        lin: {
+          type: 'lin',
+          linDevice: {
+            id: 'lin',
+            name: 'LIN1',
+            vendor: 'simulate',
+            baudRate: 19200,
+            mode: LinMode.MASTER,
+            device: { id: 'lin', label: 'LIN1', handle: 1 }
+          }
+        },
+        incomplete: { type: 'can' }
+      },
+      logs: {
+        empty: logger('empty', [], ['canBase']),
+        unselected: logger('unselected', ['can'], []),
+        stale: logger('stale', ['deleted', 'incomplete'], ['canBase']),
+        mismatch: logger('mismatch', ['lin'], ['canBase']),
+        unsupported: logger('unsupported', ['can'], ['ipBase']),
+        partial: logger('partial', ['deleted', 'can', 'lin'], ['canBase', 'ipBase']),
+        mixed: logger('mixed', ['can', 'lin'], ['canBase', 'linEvent']),
+        silent: logger('silent', ['can'], ['canError']),
+        disabled: { ...logger('disabled', ['can'], ['canBase']), disabled: true },
+        events: logger('events', ['lin'], ['linEvent'])
+      }
+    })
+    const before = structuredClone(data.logs)
+    const previous = global.dataSet
+    global.dataSet = data
+    const ids: string[] = []
+    try {
+      ids.push(...startProjectFileLogs(data.logs, tempDir, 'demo.ecb'))
+      can.canBase({
+        id: 0x123,
+        ts: 1000,
+        data: Buffer.from([0x42]),
+        dir: 'IN',
+        msgType: { idType: CAN_ID_TYPE.STANDARD, canfd: false, brs: false, remote: false }
+      })
+      lin.sendEvent('busSleep', 2000)
+      await Promise.all(ids.map(removeDeviceTransportAsync))
+      const expected =
+        format === 'asc' ? ['events', 'mixed', 'partial', 'silent'] : ['mixed', 'partial', 'silent']
+      expect((await fs.readdir(tempDir)).sort()).toEqual(expected)
+      expect(ids).toHaveLength(expected.length)
+      expect(data.logs).toEqual(before)
+      const messages = warn.mock.calls.map(([msg]) => String(msg))
+      const invalid = ['empty', 'unselected', 'stale', 'mismatch', 'unsupported', 'partial']
+      if (format === 'blf') invalid.push('events', 'mixed')
+      expect(messages).toHaveLength(invalid.length)
+      for (const name of invalid) {
+        expect(messages.filter((msg) => msg.includes('"' + name + '"'))).toHaveLength(1)
+      }
+      expect(messages.find((msg) => msg.includes('"empty"'))).toContain('No devices connected')
+      expect(messages.find((msg) => msg.includes('"unselected"'))).toContain('Select CAN')
+      expect(messages.find((msg) => msg.includes('"stale"'))).toContain('deleted')
+      expect(messages.find((msg) => msg.includes('"mismatch"'))).toContain('LIN1')
+      const partial = messages.find((msg) => msg.includes('"partial"'))
+      expect(partial).toContain('deleted')
+      expect(partial).toContain('ipBase')
+      expect(partial).toContain('LIN1')
+      for (const name of expected) {
+        const dir = path.join(tempDir, name)
+        const files = await fs.readdir(dir)
+        expect(files).toHaveLength(1)
+        const file = path.join(dir, files[0])
+        if (format === 'asc') {
+          const text = await fs.readFile(file, 'utf8')
+          expect(text).toContain('End TriggerBlock')
+          expect(text.includes('SleepModeEvent')).toBe(name === 'events' || name === 'mixed')
+        }
+        const reader = format === 'asc' ? new AscReader(file, 0) : new BlfReader(file, 0)
+        reader.init()
+        try {
+          if (name === 'partial' || name === 'mixed') {
+            expect(await reader.readFrame()).toMatchObject({ id: 0x123 })
+          }
+          expect(await reader.readFrame()).toBeNull()
+        } finally {
+          reader.close()
+        }
+      }
+    } finally {
+      await Promise.all(ids.map(removeDeviceTransportAsync))
+      global.dataSet = previous
+      can.close()
+      lin.close()
       await fs.rm(tempDir, { recursive: true, force: true })
     }
   })

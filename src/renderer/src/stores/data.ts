@@ -40,7 +40,10 @@ export const useDataStore = defineStore('useDataStore', {
       const globalStart = useGlobalStart()
       if (type == 'start' && globalStart.value == false) {
         const signalSession = crypto.randomUUID()
-        useRuntimeStore().signalSession = signalSession
+        const runtime = useRuntimeStore()
+        runtime.signalSession = signalSession
+        // Approximate start for early rows until the main process confirms the measurement origin.
+        runtime.measurementStartMs = Date.now()
         globalStart.value = true
 
         const project = useProjectStore()
@@ -150,7 +153,7 @@ export const useDataStore = defineStore('useDataStore', {
                 .invoke('ipc-global-start', cloneDeep(project.projectInfo), dataSet, signalSession)
                 .then(() => {
                   window.startTime = Date.now()
-                  useRuntimeStore().startedSession = signalSession
+                  runtime.startedSession = signalSession
                 })
                 .catch((e: any) => {
                   globalStart.value = false

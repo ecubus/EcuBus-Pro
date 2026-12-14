@@ -209,7 +209,7 @@ export type TraceItem = {
 export type ReplayFileFormat = 'blf' | 'asc' | 'csv' | 'trc' | 'log' | 'mf4'
 
 /**
- * Replay mode - online with hardware or offline simulation
+ * The legacy online value is accepted for project compatibility.
  */
 export type ReplayMode = 'online' | 'offline'
 
@@ -231,6 +231,7 @@ export type ReplayLogChannelScan = {
   channels: number[]
   truncated: boolean
   scanned: number
+  skippedSymbolicFrames?: number
 }
 
 export type ReplayItem = {
@@ -249,11 +250,9 @@ export type ReplayItem = {
    */
   channelMap?: ReplayChannelMap[]
   /**
-   * Replay mode
-   * - 'online': Replay to actual hardware devices (real-time transmission)
-   * - 'offline': Simulation mode for analysis without hardware
+   * Replay runs offline even if a legacy project omits the mode or specifies 'online'.
    */
-  mode: ReplayMode
+  mode?: ReplayMode
   /**
    * Speed factor for replay
    * 1.0 = original speed, 2.0 = 2x speed, 0.5 = half speed, 0 = as fast as possible

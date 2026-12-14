@@ -14,14 +14,19 @@ import {
 
 export { formatAscArbitrationId, formatCanMessage, isExtendedCanId } from '../share/asc'
 
+let measurementOrigin: { startUs: number; wallMs: number } | undefined
+
 /**
  * Wall-clock time (ms since epoch) of `global.startTs`, the origin of logged frame timestamps.
+ * Sample once per measurement so Trace and lazily opened loggers share the same millisecond.
  */
 export function getMeasurementStartMs(): number {
-  if (typeof global.startTs !== 'number') {
-    return Date.now()
+  const startUs = global.startTs
+  if (typeof startUs !== 'number') return Date.now()
+  if (measurementOrigin?.startUs !== startUs) {
+    measurementOrigin = { startUs, wallMs: Math.round(Date.now() - (getTsUs() - startUs) / 1000) }
   }
-  return Date.now() - (getTsUs() - global.startTs) / 1000
+  return measurementOrigin.wallMs
 }
 
 function ascFormat(method: string[]): winston.Logform.Format {

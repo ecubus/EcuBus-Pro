@@ -21,7 +21,7 @@ import { ElMessage, ElNotification } from 'element-plus'
 import { DataSet, useDataStore } from './stores/data'
 import { useProjectStore } from './stores/project'
 import { useWindowSize } from '@vueuse/core'
-import { useGlobalStart } from './stores/runtime'
+import { useGlobalStart, useRuntimeStore } from './stores/runtime'
 import { usePluginStore } from './stores/plugin'
 import { useDark } from '@vueuse/core'
 import { VxeUI } from 'vxe-table'
@@ -96,7 +96,8 @@ window.electron.ipcRenderer.on('ipc-global-stop', () => {
 })
 
 // measurement may also be started by an attach-mode guest (MCP) session
-window.electron.ipcRenderer.on('ipc-global-started', () => {
+window.electron.ipcRenderer.on('ipc-global-started', (_event, measurementStartMs: number) => {
+  useRuntimeStore().measurementStartMs = measurementStartMs
   globalStart.value = true
 })
 

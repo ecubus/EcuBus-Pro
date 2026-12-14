@@ -33,19 +33,97 @@ async function readAsc(lines: string[], header = 'base hex timestamps absolute')
   const reader = new AscReader(filePath, 0)
   reader.init()
   const frames: ReplayCanFrame[] = []
-  let startMs = 0
   try {
     let frame = await reader.readFrame()
     while (frame) {
       frames.push(frame)
       frame = await reader.readFrame()
     }
-    startMs = reader.measurementStartTimeMs
+    return {
+      frames,
+      startMs: reader.measurementStartTimeMs,
+      skippedSymbolicFrames: reader.skippedSymbolicFrames
+    }
   } finally {
     reader.close()
   }
-  return { frames, startMs }
 }
+
+describe('ASC field bases and symbolic IDs', () => {
+  it('uses the header base only for classic IDs and payloads', async () => {
+    const { frames } = await readAsc(
+      [
+        '0.001 10 291 Rx d F 10 20 30 40 50 60 70 255',
+        '0.002 CANFD 10 Tx 123 1 0 2 2 10 20 0 0 3000',
+        '0.003 CANFD 10 Rx 1ABx Motor 0 1 A 16 00 11 22 33 44 55 66 77 88 99 AA BB CC DD EE FF 0 0 5000',
+        '0.004 CANFD 10 12A Rx 1 0 d 2 2 AF 10',
+        '0.005 CANFD 10 Tx 12B 0 0 5 0 0 0 200050',
+        '0.006 10 456 Tx r A',
+        '0.007 10 Engine Rx d 2 255 16 ID = 291',
+        '0.008 CANFD 10 12Cx Tx 0 0 r F Length = 138000 BitCount = 256'
+      ],
+      'base dec timestamps absolute'
+    )
+    expect(frames.map((f) => [f.channel, f.ts, f.id, f.dlc, f.data.toString('hex')])).toEqual([
+      [10, 1000, 291, 15, '0a141e28323c46ff'],
+      [10, 2000, 0x123, 2, '1020'],
+      [10, 3000, 0x1ab, 10, '00112233445566778899aabbccddeeff'],
+      [10, 4000, 0x12a, 2, 'af10'],
+      [10, 5000, 0x12b, 5, ''],
+      [10, 6000, 456, 10, ''],
+      [10, 7000, 291, 2, 'ff10'],
+      [10, 8000, 0x12c, 15, '']
+    ])
+    expect(frames[2].msgType).toMatchObject({ idType: CAN_ID_TYPE.EXTENDED, esi: true })
+    expect(frames[4].msgType).toMatchObject({ canfd: false, remote: true })
+    expect(frames[7].msgType).toMatchObject({ idType: CAN_ID_TYPE.EXTENDED, remote: true })
+  })
+
+  it('recovers decimal ID suffixes only for symbolic classic frames', async () => {
+    const { frames, skippedSymbolicFrames } = await readAsc([
+      '0.001 1 Gateway_1 Tx d 3 06 00 00 Length = 888000 BitCount = 77 ID = 272',
+      '0.002 2 Motor Rx d 1 AA Length = 123 ID = 114294789x',
+      '0.003 2 Motor Rx r ID=12x',
+      '0.004 1 123 Tx d 0 ID = 123'
+    ])
+    expect(frames.map((f) => [f.id, f.msgType.idType, f.data.toString('hex')])).toEqual([
+      [272, CAN_ID_TYPE.STANDARD, '060000'],
+      [114294789, CAN_ID_TYPE.EXTENDED, 'aa'],
+      [12, CAN_ID_TYPE.EXTENDED, ''],
+      [0x123, CAN_ID_TYPE.STANDARD, '']
+    ])
+    expect(frames[2]).toMatchObject({ dlc: 0, msgType: { remote: true } })
+    expect(skippedSymbolicFrames).toBe(0)
+  })
+
+  it('counts unresolved symbols without inventing IDs or losing elapsed time', async () => {
+    const { frames, skippedSymbolicFrames } = await readAsc(
+      [
+        '0.001 1 Engine Tx d 2 01 02',
+        '0.001 1 Engine Tx r 5 ID = 12A',
+        '0.001 1 Engine Tx d 0 ID = 2048',
+        '0.001 1 Engine Tx d 0 ID = 536870912x',
+        '0.001 1 Statistic: D 0 R 0',
+        '0.001 1 0 Rx d 0'
+      ],
+      'base hex timestamps relative'
+    )
+    expect(frames).toHaveLength(1)
+    expect(frames[0]).toMatchObject({ id: 0, ts: 6000 })
+    expect(skippedSymbolicFrames).toBe(4)
+  })
+
+  it.each(['1 123 Tx d 10 01 02 03 04 05 06 07 08', 'CANFD 1 Tx 123 0 0 10 0'])(
+    'rejects DLC above F in %s',
+    async (line) => {
+      await expect(readAsc(['0.000 ' + line])).rejects.toThrow(/Invalid ASC line/)
+    }
+  )
+
+  it('rejects missing payload bytes even when a symbolic frame has a valid ID', async () => {
+    await expect(readAsc(['0.001 1 Engine Rx d 2 01 ID = 272'])).rejects.toThrow(/Invalid ASC line/)
+  })
+})
 
 describe('ASC reader classic CAN', () => {
   it('keeps trailing Length/BitCount/ID fields out of the data (R1)', async () => {

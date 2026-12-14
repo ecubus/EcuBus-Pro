@@ -245,6 +245,7 @@ describe('NodeClass.logApi (worker ASC/BLF recording)', () => {
     vi.spyOn(console, 'table').mockImplementation(() => {})
     const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'ecubus-worker-log-err-'))
     const can1 = makeFakeCanBase('can-id-1', 'CAN1')
+    const lin1 = makeFakeLinBase('lin-id-1', 'LIN1')
     const nodeItem: NodeItem = {
       id: 'test-node-2',
       name: 'ValidationTest',
@@ -255,7 +256,7 @@ describe('NodeClass.logApi (worker ASC/BLF recording)', () => {
     node.init(
       nodeItem,
       new Map([['can-id-1', can1]]),
-      new Map(),
+      new Map([['lin-id-1', lin1]]),
       [],
       new Map(),
       new Map(),
@@ -287,21 +288,52 @@ describe('NodeClass.logApi (worker ASC/BLF recording)', () => {
       await expect(
         node.logApi({ op: 'start', path: 'logs/bad.asc', devices: ['UNKNOWN_DEV'] })
       ).rejects.toThrow(/not found/i)
+      await expect(
+        node.logApi({ op: 'start', path: 'invalid/empty.asc', devices: [] })
+      ).rejects.toThrow(/non-empty array/i)
+      await expect(
+        node.logApi({ op: 'start', path: 'invalid/lin.blf', devices: ['LIN1'] })
+      ).rejects.toThrow(/LIN1.*CAN/i)
+      await expect(
+        node.logApi({ op: 'start', path: 'invalid/can.asc', devices: ['can-id-1'], lin: true })
+      ).rejects.toThrow(/LIN/i)
+      await expect(fs.stat(path.join(tempDir, 'invalid'))).rejects.toMatchObject({ code: 'ENOENT' })
 
+      const warn = vi.spyOn(global.sysLog, 'warn').mockImplementation(() => global.sysLog)
+      const mixed = await node.logApi({
+        op: 'start',
+        path: 'logs/mixed.blf',
+        devices: ['CAN1', 'lin-id-1']
+      })
+      expect(warn).toHaveBeenCalledOnce()
+      expect(warn).toHaveBeenCalledWith(expect.stringMatching(/mixed\.blf.*lin-id-1/i))
       const l1 = await node.logApi({ op: 'start', path: 'logs/a.asc' })
       const l2 = await node.logApi({ op: 'start', path: 'logs/b.blf' })
       can1.log.canBase(createCanMessage(0x101, { ts: 1000 }))
+      lin1.log.sendEvent('busSleep', 2000)
       await node.logApi({ op: 'stopAll' })
 
-      expect(await fs.readFile(l1.path, 'utf8')).toContain('End TriggerBlock')
+      const asc = await fs.readFile(l1.path, 'utf8')
+      expect(asc).toContain('End TriggerBlock')
+      expect(asc).toContain('101')
+      expect(asc).not.toContain('SleepModeEvent')
       const stat = await fs.stat(l2.path)
       expect(stat.size).toBeGreaterThanOrEqual(144)
+      const reader = new BlfReader(mixed.path, 0)
+      reader.init()
+      try {
+        expect(await reader.readFrame()).toMatchObject({ id: 0x101 })
+        expect(await reader.readFrame()).toBeNull()
+      } finally {
+        reader.close()
+      }
 
       // Start one more and leave it open to verify node.close() cleans it up without error
       await node.logApi({ op: 'start', path: 'logs/unclosed.asc' })
     } finally {
       node.close()
       can1.close()
+      lin1.close()
       await fs.rm(tempDir, { recursive: true, force: true })
     }
   })

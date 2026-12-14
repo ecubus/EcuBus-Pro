@@ -28,6 +28,7 @@ import { openSerialDevice, SerialBase } from './serial'
 import { formatError, getTsUs, swapAddr } from './share/can'
 import type { EthBaseInfo } from './share/doip'
 import { LinMode } from './share/lin'
+import { resolveLogSelection } from './share/logFile'
 import { isRunnableScriptNode } from './share/nodeEnable'
 import { getAllSysVar } from './share/sysVar'
 import type { TesterInfo } from './share/tester'
@@ -112,8 +113,8 @@ export function prepareProjectVars(
 }
 
 /**
- * Attach all configured ASC/BLF file loggers from `data.logs`.
- * Shared by GUI and CLI.
+ * Attach file loggers after prepareProjectVars and before opening hardware.
+ * Each logger only receives its selected devices and matching record types.
  */
 export function startProjectFileLogs(
   logs: Record<string, LogItem> | undefined,
@@ -125,7 +126,27 @@ export function startProjectFileLogs(
 
   const parsedProjectName = path.parse(projectName).name
   for (const log of Object.values(logs)) {
+    if (log.disabled) continue
     if (log.type == 'file' && (log.format == 'asc' || log.format == 'blf')) {
+      const { channels, methods, ignoredDevices, ignoredMethods, hasRecordType } =
+        resolveLogSelection(log, global.dataSet?.devices ?? {})
+      const issues: string[] = []
+      if (!hasRecordType) {
+        issues.push(log.format === 'blf' ? 'Select CAN for BLF' : 'Select CAN or LIN for ASC')
+      }
+      if (!channels.length && !ignoredDevices.length) issues.push('No devices connected')
+      if (hasRecordType && ignoredDevices.length) {
+        issues.push(`Missing or incompatible devices: ${ignoredDevices.join(', ')}`)
+      }
+      if (log.channel?.length && ignoredMethods.length) {
+        issues.push(`Unmatched record types: ${ignoredMethods.join(', ')}`)
+      }
+      if (issues.length) {
+        const action = channels.length ? 'Ignoring invalid selections for' : 'Skipping'
+        sysLog.warn(`${action} logger "${log.name}". ${issues.join('. ')}.`)
+      }
+      if (!channels.length) continue
+
       const configuredPath = path.isAbsolute(log.path) ? log.path : path.join(projectPath, log.path)
       const logFilePath = resolveLogFilePath(configuredPath, log.format, {
         loggerName: log.name,
@@ -135,10 +156,8 @@ export function startProjectFileLogs(
 
       const id =
         log.format === 'blf'
-          ? addDeviceTransport(() =>
-              blfTransport(logFilePath, log.channel, log.method, log.compression)
-            )
-          : addDeviceTransport(() => ascTransport(logFilePath, log.channel, log.method))
+          ? addDeviceTransport(() => blfTransport(logFilePath, channels, methods, log.compression))
+          : addDeviceTransport(() => ascTransport(logFilePath, channels, methods))
 
       ids.push(id)
     }

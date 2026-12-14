@@ -2,6 +2,7 @@ import path from 'path'
 import fs from 'fs'
 import { CanAddr, CanMessage, formatError, getTsUs, swapAddr } from './share/can'
 import { shouldDeliverCanFrameToNode } from './share/canScriptNotify'
+import { CAN_LOG_METHODS, LIN_LOG_METHODS } from './share/logFile'
 import { TesterInfo } from './share/tester'
 import UdsTester, {
   linApiBaudRateCtrl,
@@ -1419,9 +1420,6 @@ export class NodeClass {
         ? targetPath
         : path.resolve(this.projectPath, targetPath)
 
-      const canMethods = ['canBase', 'canError']
-      const linMethods = ['linBase', 'linError', 'linEvent']
-
       let enableCan: boolean
       let enableLin: boolean
       if (format === 'blf') {
@@ -1453,7 +1451,7 @@ export class NodeClass {
         throw new Error('At least one of can or lin logging must be enabled')
       }
 
-      const methods: string[] = [...(enableCan ? canMethods : []), ...(enableLin ? linMethods : [])]
+      const methods = [...(enableCan ? CAN_LOG_METHODS : []), ...(enableLin ? LIN_LOG_METHODS : [])]
 
       if (data.compression !== undefined) {
         if (
@@ -1480,18 +1478,32 @@ export class NodeClass {
         return undefined
       }
 
+      const busLabel = enableCan && enableLin ? 'CAN/LIN' : enableCan ? 'CAN' : 'LIN'
       let targetDevices: string[]
       if (data.devices !== undefined) {
         if (!Array.isArray(data.devices) || data.devices.length === 0) {
           throw new Error('Log devices must be a non-empty array')
         }
         const resolved = new Set<string>()
+        const ignored: string[] = []
         for (const entry of data.devices) {
           const deviceId = resolveDeviceId(entry)
           if (!deviceId) {
             throw new Error(`Log device '${entry}' not found`)
           }
-          resolved.add(deviceId)
+          if (
+            (enableCan && this.canBaseMap.has(deviceId)) ||
+            (enableLin && this.linBaseMap.has(deviceId))
+          ) {
+            resolved.add(deviceId)
+          } else {
+            ignored.push(entry)
+          }
+        }
+        if (ignored.length) {
+          const reason = `${ignored.join(', ')} cannot record ${busLabel} traffic`
+          if (!resolved.size) throw new Error(`Cannot start log "${rawPath}". ${reason}.`)
+          sysLog.warn(`Log "${rawPath}" skipped incompatible devices. ${reason}.`)
         }
         targetDevices = [...resolved]
       } else {
@@ -1509,7 +1521,6 @@ export class NodeClass {
       }
 
       if (targetDevices.length === 0) {
-        const busLabel = enableCan && enableLin ? 'CAN/LIN' : enableCan ? 'CAN' : 'LIN'
         throw new Error(`No active ${busLabel} devices available for logging`)
       }
 

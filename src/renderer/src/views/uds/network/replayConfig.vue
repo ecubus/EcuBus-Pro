@@ -280,9 +280,8 @@ if (formData.value.speedFactor === undefined) {
 if (formData.value.repeatCount === undefined) {
   formData.value.repeatCount = 1
 }
-if (formData.value.mode === undefined) {
-  formData.value.mode = 'offline'
-}
+// Older projects defaulted to the disabled online option.
+formData.value.mode = 'offline'
 if (formData.value.useOriginalTime === undefined) {
   formData.value.useOriginalTime = true
 }
@@ -424,34 +423,34 @@ const assignedDevices = computed(() => {
 
 // Channel map data for the table
 const channelMapData = ref<ReplayChannelMap[]>([])
-const detectedLogChannels = ref<number[]>([])
-const detectedTruncated = ref(false)
-const detectedScanned = ref(0)
-const channelScanDone = ref(false)
+const channelScan = ref<ReplayLogChannelScan>()
 const channelScanPending = ref(false)
 let channelScanGen = 0
 let channelMapRevision = 0
 
 const detectedHint = computed(() => {
-  if (!channelScanDone.value) return ''
-  if (detectedLogChannels.value.length === 0) {
+  const scan = channelScan.value
+  if (!scan) return ''
+  const warning = scan.skippedSymbolicFrames
+    ? i18next.t('uds.trace.messages.skippedSymbolicFrames', { count: scan.skippedSymbolicFrames })
+    : ''
+  if (scan.channels.length === 0) {
+    if (warning) return warning
     return i18next.t('uds.network.replayConfig.channelMap.noFrames')
   }
-  const channels = detectedLogChannels.value.join(', ')
-  if (detectedTruncated.value) {
+  const channels = scan.channels.join(', ')
+  if (scan.truncated) {
     return i18next.t('uds.network.replayConfig.channelMap.detectedPartial', {
       channels,
-      scanned: detectedScanned.value
+      scanned: scan.scanned
     })
   }
-  return i18next.t('uds.network.replayConfig.channelMap.detected', { channels })
+  const detected = i18next.t('uds.network.replayConfig.channelMap.detected', { channels })
+  return warning ? `${detected} ${warning}` : detected
 })
 
 function applyDetectedChannels(scan: ReplayLogChannelScan, revisionAtStart: number) {
-  detectedLogChannels.value = scan.channels
-  detectedTruncated.value = scan.truncated
-  detectedScanned.value = scan.scanned
-  channelScanDone.value = true
+  channelScan.value = scan
   if (scan.channels.length === 0) return
   // Ignore a late scan if the user already edited the table.
   if (revisionAtStart !== channelMapRevision) return
@@ -464,10 +463,7 @@ async function scanLogChannels(filePath: string, format: string | undefined) {
   const gen = ++channelScanGen
   const revisionAtStart = channelMapRevision
   if (!filePath || (format !== 'asc' && format !== 'blf')) {
-    detectedLogChannels.value = []
-    detectedTruncated.value = false
-    detectedScanned.value = 0
-    channelScanDone.value = false
+    channelScan.value = undefined
     channelScanPending.value = false
     return
   }
@@ -481,7 +477,7 @@ async function scanLogChannels(filePath: string, format: string | undefined) {
     applyDetectedChannels(scan, revisionAtStart)
   } catch {
     if (gen !== channelScanGen) return
-    channelScanDone.value = false
+    channelScan.value = undefined
   } finally {
     if (gen === channelScanGen) channelScanPending.value = false
   }

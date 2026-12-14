@@ -1,5 +1,25 @@
 # EcuBus-Pro 发布说明
 
+## 0.8.70
+
+自 v0.8.69 以来的变更：
+
+- feat(xcp)：新增 Rust N-API A2L 解析器、查看器、worker API 及示例（[#503](https://github.com/ecubus/EcuBus-Pro/pull/503)）
+- fix(vector)：通过活动总线能力检测 LIN 和 CAN 附加总线（[#501](https://github.com/ecubus/EcuBus-Pro/pull/501)）（[#502](https://github.com/ecubus/EcuBus-Pro/pull/502)）
+- feat(attach)：共享会话附加模式——AI 可加入正在运行的 GUI 会话（[#500](https://github.com/ecubus/EcuBus-Pro/pull/500)）
+- feat(mcp)：新增 MCP 服务器，用于 AI 驱动的 ECU 测试（[#499](https://github.com/ecubus/EcuBus-Pro/pull/499)）
+- 修复构建
+- feat(cli)：增强项目脚本的构建流程与日志记录
+- fix(build)：为计划测试节点提供必需的 children 数组
+- fix(cli)：与 GUI 共享测试选择和串口打开功能
+- feat(xcp)：新增 XCP 主站、XCPlite 覆盖及连接 UI（[#432](https://github.com/ecubus/EcuBus-Pro/pull/432)）
+- fix(panel)：使选框与拖拽坐标对齐（[#496](https://github.com/ecubus/EcuBus-Pro/pull/496)）
+- feat(can)：新增 CSS Electronics CANsub 设备支持（[#495](https://github.com/ecubus/EcuBus-Pro/pull/495)）
+- docs(lincable)：在国际购买选项中新增 Tindie 链接（[#494](https://github.com/ecubus/EcuBus-Pro/pull/494)）
+- fix(log)：在 globalStop 和测试停止时等待所有 logger 完成完全异步刷新
+- feat(ostrace)：增强 OS trace 解析、时间线概览及时序分析
+- feat(worker)：新增 ASC/BLF 日志记录 API 并修复测试生命周期钩子
+
 ## 0.8.69
 
 自 v0.8.68 以来的变更：

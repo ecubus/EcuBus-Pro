@@ -1,34 +1,34 @@
 # XCP
 
-EcuBus-Pro 包含一个 ASAM MCD-1 XCP 主站，用于通过 **CAN / CAN-FD**、**UDP** 和 **TCP** 连接到 XCP 从站，并内置基于 Rust N-API 的 **ASAM MCD-2 MC（A2L）** 解析引擎和高性能 **A2L 查看窗口**。您可以在 GUI 中配置连接与 A2L 文件路径、流畅浏览数万条观测量与标定量、在 Trace 窗口中监控解码后的 XCP 流量，并通过 TypeScript 脚本自动化测量、标定和编程。
+EcuBus-Pro 包含一个 ASAM MCD-1 XCP 主站，可通过 **CAN / CAN-FD**、**UDP** 和 **TCP** 连接到 XCP 从站，并配有原生 Rust N-API **ASAM MCD-2 MC (A2L)** 解析器和虚拟化 **A2L 查看器**。您可以在 GUI 中配置连接和 A2L 文件，流畅地查看数万条测量量和特性，在跟踪窗口中监控解码后的 XCP 流量，并通过 TypeScript 脚本自动化测量、标定和编程。
 
 ## XCP 配置窗口
 
 通过菜单栏中的 **诊断 → XCP** 打开 XCP 配置窗口。
 
 1. 在连接树中点击 **添加** 以创建新的 XCP 连接。
-2. 为连接指定唯一的 **名称**（该名称可通过 `XcpCreateConnection('name')` 及 `XcpGetA2lSymbol('name', ...)` 从用户脚本中直接引用）。
-3. 选择 **传输层** 并填写传输参数。
-4. 可在 **A2L** 区域关联 A2L 文件：
-   - 点击 **Browse** 选择 `.a2l` 文件（工程已保存时自动转为相对路径）。
-   - 点击 **Parse** 调用 Rust N-API 解析器预览工程/模块符号统计与警告，并自动将 `IF_DATA XCP` 中的 DAQ 事件合并到 **DAQ event** 下拉列表。
-   - 点击 **View** 可直接在 **A2L Viewer** 窗口中打开该文件。
-5. 使用 **连接并读取事件** 发送 `CONNECT`、读取从站属性（`MAX_CTO`、`MAX_DTO`、字节序、地址粒度、资源），并查询实时 DAQ 事件通道（`GET_DAQ_EVENT_INFO`）。
+2. 为连接指定唯一的 **名称**（该名称可直接在用户脚本中通过 `XcpCreateConnection('name')` 以及 `XcpGetA2lSymbol('name', ...)` 等 A2L 辅助函数引用）。
+3. 选择 **传输方式** 并填写传输参数。
+4. （可选）在 **A2L** 区域配置一个 **A2L 文件**：
+   - 点击 **浏览** 选择一个 `.a2l` 文件（尽可能相对于项目文件夹存储）。
+   - 点击 **解析** 通过 Rust N-API 插件解析该文件，预览项目/模块符号数量和警告，并自动将 `IF_DATA XCP` 中的 XCP DAQ 事件合并到 **DAQ 事件** 下拉列表中。
+   - 点击 **查看** 直接在 **A2L 查看器** 中打开该文件。
+5. 使用 **连接并读取事件** 发送 `CONNECT`，读取从站属性（`MAX_CTO`、`MAX_DTO`、字节序、地址粒度、资源），并查询实时 DAQ 事件通道（`GET_DAQ_EVENT_INFO`）。
 
-![XCP 配置与 A2L 预览](../../../media/um/xcp/xcp-config-a2l.png)
+![XCP 配置及 A2L](../../../media/um/xcp/xcp-config-a2l.png)
 
-## A2L 查看窗口（A2L Viewer）
+## A2L 查看器
 
-与 **Services** 按 UDS Tester 展开下拉类似，点击顶部 **诊断 → A2L Viewer** 下拉菜单即可选择任意 XCP 实例打开对应的 A2L 查看窗口（也可以在 XCP 配置页直接点击 **View**）。
+在 **诊断 → A2L 查看器** 下拉菜单中选择任意已配置的 XCP 连接来打开 A2L 查看器（就像 **服务** 列出 UDS 测试仪一样），或从 XCP 连接中点击 **查看**。
 
-- **高性能架构**：A2L 解析结果常驻主进程 Rust 侧并按文件修改时间缓存，表格采用 `e-virt-table` Canvas 虚拟渲染，关键字搜索、类型过滤、分组过滤与分页均在 Rust 侧完成，上万条符号也能流畅滚动。
-- **按 XCP 实例独立窗口**：每个 XCP 实例拥有独立的 `A2L Viewer` 窗口并自动绑定其配置的 `a2lFile`，修改 A2L 路径或重命名连接时窗口会自动同步。
-- **多维检索**：支持切换 **Module**、按类型（`Measurement` / `Characteristic` / `Axis`）筛选、按 **Group** 筛选及名称/描述模糊搜索。
-- **符号详情与 IF_DATA 信息**：点击表格任意行即可在底部面板查看地址、地址扩展、数据类型、字节序、BitMask、数组维度、上下限与 `COMPU_METHOD` 详情（支持一键复制符号名与十六进制地址）；点击 **Info** 可查看 `IF_DATA XCP` 的 CAN/UDP/TCP 参数、DAQ 事件表与解析警告。
+- **高性能渲染**：解析后的 A2L AST 缓存在主进程（Rust N-API `a2lfile`）中，而符号表则在 `e-virt-table` Canvas 虚拟网格上渲染，并支持 Rust 端过滤和分页——可流畅处理包含 10,000+ 个符号的 ECU A2L 文件。
+- **按实例窗口**：每个 XCP 连接都会打开其自己的 `A2L Viewer` 窗口，并与其配置的 `a2lFile` 关联，当文件路径更改或连接重命名时会自动更新。
+- **搜索与过滤**：按 **模块**、符号 **类型**（`Measurement`、`Characteristic`、`Axis`）、**组** 进行过滤，并在名称和描述中进行子字符串搜索。
+- **符号详情与 IF_DATA 信息**：点击任意行可查看其地址、扩展、数据类型、字节序、位掩码、维度、限制以及 `COMPU_METHOD` 详细信息（可一键复制符号名称和十六进制地址）。点击 **信息** 可查看 `IF_DATA XCP` 的 CAN/UDP/TCP 参数、DAQ 事件以及非致命解析器警告。
 
 ![A2L 查看器渲染 12,387 个符号](../../../media/um/xcp/a2l-viewer.png)
 
-![A2L 文件与 XCP IF_DATA 信息](../../../media/um/xcp/a2l-viewer-info.png)
+![A2L 文件和 XCP IF_DATA 信息](../../../media/um/xcp/a2l-viewer-info.png)
 
 ## 支持的传输层
 
@@ -104,10 +104,10 @@ Util.Init(async () => {
 
 ### 在脚本中读取 A2L 内容
 
-脚本可直接调用由 Rust N-API 驱动的 A2L 查询接口，无需手动解析文本。所有 A2L 辅助函数的 `target` 参数都支持三种形式：
-- `XcpCreateConnection(...)` 返回的已打开 XCP 连接句柄（自动使用该连接配置的 `a2lFile`）；
-- **诊断 → XCP** 中保存的连接名称；
-- 直接传入 `.a2l` 文件路径（相对工程目录或绝对路径）。
+脚本可以查询由 Rust N-API 引擎解析的 A2L 文件，而无需手动解析文本。每个 A2L 辅助函数都接受一个 `target`，它可以是：
+- 来自 `XcpCreateConnection(...)` 的已打开 XCP 连接句柄（使用其配置的 `a2lFile`），
+- 来自 **Diagnostics → XCP** 的已保存 XCP 连接名称，或
+- 直接的 `.a2l` 文件路径（相对于项目目录或绝对路径）。
 
 ```ts
 import {
@@ -122,17 +122,13 @@ import {
 } from 'ECB'
 
 Util.Init(async () => {
-  // 获取 A2L 摘要并按名称查询单个符号
+  // 检查元数据并按名称查找符号
   const summary = await XcpGetA2lSummary('xcp_ecu')
-  console.log('A2L project:', summary.projectName, summary.modules[0])
+  console.log('A2L 项目：', summary.projectName, summary.modules[0])
 
   const sym = await XcpGetA2lSymbol('xcp_ecu', 'ASAM.M.SCALAR.UBYTE.IDENTICAL')
-  const matches = await XcpQueryA2lSymbols('xcp_ecu', {
-    query: 'SCALAR',
-    kind: 'measurement',
-    limit: 10
-  })
-  console.log('Matched measurements:', matches.total)
+  const matches = await XcpQueryA2lSymbols('xcp_ecu', { query: 'SCALAR', kind: 'measurement', limit: 10 })
+  console.log('匹配的测量量：', matches.total)
 
   const handle = await XcpCreateConnection('xcp_ecu')
   try {
@@ -148,7 +144,7 @@ Util.Init(async () => {
 })
 ```
 
-> **性能提示**：主进程会按文件路径与修改时间缓存已解析的 A2L 文档。面对数 MB、上万符号的大型 A2L 文件，建议优先使用 `XcpGetA2lSummary`、`XcpQueryA2lSymbols` 和 `XcpGetA2lSymbol` 按需查询，避免用 `XcpGetA2l` 一次性跨线程序列化全部符号。
+> **性能提示**：解析后的 A2L 文档会按文件路径和修改时间戳缓存于主进程。对于大型多兆字节的 A2L 文件（10,000+ 个符号），请优先使用 `XcpGetA2lSummary`、`XcpQueryA2lSymbols` 和 `XcpGetA2lSymbol`，而不是使用 `XcpGetA2l` 传输完整模块对象。
 
 ### 可用的 Worker 辅助函数
 
@@ -158,8 +154,8 @@ Util.Init(async () => {
 - **编程（PGM）**：`XcpProgramStart`、`XcpProgramClear`、`XcpProgram`、`XcpProgramNext`、`XcpProgramReset`、`XcpProgramVerify`
 - **A2L**：`XcpGetA2l`、`XcpGetA2lSummary`、`XcpGetA2lSymbol`、`XcpQueryA2lSymbols`、`XcpGetA2lIfData`
 
-## 示例工程
+## 示例项目
 
-内置示例 **XCP + A2L 示例**（`resources/examples/xcp/`）包含零硬件可运行的仿真 XCP-on-CAN 从站（`SIMULATE_0`）、标准 `ASAP2_Demo_V161.a2l` 以及包含 12,387 个符号的大型车规 ECU A2L（`4520D30S.a2l`），开箱即可体验 XCP 通信与 A2L 查看器。
+请参阅内置的 **XCP + A2L Demo** 示例（`resources/examples/xcp/`），其中包含一个使用模拟 XCP-on-CAN 从站（`SIMULATE_0`）、`ASAP2_Demo_V161.a2l` 以及包含 12,387 个符号的 ECU A2L 文件（`4520D30S.a2l`）的完整可运行项目。
 
-![XCP + A2L 示例运行效果](../../../media/um/xcp/xcp-demo-run.png)
+![XCP + A2L 演示在 Trace 与报文中的执行情况](../../../media/um/xcp/xcp-demo-run.png)

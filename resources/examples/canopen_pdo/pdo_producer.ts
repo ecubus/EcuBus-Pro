@@ -33,7 +33,7 @@ Util.OnVar('MotorSpeedPlus', async (value) => {
     if (speed > 100) {
       speed = 100
     }
-    device.setValue(0x2001, 0, speed)
+    device.od.setValue(0x2001, 0, speed)
   }
 })
 Util.OnVar('MotorSpeedMinus', async (value) => {
@@ -42,7 +42,7 @@ Util.OnVar('MotorSpeedMinus', async (value) => {
     if (speed < 0) {
       speed = 0
     }
-    device.setValue(0x2001, 0, speed)
+    device.od.setValue(0x2001, 0, speed)
   }
 })
 
@@ -69,7 +69,7 @@ Util.Init(() => {
   // Send the PDO
   let count = 0
   const timer = setInterval(() => {
-    device.setValue(0x2000, 0, ++count)
+    device.od.setValue(0x2000, 0, ++count)
 
     if (count >= 3) {
       // Cleanup

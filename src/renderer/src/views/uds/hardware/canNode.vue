@@ -378,6 +378,7 @@ import {
   CanBaseInfo,
   CanDevice,
   CanBitrate,
+  nominalBitrateHz,
   RENODE_DEFAULT_BUS,
   RENODE_DEFAULT_HOST,
   RENODE_DEFAULT_MACHINE,
@@ -1619,6 +1620,56 @@ const showCalculator = (row: CanBitrate) => {
 const calculatorVisible = ref(false)
 const currentRow = ref<CanBitrate | null>(null)
 
+function syncKvaserFreq(row: CanBitrate, clockMHz: number) {
+  const hz = nominalBitrateHz(row, clockMHz)
+  if (hz > 0) row.freq = hz
+}
+
+watch(
+  () =>
+    props.vendor === 'kvaser'
+      ? [
+          data.value.bitrate.clock,
+          data.value.bitrate.preScaler,
+          data.value.bitrate.timeSeg1,
+          data.value.bitrate.timeSeg2,
+          data.value.bitrate.freq,
+          data.value.bitratefd?.preScaler,
+          data.value.bitratefd?.timeSeg1,
+          data.value.bitratefd?.timeSeg2,
+          data.value.bitratefd?.freq
+        ]
+      : null,
+  (now, prev) => {
+    if (props.vendor !== 'kvaser' || !now || !prev) return
+    const clock = Number(data.value.bitrate.clock || 16)
+    const nominalTimingChanged =
+      now[0] !== prev[0] || now[1] !== prev[1] || now[2] !== prev[2] || now[3] !== prev[3]
+    const nominalFreqEdited = now[4] !== prev[4] && !nominalTimingChanged
+    if (nominalFreqEdited) {
+      const quanta = data.value.bitrate.timeSeg1 + data.value.bitrate.timeSeg2 + 1
+      const prescaler = Math.max(
+        1,
+        Math.round((clock * 1_000_000) / (data.value.bitrate.freq * quanta))
+      )
+      if (prescaler !== data.value.bitrate.preScaler) data.value.bitrate.preScaler = prescaler
+    } else if (nominalTimingChanged) {
+      syncKvaserFreq(data.value.bitrate, clock)
+    }
+    const fd = data.value.bitratefd
+    if (!fd) return
+    const fdTimingChanged = now[5] !== prev[5] || now[6] !== prev[6] || now[7] !== prev[7]
+    const fdFreqEdited = now[8] !== prev[8] && !fdTimingChanged && !nominalTimingChanged
+    if (fdFreqEdited) {
+      const quanta = fd.timeSeg1 + fd.timeSeg2 + 1
+      const prescaler = Math.max(1, Math.round((clock * 1_000_000) / (fd.freq * quanta)))
+      if (prescaler !== fd.preScaler) fd.preScaler = prescaler
+    } else if (fdTimingChanged || now[0] !== prev[0]) {
+      syncKvaserFreq(fd, clock)
+    }
+  }
+)
+
 const handleCalculatorResult = (result: any) => {
   if (currentRow.value) {
     const index = tableList.value.indexOf(currentRow.value)
@@ -1628,11 +1679,17 @@ const handleCalculatorResult = (result: any) => {
       data.value.bitrate.timeSeg2 = result.t2
       data.value.bitrate.sjw = result.sjw
       data.value.bitrate.preScaler = result.presc
+      if (props.vendor === 'kvaser') {
+        syncKvaserFreq(data.value.bitrate, Number(data.value.bitrate.clock || 16))
+      }
     } else if (index == 1 && data.value.bitratefd) {
       data.value.bitratefd.timeSeg1 = result.t1
       data.value.bitratefd.timeSeg2 = result.t2
       data.value.bitratefd.sjw = result.sjw
       data.value.bitratefd.preScaler = result.presc
+      if (props.vendor === 'kvaser') {
+        syncKvaserFreq(data.value.bitratefd, Number(data.value.bitrate.clock || 16))
+      }
     }
     nextTick(() => {
       ruleFormRef.value?.validateField('bitrate')

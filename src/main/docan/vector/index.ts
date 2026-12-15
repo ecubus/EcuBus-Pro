@@ -8,7 +8,8 @@ import {
   CanDevice,
   getTsUs,
   CanMessage,
-  getDlcByLen
+  getDlcByLen,
+  nominalBitrateHz
 } from '../../share/can'
 import { EventEmitter } from 'events'
 import { cloneDeep, set } from 'lodash'
@@ -164,11 +165,18 @@ export class VECTOR_CAN extends CanBase {
       VECTOR.xlClosePort(this.PortHandle.value())
       throw new Error(this.getError(xlStatus))
     }
+    try {
+      this.configureChannel(info)
+    } catch (err) {
+      VECTOR.xlClosePort(this.PortHandle.value())
+      throw err
+    }
+  }
+  private configureChannel(info: CanBaseInfo) {
+    let xlStatus = 0
     if (this.PermissionMask.value() == 0) {
-      //allow failed
-      // throw new Error('PermissionMask failed')
-      global.sysLog.warn(
-        `${this.info.name}: No init access for the channel. The channel is configured by another application.`
+      throw new Error(
+        'Vector did not grant bitrate control. Exit EcuBus-Pro completely and start again. Close any other CAN program first.'
       )
     }
 
@@ -187,24 +195,19 @@ export class VECTOR_CAN extends CanBase {
       fdParams.sjwDbr = info.bitratefd.sjw
       fdParams.options = 0 // 可选：启用 ISO 标准帧格式
 
-      xlStatus = VECTOR.xlCanFdSetConfiguration(
-        this.PortHandle.value(),
-        this.channelMask,
-        fdParams
-      )
+      xlStatus = VECTOR.xlCanFdSetConfiguration(this.PortHandle.value(), this.channelMask, fdParams)
       if (xlStatus !== 0) {
         throw new Error(this.getError(xlStatus))
       }
     } else {
-      //普通CAN
-      const params = new VECTOR.XLchipParams()
-      params.bitRate = info.bitrate.freq
-      params.sjw = info.bitrate.sjw
-      params.tseg1 = info.bitrate.timeSeg1
-      params.tseg2 = info.bitrate.timeSeg2
-      params.sam = 1
-
-      xlStatus = VECTOR.xlCanSetChannelParams(this.PortHandle.value(), this.channelMask, params)
+      // xlCanSetChannelParams rejects segment counts the controller cannot
+      // program (for example tseg1 51) with XL_ERR_WRONG_PARAMETER.
+      // The bitrate argument is the table value; the driver chooses segments.
+      xlStatus = VECTOR.xlCanSetChannelBitrate(
+        this.PortHandle.value(),
+        this.channelMask,
+        nominalBitrateHz(info.bitrate)
+      )
       if (xlStatus !== 0) {
         throw new Error(this.getError(xlStatus))
       }

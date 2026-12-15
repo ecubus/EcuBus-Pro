@@ -6,7 +6,8 @@ import {
   getLenByDlc,
   CanBaseInfo,
   CanDevice,
-  CanMessage
+  CanMessage,
+  kvaserBusTiming
 } from '../../share/can'
 import { EventEmitter } from 'events'
 import { cloneDeep, set } from 'lodash'
@@ -122,6 +123,9 @@ export class KVASER_CAN extends CanBase {
       throw new Error(err2str(ret))
     }
     this.handle = ret
+    const accessReport = Buffer.alloc(4)
+    accessReport.writeUInt32LE(1)
+    KV.canIoCtl(this.handle, KV.canIOCTL_SET_REPORT_ACCESS_ERRORS, accessReport)
     const targetDevice = devices.find((item) => item.handle == info.handle)
     if (targetDevice == undefined) {
       throw new Error('device not found')
@@ -149,30 +153,39 @@ export class KVASER_CAN extends CanBase {
       this.handle,
       info.silent ? KV.canDRIVER_SILENT : KV.canDRIVER_NORMAL
     )
+    if (ret === KV.canERR_NO_ACCESS) {
+      this.closeForBitrateLock()
+    }
     if (ret != 0) {
       throw new Error(err2str(ret))
     }
 
-    //bitrate
+    // canSetBusParams has no prescaler. Pass the table baud rate, and shorten
+    // segments the Leaf controller cannot decode (for example tseg1 25).
+    const nominal = kvaserBusTiming(info.bitrate)
     ret = KV.canSetBusParams(
       this.handle,
-      Number(info.bitrate.freq),
-      info.bitrate.timeSeg1,
-      info.bitrate.timeSeg2,
-      info.bitrate.sjw,
+      nominal.freq,
+      nominal.tseg1,
+      nominal.tseg2,
+      nominal.sjw,
       1,
       0
     )
+    if (ret === KV.canERR_NO_ACCESS) {
+      this.closeForBitrateLock()
+    }
     if (ret < 0) {
       throw new Error(err2str(ret))
     }
     if (info.canfd && info.bitratefd) {
+      const dataPhase = kvaserBusTiming(info.bitratefd, Number(info.bitrate.clock))
       ret = KV.canSetBusParamsFd(
         this.handle,
-        Number(info.bitratefd.freq),
-        info.bitratefd.timeSeg1,
-        info.bitratefd.timeSeg2,
-        info.bitratefd.sjw
+        dataPhase.freq,
+        dataPhase.tseg1,
+        dataPhase.tseg2,
+        dataPhase.sjw
       )
       if (ret != 0) {
         throw new Error(err2str(ret))
@@ -187,6 +200,16 @@ export class KVASER_CAN extends CanBase {
     KV.CreateTSFN(this.handle, this.id, this.callback.bind(this))
     this.attachCanMessage(this.busloadCb)
   }
+  private closeForBitrateLock(): never {
+    try {
+      KV.canClose(this.handle)
+    } catch {
+      // The channel is already being torn down.
+    }
+    throw new Error(
+      'Kvaser refused to change the bitrate. Unplug the Leaf Light USB cable, plug it back in, close any other CAN program, and start again.'
+    )
+  }
   static loadDllPath(dllPath: string) {
     if (process.platform == 'win32') {
       KV.LoadDll(dllPath)
@@ -199,6 +222,13 @@ export class KVASER_CAN extends CanBase {
     }
   }
   callback() {
+    try {
+      this.drainReads()
+    } finally {
+      KV.SignalReadDrained(this.id)
+    }
+  }
+  private drainReads() {
     while (!this.closed) {
       const dlc = new KV.JSUINT32()
       const flag = new KV.JSUINT32()
@@ -284,9 +314,6 @@ export class KVASER_CAN extends CanBase {
               this.event.emit(this.getReadBaseId(message.id, message.msgType), message)
             }
           }
-
-          setImmediate(this.callback.bind(this))
-          return
         } else if (flagVal & KV.canMSG_ERROR_FRAME) {
           //error frame
 

@@ -1,0 +1,49 @@
+import { describe, expect, it } from 'vitest'
+import { kvaserBusTiming, nominalBitrateHz, type CanBitrate } from '../../src/main/share/can'
+
+function row(partial: Partial<CanBitrate>): CanBitrate {
+  return {
+    freq: 0,
+    timeSeg1: 25,
+    timeSeg2: 6,
+    sjw: 1,
+    preScaler: 2,
+    clock: '16',
+    ...partial
+  }
+}
+
+describe('nominalBitrateHz', () => {
+  it('matches the device-table baudrate for the CTIS Kvaser timing', () => {
+    expect(nominalBitrateHz(row({ freq: 500000 }))).toBe(250000)
+    expect(nominalBitrateHz(row({ preScaler: 1, freq: 250000 }))).toBe(500000)
+  })
+
+  it('uses the nominal clock for a CAN FD data-phase row', () => {
+    expect(nominalBitrateHz(row({ clock: '80', preScaler: 4, timeSeg1: 7, timeSeg2: 2 }), 16)).toBe(
+      400000
+    )
+  })
+})
+
+describe('kvaserBusTiming', () => {
+  it('keeps 250 kbit/s and shortens the CTIS 32-quanta setting to 16', () => {
+    expect(kvaserBusTiming(row({ freq: 500000 }))).toEqual({
+      freq: 250000,
+      tseg1: 12,
+      tseg2: 3,
+      sjw: 1
+    })
+  })
+
+  it('leaves a 16-quanta 500 kbit/s setting unchanged', () => {
+    expect(kvaserBusTiming(row({ timeSeg1: 13, timeSeg2: 2, preScaler: 2, freq: 250000 }))).toEqual(
+      {
+        freq: 500000,
+        tseg1: 13,
+        tseg2: 2,
+        sjw: 1
+      }
+    )
+  })
+})

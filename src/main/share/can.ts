@@ -13,6 +13,54 @@ export interface CanBitrate {
   zlgSpec?: string
 }
 
+/**
+ * Bit rate shown in the device table:
+ * clock / (prescaler * (tseg1 + tseg2 + 1)).
+ * `clockMHz` overrides `bitrate.clock` for a CAN FD data-phase row, which uses the nominal clock.
+ */
+export function nominalBitrateHz(bitrate: CanBitrate, clockMHz?: number): number {
+  const clock = Number(clockMHz ?? bitrate.clock ?? 0) * 1_000_000
+  const quanta = Number(bitrate.timeSeg1) + Number(bitrate.timeSeg2) + 1
+  const prescaler = Number(bitrate.preScaler)
+  if (clock > 0 && quanta > 1 && prescaler > 0) {
+    return Math.round(clock / (prescaler * quanta))
+  }
+  return Number(bitrate.freq)
+}
+
+/**
+ * Longest bit the Leaf Light v2 controller still decodes.
+ * canSetBusParams accepts 32 quanta and reports the requested bit rate, but the
+ * controller then sees no frames.
+ */
+export const KVASER_MAX_QUANTA = 16
+
+/**
+ * Bit timing to pass to canSetBusParams.
+ * The frequency is the device-table baud rate. Segments longer than the
+ * controller can decode are shortened while keeping the sample point.
+ */
+export function kvaserBusTiming(
+  bitrate: CanBitrate,
+  clockMHz?: number
+): { freq: number; tseg1: number; tseg2: number; sjw: number } {
+  const freq = nominalBitrateHz(bitrate, clockMHz)
+  let tseg1 = Math.max(1, Math.round(Number(bitrate.timeSeg1)))
+  let tseg2 = Math.max(1, Math.round(Number(bitrate.timeSeg2)))
+  const quanta = tseg1 + tseg2 + 1
+  if (quanta > KVASER_MAX_QUANTA) {
+    const sample = (tseg1 + 1) / quanta
+    tseg2 = Math.max(1, Math.round(KVASER_MAX_QUANTA * (1 - sample)))
+    tseg1 = KVASER_MAX_QUANTA - 1 - tseg2
+    if (tseg1 < 1) {
+      tseg1 = 1
+      tseg2 = KVASER_MAX_QUANTA - 2
+    }
+  }
+  const sjw = Math.max(1, Math.min(Math.round(Number(bitrate.sjw) || 1), tseg1, tseg2))
+  return { freq, tseg1, tseg2, sjw }
+}
+
 export type CanVendor =
   | 'peak'
   | 'simulate'

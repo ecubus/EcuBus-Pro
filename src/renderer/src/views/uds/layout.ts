@@ -30,6 +30,7 @@ import panelIcon1 from '@iconify/icons-mdi/solar-panel'
 import soaIcon from '@iconify/icons-material-symbols/linked-services'
 import osTraceIcon from '@iconify/icons-ph/crosshair-fill'
 import pluginIcon from '@iconify/icons-mdi/puzzle'
+import j1939Icon from '@iconify/icons-mdi/car-brake-alert'
 import { usePluginStore } from '@r/stores/plugin'
 import i18next from 'i18next'
 
@@ -191,6 +192,21 @@ export const layoutMap: Record<string, LayoutItem> = {
     key: 'tester',
     component: defineAsyncComponent(() => import('./tester/index.vue')),
     icon: textFields
+  },
+  j1939: {
+    i: 'J1939',
+    x: 0,
+    y: 0,
+    w: 980,
+    h: 640,
+    minW: 760,
+    minH: 420,
+    label: 'J1939 DTC',
+    labelKey: 'uds.windows.j1939',
+    key: 'j1939',
+    allowExt: true,
+    component: defineAsyncComponent(() => import('./j1939/index.vue')),
+    icon: j1939Icon
   },
   xcp: {
     i: 'Xcp',

@@ -35,6 +35,10 @@
         {
           "text": "模拟 CAN",
           "link": "can/simulate.md"
+        },
+        {
+          "text": "J1939 故障码",
+          "link": "can/j1939.md"
         }
       ]
     },

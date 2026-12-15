@@ -24,11 +24,14 @@ export const initRendererI18n = async (lng: string = 'en') => {
     lng = 'en'
   }
 
-  // 只加载当前语言的翻译
+  // 只加载当前语言的翻译。缺少的词回退到英文，避免把 uds.j1939.live 这类键名画到界面上。
   const translations = await loadLanguage(lng)
 
   // 构建正确的 resources 结构: { lng: { translation: {...} } }
   resources[lng] = { translation: translations }
+  if (lng !== 'en' && !resources.en) {
+    resources.en = { translation: await loadLanguage('en') }
+  }
 
   await i18next.init({
     lng,

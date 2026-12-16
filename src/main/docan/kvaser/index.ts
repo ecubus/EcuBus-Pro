@@ -179,7 +179,9 @@ export class KVASER_CAN extends CanBase {
       throw new Error(err2str(ret))
     }
     if (info.canfd && info.bitratefd) {
-      const dataPhase = kvaserBusTiming(info.bitratefd, Number(info.bitrate.clock))
+      const dataPhase = kvaserBusTiming(info.bitratefd, Number(info.bitrate.clock), {
+        limitQuanta: false
+      })
       ret = KV.canSetBusParamsFd(
         this.handle,
         dataPhase.freq,

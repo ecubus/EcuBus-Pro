@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import { kvaserBusTiming, nominalBitrateHz, type CanBitrate } from '../../src/main/share/can'
+import {
+  bitrateMismatch,
+  kvaserBusTiming,
+  nominalBitrateHz,
+  type CanBitrate
+} from '../../src/main/share/can'
 
 function row(partial: Partial<CanBitrate>): CanBitrate {
   return {
@@ -34,6 +39,25 @@ describe('kvaserBusTiming', () => {
       tseg2: 3,
       sjw: 1
     })
+  })
+
+  it('reports a Vector frequency that does not match its timing', () => {
+    expect(
+      bitrateMismatch(row({ clock: '16', preScaler: 2, timeSeg1: 13, timeSeg2: 2, freq: 250000 }))
+    ).toEqual({ timingHz: 500000, frequencyHz: 250000 })
+    expect(
+      bitrateMismatch(row({ clock: '16', preScaler: 4, timeSeg1: 12, timeSeg2: 3, freq: 250000 }))
+    ).toBeUndefined()
+  })
+
+  it('does not shorten a CAN FD data-phase timing that already divides the clock', () => {
+    expect(
+      kvaserBusTiming(
+        row({ clock: '80', preScaler: 2, timeSeg1: 15, timeSeg2: 4, freq: 2000000, sjw: 1 }),
+        80,
+        { limitQuanta: false }
+      )
+    ).toEqual({ freq: 2000000, tseg1: 15, tseg2: 4, sjw: 1 })
   })
 
   it('leaves a 16-quanta 500 kbit/s setting unchanged', () => {

@@ -29,36 +29,68 @@ export function nominalBitrateHz(bitrate: CanBitrate, clockMHz?: number): number
 }
 
 /**
- * Longest bit the Leaf Light v2 controller still decodes.
+ * Longest bit the Leaf Light v2 classic CAN controller still decodes.
  * canSetBusParams accepts 32 quanta and reports the requested bit rate, but the
- * controller then sees no frames.
+ * controller then sees no frames. CAN FD data-phase timing is not limited here.
  */
 export const KVASER_MAX_QUANTA = 16
 
 /**
+ * Reported when the frequency field and the timing fields describe different rates.
+ * Vector uses one number for the driver; leaving them apart silently keeps the old rate.
+ */
+export function bitrateMismatch(
+  bitrate: CanBitrate
+): { timingHz: number; frequencyHz: number } | undefined {
+  const timingHz = nominalBitrateHz(bitrate)
+  const frequencyHz = Math.round(Number(bitrate.freq))
+  if (!(timingHz > 0) || !(frequencyHz > 0) || timingHz === frequencyHz) return undefined
+  return { timingHz, frequencyHz }
+}
+
+/**
  * Bit timing to pass to canSetBusParams.
- * The frequency is the device-table baud rate. Segments longer than the
- * controller can decode are shortened while keeping the sample point.
+ * The frequency is the device-table baud rate. For classic CAN, segments longer
+ * than the Leaf can decode are shortened only when the device clock still divides
+ * the same bit rate by an integer prescaler.
  */
 export function kvaserBusTiming(
   bitrate: CanBitrate,
-  clockMHz?: number
+  clockMHz?: number,
+  options?: { limitQuanta?: boolean }
 ): { freq: number; tseg1: number; tseg2: number; sjw: number } {
+  const clock = Number(clockMHz ?? bitrate.clock ?? 0)
   const freq = nominalBitrateHz(bitrate, clockMHz)
   let tseg1 = Math.max(1, Math.round(Number(bitrate.timeSeg1)))
   let tseg2 = Math.max(1, Math.round(Number(bitrate.timeSeg2)))
   const quanta = tseg1 + tseg2 + 1
-  if (quanta > KVASER_MAX_QUANTA) {
-    const sample = (tseg1 + 1) / quanta
-    tseg2 = Math.max(1, Math.round(KVASER_MAX_QUANTA * (1 - sample)))
-    tseg1 = KVASER_MAX_QUANTA - 1 - tseg2
-    if (tseg1 < 1) {
-      tseg1 = 1
-      tseg2 = KVASER_MAX_QUANTA - 2
+  if (options?.limitQuanta !== false && quanta > KVASER_MAX_QUANTA && clock > 0 && freq > 0) {
+    const fitted = fitKvaserQuanta(clock * 1_000_000, freq, (tseg1 + 1) / quanta)
+    if (fitted) {
+      tseg1 = fitted.tseg1
+      tseg2 = fitted.tseg2
     }
   }
   const sjw = Math.max(1, Math.min(Math.round(Number(bitrate.sjw) || 1), tseg1, tseg2))
   return { freq, tseg1, tseg2, sjw }
+}
+
+function fitKvaserQuanta(
+  clockHz: number,
+  freq: number,
+  sample: number
+): { tseg1: number; tseg2: number } | undefined {
+  let best: { tseg1: number; tseg2: number; err: number } | undefined
+  for (let quanta = 8; quanta <= KVASER_MAX_QUANTA; quanta++) {
+    const prescaler = clockHz / (freq * quanta)
+    if (prescaler < 1 || Math.abs(prescaler - Math.round(prescaler)) > 1e-6) continue
+    const tseg2 = Math.max(1, Math.min(quanta - 2, Math.round(quanta * (1 - sample))))
+    const tseg1 = quanta - 1 - tseg2
+    if (tseg1 < 1) continue
+    const err = Math.abs((tseg1 + 1) / quanta - sample)
+    if (!best || err < best.err) best = { tseg1, tseg2, err }
+  }
+  return best
 }
 
 export type CanVendor =

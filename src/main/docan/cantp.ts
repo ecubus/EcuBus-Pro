@@ -553,11 +553,21 @@ export class CAN_TP implements CanTp {
         ])
         //ff
         const { sendData, usedLen } = this.getSendData(pci, addr, data)
-        const { ts } = await this.sendCanFrame(addr, sendData)
-        lastFrameSentTs = ts
-        sendLen = usedLen
+        // Subscribe before the first frame is acknowledged. A driver that drains
+        // its receive queue synchronously can deliver flow control in the same
+        // turn as the TX confirmation, before the code after await runs.
         const recvId = addrToId(swapAddr(addr))
         const socket = new CAN_SOCKET(this.base, recvId, addr)
+        let ts: number
+        try {
+          const sent = await this.sendCanFrame(addr, sendData)
+          ts = sent.ts
+        } catch (err) {
+          socket.close()
+          throw err
+        }
+        lastFrameSentTs = ts
+        sendLen = usedLen
         while (sendLen < data.length) {
           if (this.lastWriteError) {
             socket.close()

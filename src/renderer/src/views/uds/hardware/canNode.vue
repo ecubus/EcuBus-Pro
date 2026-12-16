@@ -1620,14 +1620,18 @@ const showCalculator = (row: CanBitrate) => {
 const calculatorVisible = ref(false)
 const currentRow = ref<CanBitrate | null>(null)
 
-function syncKvaserFreq(row: CanBitrate, clockMHz: number) {
+function tracksNominalFreq(vendor: string) {
+  return vendor === 'kvaser' || vendor === 'vector'
+}
+
+function syncNominalFreq(row: CanBitrate, clockMHz: number) {
   const hz = nominalBitrateHz(row, clockMHz)
   if (hz > 0) row.freq = hz
 }
 
 watch(
   () =>
-    props.vendor === 'kvaser'
+    tracksNominalFreq(props.vendor)
       ? [
           data.value.bitrate.clock,
           data.value.bitrate.preScaler,
@@ -1641,7 +1645,7 @@ watch(
         ]
       : null,
   (now, prev) => {
-    if (props.vendor !== 'kvaser' || !now || !prev) return
+    if (!tracksNominalFreq(props.vendor) || !now || !prev) return
     const clock = Number(data.value.bitrate.clock || 16)
     const nominalTimingChanged =
       now[0] !== prev[0] || now[1] !== prev[1] || now[2] !== prev[2] || now[3] !== prev[3]
@@ -1654,7 +1658,7 @@ watch(
       )
       if (prescaler !== data.value.bitrate.preScaler) data.value.bitrate.preScaler = prescaler
     } else if (nominalTimingChanged) {
-      syncKvaserFreq(data.value.bitrate, clock)
+      syncNominalFreq(data.value.bitrate, clock)
     }
     const fd = data.value.bitratefd
     if (!fd) return
@@ -1665,7 +1669,7 @@ watch(
       const prescaler = Math.max(1, Math.round((clock * 1_000_000) / (fd.freq * quanta)))
       if (prescaler !== fd.preScaler) fd.preScaler = prescaler
     } else if (fdTimingChanged || now[0] !== prev[0]) {
-      syncKvaserFreq(fd, clock)
+      syncNominalFreq(fd, clock)
     }
   }
 )
@@ -1679,16 +1683,16 @@ const handleCalculatorResult = (result: any) => {
       data.value.bitrate.timeSeg2 = result.t2
       data.value.bitrate.sjw = result.sjw
       data.value.bitrate.preScaler = result.presc
-      if (props.vendor === 'kvaser') {
-        syncKvaserFreq(data.value.bitrate, Number(data.value.bitrate.clock || 16))
+      if (tracksNominalFreq(props.vendor)) {
+        syncNominalFreq(data.value.bitrate, Number(data.value.bitrate.clock || 16))
       }
     } else if (index == 1 && data.value.bitratefd) {
       data.value.bitratefd.timeSeg1 = result.t1
       data.value.bitratefd.timeSeg2 = result.t2
       data.value.bitratefd.sjw = result.sjw
       data.value.bitratefd.preScaler = result.presc
-      if (props.vendor === 'kvaser') {
-        syncKvaserFreq(data.value.bitratefd, Number(data.value.bitrate.clock || 16))
+      if (tracksNominalFreq(props.vendor)) {
+        syncNominalFreq(data.value.bitratefd, Number(data.value.bitrate.clock || 16))
       }
     }
     nextTick(() => {

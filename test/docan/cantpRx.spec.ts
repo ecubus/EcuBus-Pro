@@ -317,6 +317,27 @@ describe('UDS client P2 on CAN_TP_SOCKET', () => {
     dispose()
   })
 
+  it('accepts flow control delivered in the same turn as the first-frame confirmation', async () => {
+    const base = new ManualConfirmCan()
+    const addr = { ...testerAddr, nBs: 200 }
+    const rxId = addrToId(swapAddr(addr))
+    base.writeBase = (_id, _msgType, data) => {
+      base.sent.push(data)
+      return new Promise<number>((resolve) => {
+        resolve(1000)
+        if (base.sent.length === 1) {
+          base.event.emit(base.getReadBaseId(rxId, addr), {
+            data: Buffer.from([0x30, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]),
+            ts: 2000
+          })
+        }
+      })
+    }
+    const tp = new CAN_TP(base as any)
+    await expect(tp.writeTp(addr, Buffer.from([1, 2, 3, 4, 5, 6, 7, 8, 9]))).resolves.toBe(1000)
+    tp.close(false)
+  })
+
   it('keeps a plain read timeout for sockets without the option', async () => {
     const { base, socket, dispose } = setup()
     const { ff, cfs } = segment(payload)

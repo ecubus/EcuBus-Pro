@@ -303,9 +303,15 @@ export function isPlaceholderDtc(dtc: ParsedDtc): boolean {
 export function parseDmPayload(
   data: Uint8Array
 ): { lamps: LampStatus; dtcs: ParsedDtc[] } | undefined {
-  if (data.length < 2) return undefined
+  // A usable DM needs the two lamp bytes plus one 4-byte DTC. An 8-byte
+  // single frame may carry two padding bytes after that DTC. Anything else
+  // with a short tail is truncated and must not replace a previous snapshot.
+  if (data.length < 6) return undefined
+  const body = data.length - 2
+  if (body % 4 !== 0 && data.length !== 8) return undefined
   const dtcs: ParsedDtc[] = []
-  for (let offset = 2; offset + 4 <= data.length; offset += 4) {
+  const dtcBytes = data.length === 8 ? 4 : body
+  for (let offset = 2; offset + 4 <= 2 + dtcBytes; offset += 4) {
     const dtc = decodeDtc(data.subarray(offset, offset + 4))
     if (dtc && !isPlaceholderDtc(dtc)) dtcs.push(dtc)
   }
@@ -507,8 +513,12 @@ function pgnFromTransport(data: Uint8Array): number | undefined {
   return data[5] | (data[6] << 8) | ((data[7] & 0x3) << 16)
 }
 
+/** J1939-21 T3: drop a transfer that has been silent for longer than this. */
+const TP_SESSION_TIMEOUT_US = 1_250_000
+
 interface TpSession {
   sa: number
+  da: number
   targetPgn: number
   totalSize: number
   totalPackets: number
@@ -519,6 +529,10 @@ interface TpSession {
   canId: number
   ts?: number
   dir?: string
+}
+
+function transportKey(channel: string, sa: number, da: number): string {
+  return `${channel}\0${sa}\0${da}`
 }
 
 function snapshotKey(channel: string, sa: number, kind: DmKind): string {
@@ -560,6 +574,7 @@ export class J1939DiagnosticMonitor {
     if (frame.remote || frame.extended === false) return undefined
     const decoded = decodeJ1939Id(frame.id)
     if (!decoded || frame.data.length === 0) return undefined
+    this.expireSessions(frame.ts)
     const kind = dmKindFromPgn(decoded.pgn)
     if (kind) return this.commitDirect(frame, decoded, kind)
     if (decoded.pgn === J1939_PGN_TP_CM) return this.onTransportControl(frame, decoded)
@@ -582,10 +597,11 @@ export class J1939DiagnosticMonitor {
     decoded: J1939Id
   ): { previous?: DmSnapshot; next: DmSnapshot } | undefined {
     const control = frame.data[0]
-    const key = `${frame.channel ?? ''}\0${decoded.sa}`
-    if (control === TP_ABORT) {
+    const da = decoded.da ?? 0xff
+    const key = transportKey(frame.channel ?? '', decoded.sa, da)
+    if (control === TP_ABORT || control === TP_BAM || control === TP_RTS) {
+      // A new announcement, even for an unrelated PGN, ends the previous transfer.
       this.sessions.delete(key)
-      return undefined
     }
     if (control !== TP_BAM && control !== TP_RTS) return undefined
     if (frame.data.length < 8) return undefined
@@ -605,6 +621,7 @@ export class J1939DiagnosticMonitor {
     }
     this.sessions.set(key, {
       sa: decoded.sa,
+      da,
       targetPgn: targetPgn as number,
       totalSize,
       totalPackets,
@@ -624,7 +641,9 @@ export class J1939DiagnosticMonitor {
     decoded: J1939Id
   ): { previous?: DmSnapshot; next: DmSnapshot } | undefined {
     if (frame.data.length < 2) return undefined
-    const session = this.sessions.get(`${frame.channel ?? ''}\0${decoded.sa}`)
+    const session = this.sessions.get(
+      transportKey(frame.channel ?? '', decoded.sa, decoded.da ?? 0xff)
+    )
     if (!session) return undefined
     const sequence = frame.data[0]
     if (sequence < 1 || sequence > session.totalPackets) return undefined
@@ -642,7 +661,7 @@ export class J1939DiagnosticMonitor {
     }
     if (offset < session.totalSize) return undefined
     const parsed = parseDmPayload(payload)
-    this.sessions.delete(`${frame.channel ?? ''}\0${decoded.sa}`)
+    this.sessions.delete(transportKey(session.channel, session.sa, session.da))
     if (!parsed) return undefined
     const kind = dmKindFromPgn(session.targetPgn) as DmKind
     return this.commit({
@@ -683,6 +702,13 @@ export class J1939DiagnosticMonitor {
       timeLabel: timeLabelFor(frame.ts),
       lamps,
       dtcs
+    }
+  }
+
+  private expireSessions(ts: number | undefined) {
+    if (ts == null) return
+    for (const [key, session] of this.sessions) {
+      if (session.ts != null && ts - session.ts > TP_SESSION_TIMEOUT_US) this.sessions.delete(key)
     }
   }
 

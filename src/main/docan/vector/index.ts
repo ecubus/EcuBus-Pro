@@ -9,6 +9,7 @@ import {
   getTsUs,
   CanMessage,
   getDlcByLen,
+  bitrateMismatch,
   nominalBitrateHz
 } from '../../share/can'
 import { EventEmitter } from 'events'
@@ -203,6 +204,12 @@ export class VECTOR_CAN extends CanBase {
       // xlCanSetChannelParams rejects segment counts the controller cannot
       // program (for example tseg1 51) with XL_ERR_WRONG_PARAMETER.
       // The bitrate argument is the table value; the driver chooses segments.
+      const mismatch = bitrateMismatch(info.bitrate)
+      if (mismatch) {
+        throw new Error(
+          `Vector bitrate mismatch: frequency is ${mismatch.frequencyHz} Hz but the timing calculates ${mismatch.timingHz} Hz. Make both fields match, then start again.`
+        )
+      }
       xlStatus = VECTOR.xlCanSetChannelBitrate(
         this.PortHandle.value(),
         this.channelMask,

@@ -492,11 +492,12 @@ export class CAN_SOCKET {
     return ts
   }
   close() {
+    if (this.closed) return
+    this.closed = true
     if (this.pendingRecv) {
       this.pendingRecv.reject(this.error(CAN_ERROR_ID.CAN_BUS_CLOSED))
       this.pendingRecv = null
     }
     this.inst.event.off(this.recvId, this.cb)
-    this.closed = true
   }
 }

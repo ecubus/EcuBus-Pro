@@ -175,6 +175,69 @@ describe('J1939 DM reassembly', () => {
     expect(diffDmSnapshot(cleared?.previous, cleared!.next, 3)[0].action).toBe('cleared')
   })
 
+  it('does not apply a later unrelated transport onto an unfinished DM1', () => {
+    const { monitor } = monitorFrom(
+      [
+        '1CECFF0B 20 0A 00 02 FF CA FE 00',
+        '1CEBFF0B 01 43 FF 6E 00 00 01 FF',
+        '1CECFF0B 20 0A 00 02 FF 04 F0 00',
+        '1CEBFF0B 01 11 22 33 44 55 66 77',
+        '1CEBFF0B 02 88 99 AA BB CC DD EE'
+      ].join('\n')
+    )
+    expect(monitor.snapshots()).toHaveLength(0)
+  })
+
+  it('does not finish a directed RTS with broadcast data packets', () => {
+    const { monitor } = monitorFrom(
+      [
+        '1CECF90B 10 0A 00 02 FF CA FE 00',
+        '1CEBFF0B 01 43 FF 6E 00 00 01 FF',
+        '1CEBFF0B 02 00 00 00 00 00 00 00'
+      ].join('\n')
+    )
+    expect(monitor.snapshots()).toHaveLength(0)
+  })
+
+  it('drops an unfinished transfer after the J1939 silence timeout', () => {
+    const monitor = new J1939DiagnosticMonitor()
+    monitor.push({
+      id: 0x1cecff0b,
+      channel: 'CAN1',
+      data: Uint8Array.from([0x20, 0x0a, 0x00, 0x02, 0xff, 0xca, 0xfe, 0x00]),
+      extended: true,
+      ts: 1_000_000
+    })
+    const late = monitor.push({
+      id: 0x1cebff0b,
+      channel: 'CAN1',
+      data: Uint8Array.from([0x01, 0x43, 0xff, 0x6e, 0x00, 0x00, 0x01, 0xff]),
+      extended: true,
+      ts: 1_000_000 + 1_250_001
+    })
+    expect(late).toBeUndefined()
+    expect(monitor.snapshots()).toHaveLength(0)
+  })
+
+  it('does not let a truncated DM1 clear an earlier fault', () => {
+    const monitor = new J1939DiagnosticMonitor()
+    const first = monitor.push({
+      id: 0x18feca00,
+      channel: 'CAN1',
+      data: Uint8Array.from([0x43, 0xff, 0x6e, 0x00, 0x00, 0x01, 0xff, 0xff]),
+      extended: true
+    })
+    expect(selectSpn(first!.next.dtcs[0], 3).spn).toBe(110)
+    const truncated = monitor.push({
+      id: 0x18feca00,
+      channel: 'CAN1',
+      data: Uint8Array.from([0x43, 0xff]),
+      extended: true
+    })
+    expect(truncated).toBeUndefined()
+    expect(selectSpn(monitor.snapshots()[0].dtcs[0], 3).spn).toBe(110)
+  })
+
   it('keeps DTC order changes from looking like new faults', () => {
     const monitor = new J1939DiagnosticMonitor()
     const first = monitor.push({

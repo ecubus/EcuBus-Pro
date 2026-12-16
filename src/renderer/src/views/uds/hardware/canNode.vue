@@ -378,6 +378,8 @@ import {
   CanBaseInfo,
   CanDevice,
   CanBitrate,
+  bitrateMismatch,
+  isValidBitrateHz,
   nominalBitrateHz,
   planNominalUpdate,
   prescalerForRequestedRate,
@@ -1329,6 +1331,28 @@ const error1 = ref(false)
 const bitrateCheck = (rule: any, value: any, callback: any) => {
   error0.value = false
   error1.value = false
+  if (tracksNominalFreq(props.vendor)) {
+    const { bitrate, bitratefd, canfd } = data.value
+    const nominal = bitrateMismatch(bitrate)
+    const fd = canfd && bitratefd ? bitrateMismatch(bitratefd, Number(bitrate.clock)) : undefined
+    const mismatch = nominal ?? fd
+    if (mismatch) {
+      error0.value = !!nominal
+      error1.value = !!fd
+      if (!isValidBitrateHz(mismatch.frequencyHz)) {
+        const key = nominal ? 'inputFrequency' : 'inputDataFrequency'
+        return callback(new Error(i18next.t(`uds.hardware.canNode.validation.${key}`)))
+      }
+      const key = nominal ? 'inputCorrectFrequency' : 'inputCorrectDataFrequency'
+      return callback(
+        new Error(
+          i18next.t(`uds.hardware.canNode.validation.${key}`, {
+            freq: mismatch.timingHz
+          })
+        )
+      )
+    }
+  }
   if (
     props.vendor == 'peak' ||
     props.vendor == 'kvaser' ||
@@ -1461,7 +1485,6 @@ const bitrateCheck = (rule: any, value: any, callback: any) => {
       }
     }
     if (
-      props.vendor == 'kvaser' ||
       props.vendor == 'toomoss' ||
       props.vendor == 'peak' ||
       props.vendor == 'candle' ||

@@ -4,6 +4,7 @@ import {
   formatBitrateMismatch,
   kvaserBusTiming,
   kvaserClassicQuantaError,
+  kvaserNominalTiming,
   nominalBitrateHz,
   planNominalUpdate,
   prescalerForRequestedRate,
@@ -35,7 +36,40 @@ describe('nominalBitrateHz', () => {
   })
 })
 
+describe('bitrate validation', () => {
+  it.each(['', '  ', 'bad', 0, -1, NaN, Infinity])('rejects invalid frequency %j', (freq) => {
+    const mismatch = bitrateMismatch(row({ freq: freq as number }))
+    expect(mismatch).toBeDefined()
+    expect(formatBitrateMismatch('Vector', mismatch!)).toMatch(/positive/)
+  })
+
+  it('validates the FD data rate against the arbitration clock', () => {
+    const data = row({ clock: '16', timeSeg1: 7, timeSeg2: 2, preScaler: 4, freq: 2000000 })
+    expect(bitrateMismatch(data, 80)).toBeUndefined()
+    expect(bitrateMismatch({ ...data, freq: 0 }, 80)).toEqual({
+      frequencyHz: 0,
+      timingHz: 2000000
+    })
+  })
+})
+
 describe('kvaserBusTiming', () => {
+  it('preserves FD arbitration and limits only classic Leaf Light channels', () => {
+    const arb = row({ clock: '80', preScaler: 4, timeSeg1: 31, timeSeg2: 8, sjw: 4, freq: 500000 })
+    const expected = { freq: 500000, tseg1: 31, tseg2: 8, sjw: 4 }
+    expect(kvaserNominalTiming(arb, true, 'Kvaser Leaf Light v2')).toEqual(expected)
+    expect(kvaserNominalTiming(arb, false, 'Kvaser Leaf Pro HS v2')).toEqual(expected)
+    expect(
+      kvaserNominalTiming(row({ freq: 250000 }), false, 'Kvaser Leaf Light v2 (Channel 0)')
+    ).toEqual({ freq: 250000, tseg1: 12, tseg2: 3, sjw: 1 })
+  })
+
+  it('only rejects unfittable timing when the Leaf Light limit applies', () => {
+    const long = row({ clock: '17', timeSeg1: 13, timeSeg2: 3, freq: 500000 })
+    expect(() => kvaserNominalTiming(long, false, 'Kvaser Leaf Light v2')).toThrow(/16/)
+    expect(kvaserNominalTiming(long, true, 'Kvaser Leaf Light v2').tseg1).toBe(13)
+  })
+
   it('keeps 250 kbit/s and shortens the CTIS 32-quanta setting to 16', () => {
     expect(kvaserBusTiming(row({ freq: 500000 }))).toEqual({
       freq: 250000,

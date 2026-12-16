@@ -10,7 +10,7 @@ import {
   bitrateMismatch,
   formatBitrateMismatch,
   kvaserBusTiming,
-  kvaserClassicQuantaError
+  kvaserNominalTiming
 } from '../../share/can'
 import { EventEmitter } from 'events'
 import { cloneDeep, set } from 'lodash'
@@ -171,9 +171,7 @@ export class KVASER_CAN extends CanBase {
       // segments the Leaf controller cannot decode (for example tseg1 25).
       const nominalMismatch = bitrateMismatch(info.bitrate)
       if (nominalMismatch) throw new Error(formatBitrateMismatch('Kvaser', nominalMismatch))
-      const nominal = kvaserBusTiming(info.bitrate)
-      const quantaError = kvaserClassicQuantaError(nominal.tseg1, nominal.tseg2)
-      if (quantaError) throw new Error(quantaError)
+      const nominal = kvaserNominalTiming(info.bitrate, info.canfd, targetDevice.label)
       ret = KV.canSetBusParams(
         this.handle,
         nominal.freq,
@@ -191,7 +189,7 @@ export class KVASER_CAN extends CanBase {
       }
       if (info.canfd && info.bitratefd) {
         const dataClock = Number(info.bitrate.clock)
-        const dataMismatch = bitrateMismatch({ ...info.bitratefd, clock: String(dataClock) })
+        const dataMismatch = bitrateMismatch(info.bitratefd, dataClock)
         if (dataMismatch) throw new Error(formatBitrateMismatch('Kvaser data', dataMismatch))
         const dataPhase = kvaserBusTiming(info.bitratefd, dataClock, {
           limitQuanta: false

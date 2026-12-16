@@ -199,7 +199,7 @@ export class VECTOR_CAN extends CanBase {
       //CANFD使能
       const dataClock = Number(info.bitrate.clock)
       const arbitrationMismatch = bitrateMismatch(info.bitrate)
-      const dataMismatch = bitrateMismatch({ ...info.bitratefd, clock: String(dataClock) })
+      const dataMismatch = bitrateMismatch(info.bitratefd, dataClock)
       if (arbitrationMismatch) throw new Error(formatBitrateMismatch('Vector', arbitrationMismatch))
       if (dataMismatch) throw new Error(formatBitrateMismatch('Vector data', dataMismatch))
       const fdParams = new VECTOR.XLcanFdConf()

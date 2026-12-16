@@ -35,22 +35,24 @@ export function nominalBitrateHz(bitrate: CanBitrate, clockMHz?: number): number
  */
 export const KVASER_MAX_QUANTA = 16
 
-/**
- * Reported when the frequency field and the timing fields describe different rates.
- * Vector uses one number for the driver; leaving them apart silently keeps the old rate.
- */
 /** Integer prescaler that comes closest to `freq` at this clock and bit length. */
 export function prescalerForRequestedRate(clockMHz: number, freq: number, quanta: number): number {
   if (!(clockMHz > 0) || !(freq > 0) || !(quanta > 1)) return 1
   return Math.max(1, Math.round((clockMHz * 1_000_000) / (freq * quanta)))
 }
 
+export function isValidBitrateHz(hz: number): boolean {
+  return Number.isFinite(hz) && hz > 0
+}
+
+/** Reject invalid input even when the timing fields alone yield a usable rate. */
 export function bitrateMismatch(
-  bitrate: CanBitrate
+  bitrate: CanBitrate,
+  clockMHz?: number
 ): { timingHz: number; frequencyHz: number } | undefined {
-  const timingHz = nominalBitrateHz(bitrate)
+  const timingHz = nominalBitrateHz(bitrate, clockMHz)
   const frequencyHz = Math.round(Number(bitrate.freq))
-  if (!(timingHz > 0) || !(frequencyHz > 0) || timingHz === frequencyHz) return undefined
+  if (isValidBitrateHz(frequencyHz) && timingHz === frequencyHz) return undefined
   return { timingHz, frequencyHz }
 }
 
@@ -58,10 +60,24 @@ export function formatBitrateMismatch(
   vendor: string,
   mismatch: { timingHz: number; frequencyHz: number }
 ): string {
+  if (!isValidBitrateHz(mismatch.frequencyHz)) {
+    return `${vendor} frequency must be a positive, finite number of Hz.`
+  }
   return `${vendor} bitrate mismatch: frequency is ${mismatch.frequencyHz} Hz but the timing calculates ${mismatch.timingHz} Hz. Make both fields match, then start again.`
 }
 
-/** Classic Kvaser controllers stay silent when the bit is longer than 16 quanta. */
+/** Only the classic Leaf Light needs the 16-quanta workaround. */
+export function kvaserNominalTiming(bitrate: CanBitrate, canfd: boolean, channelName: string) {
+  const limitQuanta = !canfd && /\bleaf[\s-]*light\b/i.test(channelName)
+  const timing = kvaserBusTiming(bitrate, undefined, { limitQuanta })
+  if (limitQuanta) {
+    const error = kvaserClassicQuantaError(timing.tseg1, timing.tseg2)
+    if (error) throw new Error(error)
+  }
+  return timing
+}
+
+/** Check the result of fitting classic Leaf Light timing to the controller. */
 export function kvaserClassicQuantaError(tseg1: number, tseg2: number): string | undefined {
   const quanta = tseg1 + tseg2 + 1
   if (quanta <= KVASER_MAX_QUANTA) return undefined

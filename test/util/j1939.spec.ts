@@ -320,6 +320,77 @@ describe('J1939 DM reassembly', () => {
     expect(broadcast!.next.dtcs).toHaveLength(1)
   })
 
+  it('does not turn a short transport packet into another DTC', () => {
+    const { monitor } = monitorFrom(
+      [
+        '1CECFF0B 20 0A 00 02 FF CA FE 00',
+        '1CEBFF0B 01 43 FF 6E 00 00 01',
+        '1CEBFF0B 02 00 00 03 05 FF FF FF'
+      ].join('\n')
+    )
+    expect(monitor.snapshots()).toHaveLength(0)
+  })
+
+  it('drops a directed transfer when the receiver sends the abort', () => {
+    const monitor = new J1939DiagnosticMonitor()
+    monitor.push({
+      id: 0x1cecf90b,
+      channel: 'CAN1',
+      data: Uint8Array.from([0x10, 0x06, 0x00, 0x01, 0xff, 0xca, 0xfe, 0x00]),
+      extended: true
+    })
+    monitor.push({
+      id: 0x1cec0bf9,
+      channel: 'CAN1',
+      data: Uint8Array.from([0xff, 0xff, 0xff, 0xff, 0xff, 0xca, 0xfe, 0x00]),
+      extended: true
+    })
+    const late = monitor.push({
+      id: 0x1cebf90b,
+      channel: 'CAN1',
+      data: Uint8Array.from([0x01, 0x43, 0xff, 0x6e, 0x00, 0x00, 0x01]),
+      extended: true
+    })
+    expect(late).toBeUndefined()
+    expect(monitor.snapshots()).toHaveLength(0)
+  })
+
+  it('uses candump timestamps and does not mix clocks from another channel', () => {
+    const stale = monitorFrom(
+      [
+        '(0.000) can0 1CECFF0B 20 06 00 01 FF CA FE 00',
+        '(5.000) can0 1CEBFF0B 01 43 FF 6E 00 00 01'
+      ].join('\n')
+    )
+    expect(stale.parsed.frames[0].ts).toBe(0)
+    expect(stale.parsed.frames[1].ts).toBe(5_000_000)
+    expect(stale.monitor.snapshots()).toHaveLength(0)
+
+    const monitor = new J1939DiagnosticMonitor()
+    monitor.push({
+      id: 0x1cecff0b,
+      channel: 'CAN1',
+      ts: 10_000,
+      data: Uint8Array.from([0x20, 0x06, 0x00, 0x01, 0xff, 0xca, 0xfe, 0x00]),
+      extended: true
+    })
+    monitor.push({
+      id: 0x1cecff11,
+      channel: 'CAN2',
+      ts: 5_000_000,
+      data: Uint8Array.from([0x20, 0x06, 0x00, 0x01, 0xff, 0xca, 0xfe, 0x00]),
+      extended: true
+    })
+    const completed = monitor.push({
+      id: 0x1cebff0b,
+      channel: 'CAN1',
+      ts: 20_000,
+      data: Uint8Array.from([0x01, 0x43, 0xff, 0x6e, 0x00, 0x00, 0x01]),
+      extended: true
+    })
+    expect(selectSpn(completed!.next.dtcs[0], 3).spn).toBe(110)
+  })
+
   it('does not let a truncated DM1 clear an earlier fault', () => {
     const monitor = new J1939DiagnosticMonitor()
     const first = monitor.push({

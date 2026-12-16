@@ -3,6 +3,7 @@ import {
   bitrateMismatch,
   kvaserBusTiming,
   nominalBitrateHz,
+  prescalerForRequestedRate,
   type CanBitrate
 } from '../../src/main/share/can'
 
@@ -39,6 +40,25 @@ describe('kvaserBusTiming', () => {
       tseg2: 3,
       sjw: 1
     })
+  })
+
+  it('keeps 500 kbit/s when the clock changes from 16 MHz to 80 MHz', () => {
+    const quanta = 13 + 2 + 1
+    expect(prescalerForRequestedRate(80, 500000, quanta)).toBe(10)
+    expect(
+      nominalBitrateHz(row({ clock: '80', preScaler: 10, timeSeg1: 13, timeSeg2: 2, freq: 500000 }))
+    ).toBe(500000)
+  })
+
+  it('changes only the prescaler when the requested rate is not an exact timing step', () => {
+    expect(prescalerForRequestedRate(16, 220000, 16)).toBe(5)
+    expect(prescalerForRequestedRate(16, 400000, 16)).toBe(3)
+    expect(
+      nominalBitrateHz(row({ clock: '16', preScaler: 5, timeSeg1: 13, timeSeg2: 2, freq: 220000 }))
+    ).toBe(200000)
+    expect(
+      nominalBitrateHz(row({ clock: '16', preScaler: 3, timeSeg1: 13, timeSeg2: 2, freq: 400000 }))
+    ).toBe(333333)
   })
 
   it('reports a Vector frequency that does not match its timing', () => {

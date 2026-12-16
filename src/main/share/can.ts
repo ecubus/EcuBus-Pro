@@ -39,6 +39,12 @@ export const KVASER_MAX_QUANTA = 16
  * Reported when the frequency field and the timing fields describe different rates.
  * Vector uses one number for the driver; leaving them apart silently keeps the old rate.
  */
+/** Integer prescaler that comes closest to `freq` at this clock and bit length. */
+export function prescalerForRequestedRate(clockMHz: number, freq: number, quanta: number): number {
+  if (!(clockMHz > 0) || !(freq > 0) || !(quanta > 1)) return 1
+  return Math.max(1, Math.round((clockMHz * 1_000_000) / (freq * quanta)))
+}
+
 export function bitrateMismatch(
   bitrate: CanBitrate
 ): { timingHz: number; frequencyHz: number } | undefined {

@@ -379,6 +379,7 @@ import {
   CanDevice,
   CanBitrate,
   nominalBitrateHz,
+  prescalerForRequestedRate,
   RENODE_DEFAULT_BUS,
   RENODE_DEFAULT_HOST,
   RENODE_DEFAULT_MACHINE,
@@ -1095,9 +1096,18 @@ const dbList = computed(() => {
 function canFdChange() {
   nextTick(() => {
     if (vendorConfigLimit.value.clock) {
-      //check if clock is in vendorConfigLimit.value.clock,不存在则使用vendorConfigLimit.value.clock[0].clock
+      // The FD clock list may not contain the classic clock. Keep the requested
+      // bit rate by changing the prescaler instead of letting the new clock rewrite it.
       if (!vendorConfigLimit.value.clock.some((item) => item.clock == data.value.bitrate.clock)) {
+        const nextClock = Number(vendorConfigLimit.value.clock[0].clock)
+        const quanta = data.value.bitrate.timeSeg1 + data.value.bitrate.timeSeg2 + 1
+        const prescaler = prescalerForRequestedRate(nextClock, data.value.bitrate.freq, quanta)
+        nominalSyncHold = true
         data.value.bitrate.clock = vendorConfigLimit.value.clock[0].clock
+        data.value.bitrate.preScaler = prescaler
+        nextTick(() => {
+          nominalSyncHold = false
+        })
       }
     }
     if (data.value.canfd) {
@@ -1606,6 +1616,7 @@ onMounted(() => {
       },
       { deep: true }
     )
+    nominalSyncHold = false
   })
 })
 onUnmounted(() => {
@@ -1623,6 +1634,10 @@ const currentRow = ref<CanBitrate | null>(null)
 function tracksNominalFreq(vendor: string) {
   return vendor === 'kvaser' || vendor === 'vector'
 }
+
+// True while loading a saved device or applying our own prescaler update.
+// Those changes must not be treated as the user editing the timing.
+let nominalSyncHold = true
 
 function syncNominalFreq(row: CanBitrate, clockMHz: number) {
   const hz = nominalBitrateHz(row, clockMHz)
@@ -1645,18 +1660,21 @@ watch(
         ]
       : null,
   (now, prev) => {
-    if (!tracksNominalFreq(props.vendor) || !now || !prev) return
+    if (nominalSyncHold || !tracksNominalFreq(props.vendor) || !now || !prev) return
     const clock = Number(data.value.bitrate.clock || 16)
     const nominalTimingChanged =
       now[0] !== prev[0] || now[1] !== prev[1] || now[2] !== prev[2] || now[3] !== prev[3]
     const nominalFreqEdited = now[4] !== prev[4] && !nominalTimingChanged
     if (nominalFreqEdited) {
       const quanta = data.value.bitrate.timeSeg1 + data.value.bitrate.timeSeg2 + 1
-      const prescaler = Math.max(
-        1,
-        Math.round((clock * 1_000_000) / (data.value.bitrate.freq * quanta))
-      )
-      if (prescaler !== data.value.bitrate.preScaler) data.value.bitrate.preScaler = prescaler
+      const prescaler = prescalerForRequestedRate(clock, data.value.bitrate.freq, quanta)
+      if (prescaler !== data.value.bitrate.preScaler) {
+        nominalSyncHold = true
+        data.value.bitrate.preScaler = prescaler
+        nextTick(() => {
+          nominalSyncHold = false
+        })
+      }
     } else if (nominalTimingChanged) {
       syncNominalFreq(data.value.bitrate, clock)
     }
@@ -1666,8 +1684,14 @@ watch(
     const fdFreqEdited = now[8] !== prev[8] && !fdTimingChanged && !nominalTimingChanged
     if (fdFreqEdited) {
       const quanta = fd.timeSeg1 + fd.timeSeg2 + 1
-      const prescaler = Math.max(1, Math.round((clock * 1_000_000) / (fd.freq * quanta)))
-      if (prescaler !== fd.preScaler) fd.preScaler = prescaler
+      const prescaler = prescalerForRequestedRate(clock, fd.freq, quanta)
+      if (prescaler !== fd.preScaler) {
+        nominalSyncHold = true
+        fd.preScaler = prescaler
+        nextTick(() => {
+          nominalSyncHold = false
+        })
+      }
     } else if (fdTimingChanged || now[0] !== prev[0]) {
       syncNominalFreq(fd, clock)
     }

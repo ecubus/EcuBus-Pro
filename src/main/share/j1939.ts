@@ -501,12 +501,20 @@ export function parseCanFrameLines(text: string): ParsedFrameLine {
   const errors: string[] = []
   const lines = text.split(/\r?\n/)
   lines.forEach((raw, index) => {
-    const withoutTime = raw.trim().replace(/^\([^)]*\)\s*/, '')
+    const trimmed = raw.trim()
+    const timeMatch = trimmed.match(/^\(([\d.]+)\)/)
+    const ts =
+      timeMatch && Number.isFinite(Number(timeMatch[1]))
+        ? Math.round(Number(timeMatch[1]) * 1_000_000)
+        : undefined
+    const withoutTime = trimmed.replace(/^\([^)]*\)\s*/, '')
     if (!withoutTime || withoutTime.startsWith('#') || withoutTime.startsWith('//')) return
     const hashed = withoutTime.split(/\s+/).find((token) => token.includes('#'))
     const frame = hashed ? parseHashedFrame(hashed) : parseSpacedFrame(withoutTime.split(/[\s,]+/))
-    if (frame) frames.push(frame)
-    else errors.push(`Line ${index + 1}: ${raw.trim()}`)
+    if (frame) {
+      if (ts != null) frame.ts = ts
+      frames.push(frame)
+    } else errors.push(`Line ${index + 1}: ${raw.trim()}`)
   })
   return { frames, errors }
 }
@@ -577,7 +585,7 @@ export class J1939DiagnosticMonitor {
     if (frame.remote || frame.extended === false) return undefined
     const decoded = decodeJ1939Id(frame.id)
     if (!decoded || frame.data.length === 0) return undefined
-    this.expireSessions(frame.ts)
+    this.expireSessions(frame.channel ?? '', frame.ts)
     const kind = dmKindFromPgn(decoded.pgn)
     if (kind) return this.commitDirect(frame, decoded, kind)
     if (decoded.pgn === J1939_PGN_TP_CM) return this.onTransportControl(frame, decoded)
@@ -603,7 +611,24 @@ export class J1939DiagnosticMonitor {
     const da = decoded.da ?? 0xff
     const key = transportKey(frame.channel ?? '', decoded.sa, da)
     if (control === TP_ABORT) {
+      const channel = frame.channel ?? ''
       this.sessions.delete(key)
+      // The receiver aborts back toward the originator, so the stored key is reversed.
+      this.sessions.delete(transportKey(channel, da, decoded.sa))
+      if (frame.data.length >= 8) {
+        const announced = pgnFromTransport(frame.data)
+        if (announced != null) {
+          for (const [sessionKey, session] of this.sessions) {
+            if (session.channel !== channel || session.targetPgn !== announced) continue
+            const involved =
+              session.sa === decoded.sa ||
+              session.sa === da ||
+              session.da === decoded.sa ||
+              session.da === da
+            if (involved) this.sessions.delete(sessionKey)
+          }
+        }
+      }
       return undefined
     }
     // A short or unknown control byte is not a new announcement.
@@ -652,19 +677,25 @@ export class J1939DiagnosticMonitor {
     if (!session) return undefined
     const sequence = frame.data[0]
     if (sequence < 1 || sequence > session.totalPackets) return undefined
-    session.packets.set(sequence, frame.data.slice(1))
+    const payloadBytes = frame.data.subarray(1)
+    const isLast = sequence === session.totalPackets
+    const at = (sequence - 1) * 7
+    if (at >= session.totalSize) return undefined
+    const needed = Math.min(7, session.totalSize - at)
+    // Every packet except the last one carries exactly seven payload bytes.
+    if ((!isLast && payloadBytes.length !== 7) || payloadBytes.length < needed) return undefined
+    session.packets.set(sequence, payloadBytes.subarray(0, needed))
     if (frame.ts != null) session.ts = frame.ts
     if (session.packets.size < session.totalPackets) return undefined
     const payload = new Uint8Array(session.totalSize)
-    let offset = 0
     for (let index = 1; index <= session.totalPackets; index++) {
       const part = session.packets.get(index)
-      if (!part) return undefined
-      const take = Math.min(part.length, session.totalSize - offset)
+      const offset = (index - 1) * 7
+      if (!part || offset >= session.totalSize) return undefined
+      const take = Math.min(7, session.totalSize - offset)
+      if (part.length < take) return undefined
       payload.set(part.subarray(0, take), offset)
-      offset += take
     }
-    if (offset < session.totalSize) return undefined
     const parsed = parseDmPayload(payload)
     this.sessions.delete(transportKey(session.channel, session.sa, session.da))
     if (!parsed) return undefined
@@ -710,9 +741,10 @@ export class J1939DiagnosticMonitor {
     }
   }
 
-  private expireSessions(ts: number | undefined) {
+  private expireSessions(channel: string, ts: number | undefined) {
     if (ts == null) return
     for (const [key, session] of this.sessions) {
+      if (session.channel !== channel) continue
       if (session.ts != null && ts - session.ts > TP_SESSION_TIMEOUT_US) this.sessions.delete(key)
     }
   }

@@ -304,16 +304,26 @@ export function parseDmPayload(
   data: Uint8Array,
   allowSingleFramePadding = false
 ): { lamps: LampStatus; dtcs: ParsedDtc[] } | undefined {
-  // A usable DM needs the two lamp bytes plus one 4-byte DTC. Only a raw
-  // 8-byte CAN frame may carry two padding bytes after that DTC. A reassembled
-  // transport payload must be an exact multiple of 4, or it must not replace
-  // the previous snapshot.
+  // A usable DM needs the two lamp bytes plus one 4-byte DTC. A raw CAN or
+  // CAN FD frame may be padded out to the next DLC; the extra bytes are not
+  // another DTC. A reassembled transport payload must be an exact multiple of
+  // 4, or it must not replace the previous snapshot.
   if (data.length < 6) return undefined
   const body = data.length - 2
   const aligned = body % 4 === 0
-  if (!aligned && !(allowSingleFramePadding && data.length === 8)) return undefined
+  const paddedSingle = allowSingleFramePadding && SINGLE_FRAME_DLC.has(data.length) && body >= 4
+  if (!aligned && !paddedSingle) return undefined
   const dtcs: ParsedDtc[] = []
-  const dtcBytes = !aligned && data.length === 8 ? 4 : body
+  const dtcBytes = aligned ? body : body - (body % 4)
+  if (!aligned) {
+    // Only real padding may be dropped. A chopped DTC must not replace the
+    // previous snapshot and make that fault look cleared.
+    const tail = data.subarray(2 + dtcBytes)
+    const pad = tail[0]
+    if (tail.length === 0 || (pad !== 0xff && pad !== 0x00) || tail.some((byte) => byte !== pad)) {
+      return undefined
+    }
+  }
   for (let offset = 2; offset + 4 <= 2 + dtcBytes; offset += 4) {
     const dtc = decodeDtc(data.subarray(offset, offset + 4))
     if (dtc && !isPlaceholderDtc(dtc)) dtcs.push(dtc)
@@ -457,6 +467,19 @@ function isCanIdToken(token: string): boolean {
   return /^(?:0x)?[0-9a-fA-F]{6,8}$/i.test(token)
 }
 
+const DIRECTION_TOKEN = /^(?:rx|tx|in|out)$/i
+
+/** Classic CAN DLC 8 and the CAN FD lengths that drivers pad up to. */
+const SINGLE_FRAME_DLC = new Set([8, 12, 16, 20, 24, 32, 48, 64])
+
+function channelFromTokens(tokens: string[], frameIndex: number): string | undefined {
+  let index = frameIndex - 1
+  while (index >= 0 && DIRECTION_TOKEN.test(tokens[index])) index--
+  const candidate = tokens[index]
+  if (!candidate || candidate.includes('#') || isCanIdToken(candidate)) return undefined
+  return candidate
+}
+
 function parseCanId(token: string): number | undefined {
   const hex = token.replace(/^0x/i, '')
   const id = parseInt(hex, 16)
@@ -509,10 +532,15 @@ export function parseCanFrameLines(text: string): ParsedFrameLine {
         : undefined
     const withoutTime = trimmed.replace(/^\([^)]*\)\s*/, '')
     if (!withoutTime || withoutTime.startsWith('#') || withoutTime.startsWith('//')) return
-    const hashed = withoutTime.split(/\s+/).find((token) => token.includes('#'))
-    const frame = hashed ? parseHashedFrame(hashed) : parseSpacedFrame(withoutTime.split(/[\s,]+/))
+    const tokens = withoutTime.split(/[\s,]+/).filter((token) => token.length > 0)
+    const hashIndex = tokens.findIndex((token) => token.includes('#'))
+    const frame = hashIndex >= 0 ? parseHashedFrame(tokens[hashIndex]) : parseSpacedFrame(tokens)
     if (frame) {
       if (ts != null) frame.ts = ts
+      const frameIndex =
+        hashIndex >= 0 ? hashIndex : tokens.findIndex((token) => isCanIdToken(token))
+      const channel = channelFromTokens(tokens, frameIndex)
+      if (channel) frame.channel = channel
       frames.push(frame)
     } else errors.push(`Line ${index + 1}: ${raw.trim()}`)
   })
@@ -598,7 +626,7 @@ export class J1939DiagnosticMonitor {
     decoded: J1939Id,
     kind: DmKind
   ): { previous?: DmSnapshot; next: DmSnapshot } | undefined {
-    const parsed = parseDmPayload(frame.data, frame.data.length === 8)
+    const parsed = parseDmPayload(frame.data, true)
     if (!parsed) return undefined
     return this.commit(this.makeSnapshot(frame, decoded, kind, parsed.lamps, parsed.dtcs))
   }
@@ -611,23 +639,18 @@ export class J1939DiagnosticMonitor {
     const da = decoded.da ?? 0xff
     const key = transportKey(frame.channel ?? '', decoded.sa, da)
     if (control === TP_ABORT) {
+      // A short frame is not a connection abort. One byte of 0xFF must not
+      // cancel the transfer the way a one-byte BAM must not.
+      if (frame.data.length < 8) return undefined
+      const announced = pgnFromTransport(frame.data)
+      if (announced == null) return undefined
       const channel = frame.channel ?? ''
-      this.sessions.delete(key)
-      // The receiver aborts back toward the originator, so the stored key is reversed.
-      this.sessions.delete(transportKey(channel, da, decoded.sa))
-      if (frame.data.length >= 8) {
-        const announced = pgnFromTransport(frame.data)
-        if (announced != null) {
-          for (const [sessionKey, session] of this.sessions) {
-            if (session.channel !== channel || session.targetPgn !== announced) continue
-            const involved =
-              session.sa === decoded.sa ||
-              session.sa === da ||
-              session.da === decoded.sa ||
-              session.da === da
-            if (involved) this.sessions.delete(sessionKey)
-          }
-        }
+      for (const [sessionKey, session] of this.sessions) {
+        if (session.channel !== channel || session.targetPgn !== announced) continue
+        const originatorAbort = session.sa === decoded.sa && session.da === da
+        // The receiver sends the abort back toward the originator.
+        const receiverAbort = session.sa === da && session.da === decoded.sa
+        if (originatorAbort || receiverAbort) this.sessions.delete(sessionKey)
       }
       return undefined
     }
@@ -684,6 +707,10 @@ export class J1939DiagnosticMonitor {
     const needed = Math.min(7, session.totalSize - at)
     // Every packet except the last one carries exactly seven payload bytes.
     if ((!isLast && payloadBytes.length !== 7) || payloadBytes.length < needed) return undefined
+    if (session.packets.has(sequence)) {
+      if (frame.ts != null) session.ts = frame.ts
+      return undefined
+    }
     session.packets.set(sequence, payloadBytes.subarray(0, needed))
     if (frame.ts != null) session.ts = frame.ts
     if (session.packets.size < session.totalPackets) return undefined
@@ -745,7 +772,9 @@ export class J1939DiagnosticMonitor {
     if (ts == null) return
     for (const [key, session] of this.sessions) {
       if (session.channel !== channel) continue
-      if (session.ts != null && ts - session.ts > TP_SESSION_TIMEOUT_US) this.sessions.delete(key)
+      // J1939-21 T3 is 1250 ms measured from the previous packet. A packet that
+      // arrives at that age is already late.
+      if (session.ts != null && ts - session.ts >= TP_SESSION_TIMEOUT_US) this.sessions.delete(key)
     }
   }
 

@@ -54,6 +54,92 @@ export function bitrateMismatch(
   return { timingHz, frequencyHz }
 }
 
+export function formatBitrateMismatch(
+  vendor: string,
+  mismatch: { timingHz: number; frequencyHz: number }
+): string {
+  return `${vendor} bitrate mismatch: frequency is ${mismatch.frequencyHz} Hz but the timing calculates ${mismatch.timingHz} Hz. Make both fields match, then start again.`
+}
+
+/** Classic Kvaser controllers stay silent when the bit is longer than 16 quanta. */
+export function kvaserClassicQuantaError(tseg1: number, tseg2: number): string | undefined {
+  const quanta = tseg1 + tseg2 + 1
+  if (quanta <= KVASER_MAX_QUANTA) return undefined
+  return `Kvaser timing needs ${quanta} bit quanta, and this controller only decodes up to ${KVASER_MAX_QUANTA}. Choose a bit rate that divides the clock with a shorter bit.`
+}
+
+export interface NominalWatchUpdate {
+  nominalPrescaler?: number
+  nominalFreq?: number
+  fdPrescaler?: number
+  fdFreq?: number
+  /** True when the prescaler change must not be read back as a user timing edit. */
+  holdEcho: boolean
+}
+
+/**
+ * Decide how a Kvaser or Vector timing form should follow one edit.
+ * A frequency edit only changes the prescaler. A timing edit updates the
+ * frequency. While `held` is set, neither write happens, so loading a saved
+ * device or applying the prescaler itself cannot replace the typed rate.
+ */
+export function planNominalUpdate(input: {
+  held: boolean
+  clockMHz: number
+  prev?: ReadonlyArray<number | string | undefined> | null
+  next?: ReadonlyArray<number | string | undefined> | null
+}): NominalWatchUpdate {
+  const empty: NominalWatchUpdate = { holdEcho: false }
+  if (input.held || !input.prev || !input.next) return empty
+  const now = input.next
+  const prev = input.prev
+  const clock = input.clockMHz
+  const update: NominalWatchUpdate = { holdEcho: false }
+  const nominalTimingChanged =
+    now[0] !== prev[0] || now[1] !== prev[1] || now[2] !== prev[2] || now[3] !== prev[3]
+  const nominalFreqEdited = now[4] !== prev[4] && !nominalTimingChanged
+  const tseg1 = Number(now[2])
+  const tseg2 = Number(now[3])
+  if (nominalFreqEdited && Number(now[4]) > 0 && tseg1 > 0 && tseg2 > 0) {
+    const prescaler = prescalerForRequestedRate(clock, Number(now[4]), tseg1 + tseg2 + 1)
+    if (prescaler !== Number(now[1])) update.nominalPrescaler = prescaler
+  } else if (nominalTimingChanged && Number(now[1]) > 0 && tseg1 > 0 && tseg2 > 0) {
+    const freq = nominalBitrateHz({
+      freq: Number(now[4] ?? 0),
+      preScaler: Number(now[1]),
+      timeSeg1: tseg1,
+      timeSeg2: tseg2,
+      sjw: 1,
+      clock: String(clock)
+    })
+    if (freq > 0 && freq !== Number(now[4])) update.nominalFreq = freq
+  }
+  const fdTseg1 = Number(now[6])
+  const fdTseg2 = Number(now[7])
+  if (!(fdTseg1 > 0) || !(fdTseg2 > 0)) {
+    update.holdEcho = update.nominalPrescaler != null
+    return update
+  }
+  const fdTimingChanged = now[5] !== prev[5] || now[6] !== prev[6] || now[7] !== prev[7]
+  const fdFreqEdited = now[8] !== prev[8] && !fdTimingChanged && !nominalTimingChanged
+  if (fdFreqEdited && Number(now[8]) > 0) {
+    const prescaler = prescalerForRequestedRate(clock, Number(now[8]), fdTseg1 + fdTseg2 + 1)
+    if (prescaler !== Number(now[5])) update.fdPrescaler = prescaler
+  } else if ((fdTimingChanged || now[0] !== prev[0]) && Number(now[5]) > 0) {
+    const freq = nominalBitrateHz({
+      freq: Number(now[8] ?? 0),
+      preScaler: Number(now[5]),
+      timeSeg1: fdTseg1,
+      timeSeg2: fdTseg2,
+      sjw: 1,
+      clock: String(clock)
+    })
+    if (freq > 0 && freq !== Number(now[8])) update.fdFreq = freq
+  }
+  update.holdEcho = update.nominalPrescaler != null || update.fdPrescaler != null
+  return update
+}
+
 /**
  * Bit timing to pass to canSetBusParams.
  * The frequency is the device-table baud rate. For classic CAN, segments longer

@@ -340,8 +340,9 @@ function decodeManual() {
   errors.value = parsed.errors
   let produced = 0
   for (const frame of parsed.frames) {
-    frame.channel = i18next.t('uds.j1939.manualChannel')
-    frame.device = i18next.t('uds.j1939.manualChannel')
+    // A candump line already names its interface. Keep can0 and can1 apart.
+    if (!frame.channel) frame.channel = i18next.t('uds.j1939.manualChannel')
+    if (!frame.device) frame.device = i18next.t('uds.j1939.manualChannel')
     const result = monitor.push(frame)
     if (!result) continue
     produced++

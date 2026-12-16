@@ -379,6 +379,7 @@ import {
   CanDevice,
   CanBitrate,
   nominalBitrateHz,
+  planNominalUpdate,
   prescalerForRequestedRate,
   RENODE_DEFAULT_BUS,
   RENODE_DEFAULT_HOST,
@@ -1660,41 +1661,25 @@ watch(
         ]
       : null,
   (now, prev) => {
-    if (nominalSyncHold || !tracksNominalFreq(props.vendor) || !now || !prev) return
-    const clock = Number(data.value.bitrate.clock || 16)
-    const nominalTimingChanged =
-      now[0] !== prev[0] || now[1] !== prev[1] || now[2] !== prev[2] || now[3] !== prev[3]
-    const nominalFreqEdited = now[4] !== prev[4] && !nominalTimingChanged
-    if (nominalFreqEdited) {
-      const quanta = data.value.bitrate.timeSeg1 + data.value.bitrate.timeSeg2 + 1
-      const prescaler = prescalerForRequestedRate(clock, data.value.bitrate.freq, quanta)
-      if (prescaler !== data.value.bitrate.preScaler) {
-        nominalSyncHold = true
-        data.value.bitrate.preScaler = prescaler
-        nextTick(() => {
-          nominalSyncHold = false
-        })
-      }
-    } else if (nominalTimingChanged) {
-      syncNominalFreq(data.value.bitrate, clock)
+    if (!tracksNominalFreq(props.vendor)) return
+    const update = planNominalUpdate({
+      held: nominalSyncHold,
+      clockMHz: Number(data.value.bitrate.clock || 16),
+      prev,
+      next: now
+    })
+    if (update.holdEcho) {
+      nominalSyncHold = true
+      nextTick(() => {
+        nominalSyncHold = false
+      })
     }
+    if (update.nominalPrescaler != null) data.value.bitrate.preScaler = update.nominalPrescaler
+    if (update.nominalFreq != null) data.value.bitrate.freq = update.nominalFreq
     const fd = data.value.bitratefd
     if (!fd) return
-    const fdTimingChanged = now[5] !== prev[5] || now[6] !== prev[6] || now[7] !== prev[7]
-    const fdFreqEdited = now[8] !== prev[8] && !fdTimingChanged && !nominalTimingChanged
-    if (fdFreqEdited) {
-      const quanta = fd.timeSeg1 + fd.timeSeg2 + 1
-      const prescaler = prescalerForRequestedRate(clock, fd.freq, quanta)
-      if (prescaler !== fd.preScaler) {
-        nominalSyncHold = true
-        fd.preScaler = prescaler
-        nextTick(() => {
-          nominalSyncHold = false
-        })
-      }
-    } else if (fdTimingChanged || now[0] !== prev[0]) {
-      syncNominalFreq(fd, clock)
-    }
+    if (update.fdPrescaler != null) fd.preScaler = update.fdPrescaler
+    if (update.fdFreq != null) fd.freq = update.fdFreq
   }
 )
 

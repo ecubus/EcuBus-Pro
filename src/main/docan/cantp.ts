@@ -599,13 +599,16 @@ export class CAN_TP implements CanTp {
           }
           const snData = Buffer.from([...prefixBuffer, 0x20 | (sn & 0xf)])
           const { sendData, usedLen } = this.getSendData(snData, addr, data.subarray(sendLen))
-          this.sendCanFrame(addr, sendData)
-            .then(({ ts }) => {
-              lastFrameSentTs = ts
-            })
-            .catch((e) => {
-              this.lastWriteError = e
-            })
+          // Wait for this frame before the next one. A rejected last frame must
+          // fail the transfer, and the next flow control has to be compared
+          // with this frame's timestamp rather than an older one.
+          try {
+            const sent = await this.sendCanFrame(addr, sendData)
+            lastFrameSentTs = sent.ts
+          } catch (e) {
+            socket.close()
+            throw e
+          }
 
           sendLen += usedLen
 

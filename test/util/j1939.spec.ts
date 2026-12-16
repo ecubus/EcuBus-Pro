@@ -497,3 +497,180 @@ describe('J1939 names and log frames', () => {
     expect(parsed.frames).toHaveLength(1)
   })
 })
+
+function spnsOf(monitor: J1939DiagnosticMonitor): number[] {
+  return monitor
+    .snapshots()
+    .flatMap((item) => item.dtcs)
+    .map((dtc) => selectSpn(dtc, 3).spn)
+}
+
+function pushFrame(
+  monitor: J1939DiagnosticMonitor,
+  id: number,
+  data: number[],
+  extra: { channel?: string; ts?: number } = {}
+) {
+  return monitor.push({
+    id,
+    channel: extra.channel ?? 'CAN1',
+    ts: extra.ts,
+    data: Uint8Array.from(data),
+    extended: true
+  })
+}
+
+describe('J1939 transport edges a later review would try', () => {
+  it('does not let a receiver abort drop a broadcast from the same ECU', () => {
+    const monitor = new J1939DiagnosticMonitor()
+    pushFrame(monitor, 0x1cecff0b, [0x20, 0x06, 0x00, 0x01, 0xff, 0xca, 0xfe, 0x00])
+    pushFrame(monitor, 0x1cecf90b, [0x10, 0x06, 0x00, 0x01, 0xff, 0xca, 0xfe, 0x00])
+    pushFrame(monitor, 0x1cec0bf9, [0xff, 0xff, 0xff, 0xff, 0xff, 0xca, 0xfe, 0x00])
+    const broadcast = pushFrame(monitor, 0x1cebff0b, [0x01, 0x43, 0xff, 0x6e, 0x00, 0x00, 0x01])
+    const directed = pushFrame(monitor, 0x1cebf90b, [0x01, 0x43, 0xff, 0xbe, 0x00, 0x03, 0x05])
+    expect(selectSpn(broadcast!.next.dtcs[0], 3).spn).toBe(110)
+    expect(directed).toBeUndefined()
+    expect(spnsOf(monitor)).toEqual([110])
+  })
+
+  it('does not let a one-byte abort or a clear-to-send cancel an open transfer', () => {
+    const monitor = new J1939DiagnosticMonitor()
+    pushFrame(monitor, 0x1cecff0b, [0x20, 0x06, 0x00, 0x01, 0xff, 0xca, 0xfe, 0x00])
+    pushFrame(monitor, 0x1cecff0b, [0xff])
+    pushFrame(monitor, 0x1cecff0b, [0x11, 0x0a, 0x00, 0x02, 0xff, 0xca, 0xfe, 0x00])
+    const done = pushFrame(monitor, 0x1cebff0b, [0x01, 0x43, 0xff, 0x6e, 0x00, 0x00, 0x01])
+    expect(selectSpn(done!.next.dtcs[0], 3).spn).toBe(110)
+  })
+
+  it('does not let an abort for another PGN or another channel cancel the transfer', () => {
+    const monitor = new J1939DiagnosticMonitor()
+    pushFrame(monitor, 0x1cecff0b, [0x20, 0x06, 0x00, 0x01, 0xff, 0xca, 0xfe, 0x00])
+    pushFrame(monitor, 0x1cecff0b, [0xff, 0xff, 0xff, 0xff, 0xff, 0xcb, 0xfe, 0x00])
+    pushFrame(monitor, 0x1cecff0b, [0xff, 0xff, 0xff, 0xff, 0xff, 0xca, 0xfe, 0x00], {
+      channel: 'CAN2'
+    })
+    const done = pushFrame(monitor, 0x1cebff0b, [0x01, 0x43, 0xff, 0x6e, 0x00, 0x00, 0x01])
+    expect(selectSpn(done!.next.dtcs[0], 3).spn).toBe(110)
+  })
+
+  it('drops a transfer that has been silent for exactly 1.25 s and restarts that timer', () => {
+    const late = parseCanFrameLines(
+      [
+        '(0.000000) can0 1CECFF0B 20 06 00 01 FF CA FE 00',
+        '(1.250000) can0 1CEBFF0B 01 43 FF 6E 00 00 01'
+      ].join('\n')
+    )
+    expect(late.frames[1].ts).toBe(1_250_000)
+    const lateMonitor = new J1939DiagnosticMonitor()
+    late.frames.forEach((frame) => lateMonitor.push(frame))
+    expect(lateMonitor.snapshots()).toHaveLength(0)
+
+    const payload = Uint8Array.from([
+      0x00, 0xff, 0x6e, 0x00, 0x00, 0x01, 0xbe, 0x00, 0x03, 0x05, 0xe7, 0x0a, 0x04, 0x01, 0x6e,
+      0x00, 0x0b, 0x02
+    ])
+    const run = (lastGap: number) => {
+      const monitor = new J1939DiagnosticMonitor()
+      pushFrame(monitor, 0x1cecff0b, [0x20, payload.length, 0x00, 0x03, 0xff, 0xca, 0xfe, 0x00], {
+        ts: 0
+      })
+      const stamps = [1_000_000, 2_249_999, 2_249_999 + lastGap]
+      stamps.forEach((ts, index) => {
+        const offset = index * 7
+        const part = Array.from(payload.subarray(offset, Math.min(payload.length, offset + 7)))
+        pushFrame(monitor, 0x1cebff0b, [index + 1, ...part], { ts })
+      })
+      return monitor
+    }
+    expect(spnsOf(run(1_249_999))).toEqual([110, 190, 2791, 110])
+    expect(run(1_250_000).snapshots()).toHaveLength(0)
+  })
+
+  it('does not assemble a transport when a packet is the wrong length', () => {
+    const monitor = new J1939DiagnosticMonitor()
+    pushFrame(monitor, 0x18feca00, [0x43, 0xff, 0xbe, 0x00, 0x03, 0x05, 0xff, 0xff])
+    pushFrame(monitor, 0x1cecff0b, [0x20, 0x0a, 0x00, 0x02, 0xff, 0xca, 0xfe, 0x00])
+    pushFrame(monitor, 0x1cebff0b, [0x03, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77])
+    pushFrame(monitor, 0x1cebff0b, [0x01, 0x43, 0xff, 0x6e, 0x00, 0x00, 0x01, 0xff, 0xff])
+    pushFrame(monitor, 0x1cebff0b, [0x02, 0x00, 0x00])
+    expect(spnsOf(monitor)).toEqual([190])
+
+    pushFrame(monitor, 0x1cecff0b, [0x20, 0x0a, 0x00, 0x02, 0xff, 0xca, 0xfe, 0x00])
+    pushFrame(monitor, 0x1cebff0b, [0x02, 0x00, 0x03, 0x05, 0xff, 0xff, 0xff, 0xff])
+    pushFrame(monitor, 0x1cebff0b, [0x01, 0x43, 0xff, 0x6e, 0x00, 0x00, 0x01])
+    const finished = pushFrame(
+      monitor,
+      0x1cebff0b,
+      [0x02, 0xbe, 0x00, 0x03, 0x05, 0xff, 0xff, 0xff]
+    )
+    expect(finished).toBeUndefined()
+    expect(spnsOf(monitor)).toEqual([190])
+  })
+
+  it('reads every complete DTC in a padded CAN FD frame and ignores odd lengths', () => {
+    const monitor = new J1939DiagnosticMonitor()
+    const first = pushFrame(monitor, 0x18feca00, [0x43, 0xff, 0x6e, 0x00, 0x00, 0x01, 0xff, 0xff])
+    expect(selectSpn(first!.next.dtcs[0], 3).spn).toBe(110)
+    pushFrame(monitor, 0x18feca00, [0x43, 0xff, 0x6e, 0x00, 0x00, 0x01, 0xff])
+    pushFrame(monitor, 0x18feca00, [0x43, 0xff, 0x6e, 0x00, 0x00, 0x01, 0xff, 0xff, 0x00])
+    expect(spnsOf(monitor)).toEqual([110])
+    const fd = pushFrame(
+      monitor,
+      0x18feca00,
+      [0x43, 0xff, 0x6e, 0x00, 0x00, 0x01, 0xbe, 0x00, 0x03, 0x05, 0xff, 0xff]
+    )
+    expect(fd!.next.dtcs.map((dtc) => selectSpn(dtc, 3).spn)).toEqual([110, 190])
+    const three = pushFrame(
+      monitor,
+      0x18feca11,
+      [0x00, 0xff, 0x6e, 0x00, 0x00, 0x01, 0xbe, 0x00, 0x03, 0x05, 0xe7, 0x0a, 0x04, 0x01]
+    )
+    expect(three!.next.dtcs).toHaveLength(3)
+    const chopped = pushFrame(
+      monitor,
+      0x18feca11,
+      [0x00, 0xff, 0x6e, 0x00, 0x00, 0x01, 0xbe, 0x00, 0x03, 0x05, 0x11, 0x22]
+    )
+    const partial = pushFrame(monitor, 0x18feca00, [0x43, 0xff, 0x6e, 0x00, 0x00, 0x01, 0xbe, 0x00])
+    expect(chopped).toBeUndefined()
+    expect(partial).toBeUndefined()
+    expect(spnsOf(monitor)).toEqual([110, 190, 110, 190, 2791])
+    const zeroPad = pushFrame(monitor, 0x18feca00, [0x43, 0xff, 0xbe, 0x00, 0x03, 0x05, 0x00, 0x00])
+    expect(selectSpn(zeroPad!.next.dtcs[0], 3).spn).toBe(190)
+  })
+
+  it('keeps the first copy when the same transport packet is repeated', () => {
+    const monitor = new J1939DiagnosticMonitor()
+    pushFrame(monitor, 0x1cecff0b, [0x20, 0x0a, 0x00, 0x02, 0xff, 0xca, 0xfe, 0x00])
+    pushFrame(monitor, 0x1cebff0b, [0x01, 0x43, 0xff, 0x6e, 0x00, 0x00, 0x01, 0xff])
+    const repeat = pushFrame(monitor, 0x1cebff0b, [0x01, 0x43, 0xff, 0xbe, 0x00, 0x03, 0x05, 0xff])
+    expect(repeat).toBeUndefined()
+    const done = pushFrame(monitor, 0x1cebff0b, [0x02, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff])
+    expect(done!.next.dtcs.map((dtc) => selectSpn(dtc, 3).spn)).toEqual([110])
+  })
+
+  it('keeps candump interface names on separate channels', () => {
+    const parsed = parseCanFrameLines(
+      [
+        '(0.010) can0 1CECFF0B 20 06 00 01 FF CA FE 00',
+        '(0.020) can1 Rx 1CEBFF0B 01 43 FF BE 00 03 05',
+        '(0.030) can0 1CEBFF0B 01 43 FF 6E 00 00 01',
+        '(0.040) can0 18FECA03#00FF00000000FFFF'
+      ].join('\n')
+    )
+    expect(parsed.errors).toEqual([])
+    expect(parsed.frames.map((frame) => frame.channel)).toEqual(['can0', 'can1', 'can0', 'can0'])
+    const monitor = new J1939DiagnosticMonitor()
+    parsed.frames.forEach((frame) => monitor.push(frame))
+    expect(spnsOf(monitor)).toEqual([110])
+  })
+
+  it('ignores a data packet that arrives before its announcement', () => {
+    const monitor = new J1939DiagnosticMonitor()
+    pushFrame(monitor, 0x1cebff0b, [0x01, 0x00, 0xff, 0xbe, 0x00, 0x03, 0x05])
+    pushFrame(monitor, 0x1cecff0b, [0x20, 0x06, 0x00, 0x01, 0xff, 0xca, 0xfe, 0x00])
+    const done = pushFrame(monitor, 0x1cebff0b, [0x01, 0x43, 0xff, 0x6e, 0x00, 0x00, 0x01])
+    expect(selectSpn(done!.next.dtcs[0], 3).spn).toBe(110)
+    expect(done!.next.dtcs).toHaveLength(1)
+  })
+})

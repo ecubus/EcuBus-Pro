@@ -379,4 +379,28 @@ describe('UDS client P2 on CAN_TP_SOCKET', () => {
     expect(await read).toBe('upper layer read timeout')
     dispose()
   })
+
+  it('rejects the transfer when the last consecutive frame is not sent', async () => {
+    const base = new ManualConfirmCan()
+    const addr = { ...testerAddr, nBs: 200 }
+    const rxId = addrToId(swapAddr(addr))
+    base.writeBase = (_id, _msgType, data) => {
+      base.sent.push(data)
+      if (base.sent.length === 3) return Promise.reject(new Error('tx fail'))
+      return new Promise<number>((resolve) => {
+        resolve(1000)
+        if (base.sent.length === 1) {
+          base.event.emit(base.getReadBaseId(rxId, addr), {
+            data: Buffer.from([0x30, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]),
+            ts: 2000
+          })
+        }
+      })
+    }
+    const tp = new CAN_TP(base as any)
+    await expect(
+      tp.writeTp(addr, Buffer.from([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]))
+    ).rejects.toThrow('tx fail')
+    tp.close(false)
+  })
 })

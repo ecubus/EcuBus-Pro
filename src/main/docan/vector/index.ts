@@ -10,6 +10,7 @@ import {
   CanMessage,
   getDlcByLen,
   bitrateMismatch,
+  formatBitrateMismatch,
   nominalBitrateHz
 } from '../../share/can'
 import { EventEmitter } from 'events'
@@ -185,16 +186,10 @@ export class VECTOR_CAN extends CanBase {
     if (info.canfd && info.bitratefd) {
       //CANFD使能
       const dataClock = Number(info.bitrate.clock)
-      const mismatches = [
-        bitrateMismatch(info.bitrate),
-        bitrateMismatch({ ...info.bitratefd, clock: String(dataClock) })
-      ].filter((item) => item != null)
-      if (mismatches.length > 0) {
-        const mismatch = mismatches[0]!
-        throw new Error(
-          `Vector bitrate mismatch: frequency is ${mismatch.frequencyHz} Hz but the timing calculates ${mismatch.timingHz} Hz. Make both fields match, then start again.`
-        )
-      }
+      const arbitrationMismatch = bitrateMismatch(info.bitrate)
+      const dataMismatch = bitrateMismatch({ ...info.bitratefd, clock: String(dataClock) })
+      if (arbitrationMismatch) throw new Error(formatBitrateMismatch('Vector', arbitrationMismatch))
+      if (dataMismatch) throw new Error(formatBitrateMismatch('Vector data', dataMismatch))
       const fdParams = new VECTOR.XLcanFdConf()
       fdParams.arbitrationBitRate = nominalBitrateHz(info.bitrate)
       fdParams.tseg1Abr = info.bitrate.timeSeg1
@@ -216,11 +211,7 @@ export class VECTOR_CAN extends CanBase {
       // program (for example tseg1 51) with XL_ERR_WRONG_PARAMETER.
       // The bitrate argument is the table value; the driver chooses segments.
       const mismatch = bitrateMismatch(info.bitrate)
-      if (mismatch) {
-        throw new Error(
-          `Vector bitrate mismatch: frequency is ${mismatch.frequencyHz} Hz but the timing calculates ${mismatch.timingHz} Hz. Make both fields match, then start again.`
-        )
-      }
+      if (mismatch) throw new Error(formatBitrateMismatch('Vector', mismatch))
       xlStatus = VECTOR.xlCanSetChannelBitrate(
         this.PortHandle.value(),
         this.channelMask,

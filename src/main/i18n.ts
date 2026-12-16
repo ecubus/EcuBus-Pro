@@ -106,11 +106,16 @@ export const initMainI18n = async (lng: string = 'en') => {
   // 更新缓存
   translationsCache.set(lng, mergedTranslations)
 
-  // 构建资源对象
-  const resources = {
+  // 构建资源对象。当前语言缺词时回退到英文，不把键名显示出来。
+  const resources: Record<string, { translation: Record<string, any> }> = {
     [lng]: {
       translation: mergedTranslations
     }
+  }
+  if (lng !== 'en') {
+    const english = await loadAllTranslations('en')
+    translationsCache.set('en', english)
+    resources.en = { translation: english }
   }
 
   await i18next.init({

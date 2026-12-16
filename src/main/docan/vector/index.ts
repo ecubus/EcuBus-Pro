@@ -7,7 +7,10 @@ import {
   CanDevice,
   getTsUs,
   CanMessage,
-  getDlcByLen
+  getDlcByLen,
+  bitrateMismatch,
+  formatBitrateMismatch,
+  nominalBitrateHz
 } from '../../share/can'
 import { canDlc2Len } from '../../share/asc'
 import { EventEmitter } from 'events'
@@ -176,24 +179,36 @@ export class VECTOR_CAN extends CanBase {
       VECTOR.xlClosePort(this.PortHandle.value())
       throw new Error(this.getError(xlStatus))
     }
+    try {
+      this.configureChannel(info)
+    } catch (err) {
+      VECTOR.xlClosePort(this.PortHandle.value())
+      throw err
+    }
+  }
+  private configureChannel(info: CanBaseInfo) {
+    let xlStatus = 0
     if (this.PermissionMask.value() == 0) {
-      //allow failed
-      // throw new Error('PermissionMask failed')
-      global.sysLog.warn(
-        `${this.info.name}: No init access for the channel. The channel is configured by another application.`
+      throw new Error(
+        'Vector did not grant bitrate control. Exit EcuBus-Pro completely and start again. Close any other CAN program first.'
       )
     }
 
     // CAN波特率配置（完整逻辑）
     if (info.canfd && info.bitratefd) {
       //CANFD使能
+      const dataClock = Number(info.bitrate.clock)
+      const arbitrationMismatch = bitrateMismatch(info.bitrate)
+      const dataMismatch = bitrateMismatch({ ...info.bitratefd, clock: String(dataClock) })
+      if (arbitrationMismatch) throw new Error(formatBitrateMismatch('Vector', arbitrationMismatch))
+      if (dataMismatch) throw new Error(formatBitrateMismatch('Vector data', dataMismatch))
       const fdParams = new VECTOR.XLcanFdConf()
-      fdParams.arbitrationBitRate = info.bitrate.freq //普通波特率
+      fdParams.arbitrationBitRate = nominalBitrateHz(info.bitrate)
       fdParams.tseg1Abr = info.bitrate.timeSeg1
       fdParams.tseg2Abr = info.bitrate.timeSeg2
       fdParams.sjwAbr = info.bitrate.sjw
 
-      fdParams.dataBitRate = info.bitratefd.freq //CANFD波特率
+      fdParams.dataBitRate = nominalBitrateHz(info.bitratefd, dataClock)
       fdParams.tseg1Dbr = info.bitratefd.timeSeg1
       fdParams.tseg2Dbr = info.bitratefd.timeSeg2
       fdParams.sjwDbr = info.bitratefd.sjw
@@ -204,15 +219,16 @@ export class VECTOR_CAN extends CanBase {
         throw new Error(this.getError(xlStatus))
       }
     } else {
-      //普通CAN
-      const params = new VECTOR.XLchipParams()
-      params.bitRate = info.bitrate.freq
-      params.sjw = info.bitrate.sjw
-      params.tseg1 = info.bitrate.timeSeg1
-      params.tseg2 = info.bitrate.timeSeg2
-      params.sam = 1
-
-      xlStatus = VECTOR.xlCanSetChannelParams(this.PortHandle.value(), this.channelMask, params)
+      // xlCanSetChannelParams rejects segment counts the controller cannot
+      // program (for example tseg1 51) with XL_ERR_WRONG_PARAMETER.
+      // The bitrate argument is the table value; the driver chooses segments.
+      const mismatch = bitrateMismatch(info.bitrate)
+      if (mismatch) throw new Error(formatBitrateMismatch('Vector', mismatch))
+      xlStatus = VECTOR.xlCanSetChannelBitrate(
+        this.PortHandle.value(),
+        this.channelMask,
+        nominalBitrateHz(info.bitrate)
+      )
       if (xlStatus !== 0) {
         throw new Error(this.getError(xlStatus))
       }

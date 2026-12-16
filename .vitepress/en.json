@@ -35,6 +35,10 @@
         {
           "text": "Simulate CAN",
           "link": "can/simulate.md"
+        },
+        {
+          "text": "J1939 DTC",
+          "link": "can/j1939.md"
         }
       ]
     },

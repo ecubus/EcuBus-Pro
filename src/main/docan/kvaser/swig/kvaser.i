@@ -84,6 +84,7 @@ void LoadDll(const char* path) {
 
 extern void CreateTSFN(const Napi::CallbackInfo &info);
 extern void FreeTSFN(const Napi::CallbackInfo &info);
+extern void SignalReadDrained(const Napi::CallbackInfo &info);
 extern Napi::Value StartPeriodSend(const Napi::CallbackInfo &info);
 extern void StopPeriodSend(const Napi::CallbackInfo &info);
 extern void ChangeData(const Napi::CallbackInfo &info);
@@ -93,6 +94,13 @@ do {
   Napi::PropertyDescriptor pd = Napi::PropertyDescriptor::Function("CreateTSFN", CreateTSFN);
   NAPI_CHECK_MAYBE(exports.DefineProperties({
     pd
+  }));
+} while (0);
+
+do {
+  Napi::PropertyDescriptor pd = Napi::PropertyDescriptor::Function("SignalReadDrained", SignalReadDrained);
+  NAPI_CHECK_MAYBE(exports.DefineProperties({
+	pd
   }));
 } while (0);
 

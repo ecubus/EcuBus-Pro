@@ -54,6 +54,9 @@ struct TsfnContext {
   std::thread nativeThread;
   HANDLE rEvent;
   HANDLE stopEvent;
+  // Set by JavaScript after canRead() returns canERR_NOMSG.
+  // CANlib will not signal rEvent again until that drain has happened.
+  HANDLE drainedEvent;
   Napi::ThreadSafeFunction tsfn;
   CanHandle handle;
   
@@ -96,6 +99,7 @@ void CreateTSFN(const Napi::CallbackInfo &info) {
     return;
   }
   testData->stopEvent = CreateEvent(NULL, FALSE, FALSE, NULL);
+  testData->drainedEvent = CreateEvent(NULL, TRUE, FALSE, NULL);
  
   // Create a new ThreadSafeFunction.
   testData->tsfn = Napi::ThreadSafeFunction::New(
@@ -123,6 +127,7 @@ void FreeTSFN(const Napi::CallbackInfo &info) {
   if (it != tsfnContextMap.end()) {
     TsfnContext *context = it->second;
     SetEvent(context->stopEvent);
+    SetEvent(context->drainedEvent);
     // Release the thread-safe function. This decrements the internal thread
     // count, and will perform finalization since the count will reach 0.
     context->tsfn.Release();
@@ -135,16 +140,36 @@ void FreeTSFN(const Napi::CallbackInfo &info) {
 void threadEntry(TsfnContext *context) {
   DWORD result;
   HANDLE handles[2] = {context->rEvent, context->stopEvent};
+  HANDLE drainedHandles[2] = {context->drainedEvent, context->stopEvent};
   while (1) {
     result = WaitForMultipleObjects(2, handles, FALSE, INFINITE);
-    if (result == WAIT_OBJECT_0) {
-      context->tsfn.BlockingCall();
-    }else if(result == WAIT_OBJECT_0 + 1){
+    if (result == WAIT_OBJECT_0 + 1 || result == WAIT_FAILED) {
+      break;
+    }
+    if (result != WAIT_OBJECT_0) {
+      continue;
+    }
+    // Do not wait for the next driver event until JavaScript has drained canRead().
+    ResetEvent(context->drainedEvent);
+    context->tsfn.BlockingCall();
+    result = WaitForMultipleObjects(2, drainedHandles, FALSE, INFINITE);
+    if (result == WAIT_OBJECT_0 + 1 || result == WAIT_FAILED) {
       break;
     }
   }
   // Release the thread-safe function. This decrements the internal thread
   // count, and will perform finalization since the count will reach 0.
+}
+
+void SignalReadDrained(const Napi::CallbackInfo &info) {
+  if (info.Length() < 1 || !info[0].IsString()) {
+    return;
+  }
+  std::string name = info[0].As<Napi::String>().Utf8Value();
+  auto it = tsfnContextMap.find(name);
+  if (it != tsfnContextMap.end()) {
+    SetEvent(it->second->drainedEvent);
+  }
 }
 
 void FinalizerCallback(Napi::Env env, void *finalizeData,
@@ -155,6 +180,7 @@ void FinalizerCallback(Napi::Env env, void *finalizeData,
   // free event
   // CloseHandle(context->rEvent);
   CloseHandle(context->stopEvent);
+  CloseHandle(context->drainedEvent);
   // Clean up the context.
   delete context;
 }

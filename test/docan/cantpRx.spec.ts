@@ -317,6 +317,54 @@ describe('UDS client P2 on CAN_TP_SOCKET', () => {
     dispose()
   })
 
+  it('accepts a block-size flow control delivered with each consecutive-frame confirmation', async () => {
+    const base = new ManualConfirmCan()
+    const addr = { ...testerAddr, nBs: 200 }
+    const rxId = addrToId(swapAddr(addr))
+    let writes = 0
+    base.writeBase = (_id, _msgType, data) => {
+      base.sent.push(data)
+      writes++
+      const ts = writes * 1000
+      return new Promise<number>((resolve) => {
+        resolve(ts)
+        if (writes < 3) {
+          base.event.emit(base.getReadBaseId(rxId, addr), {
+            data: Buffer.from([0x30, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]),
+            ts: ts + 100
+          })
+        }
+      })
+    }
+    const tp = new CAN_TP(base as any)
+    await expect(
+      tp.writeTp(addr, Buffer.from([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]))
+    ).resolves.toBeTypeOf('number')
+    expect(base.sent.length).toBe(3)
+    tp.close(false)
+  })
+
+  it('accepts flow control delivered in the same turn as the first-frame confirmation', async () => {
+    const base = new ManualConfirmCan()
+    const addr = { ...testerAddr, nBs: 200 }
+    const rxId = addrToId(swapAddr(addr))
+    base.writeBase = (_id, _msgType, data) => {
+      base.sent.push(data)
+      return new Promise<number>((resolve) => {
+        resolve(1000)
+        if (base.sent.length === 1) {
+          base.event.emit(base.getReadBaseId(rxId, addr), {
+            data: Buffer.from([0x30, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]),
+            ts: 2000
+          })
+        }
+      })
+    }
+    const tp = new CAN_TP(base as any)
+    await expect(tp.writeTp(addr, Buffer.from([1, 2, 3, 4, 5, 6, 7, 8, 9]))).resolves.toBe(1000)
+    tp.close(false)
+  })
+
   it('keeps a plain read timeout for sockets without the option', async () => {
     const { base, socket, dispose } = setup()
     const { ff, cfs } = segment(payload)
@@ -330,5 +378,29 @@ describe('UDS client P2 on CAN_TP_SOCKET', () => {
     await sendSlowly(base, cfs.slice(0, 30), 3)
     expect(await read).toBe('upper layer read timeout')
     dispose()
+  })
+
+  it('rejects the transfer when the last consecutive frame is not sent', async () => {
+    const base = new ManualConfirmCan()
+    const addr = { ...testerAddr, nBs: 200 }
+    const rxId = addrToId(swapAddr(addr))
+    base.writeBase = (_id, _msgType, data) => {
+      base.sent.push(data)
+      if (base.sent.length === 3) return Promise.reject(new Error('tx fail'))
+      return new Promise<number>((resolve) => {
+        resolve(1000)
+        if (base.sent.length === 1) {
+          base.event.emit(base.getReadBaseId(rxId, addr), {
+            data: Buffer.from([0x30, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]),
+            ts: 2000
+          })
+        }
+      })
+    }
+    const tp = new CAN_TP(base as any)
+    await expect(
+      tp.writeTp(addr, Buffer.from([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]))
+    ).rejects.toThrow('tx fail')
+    tp.close(false)
   })
 })

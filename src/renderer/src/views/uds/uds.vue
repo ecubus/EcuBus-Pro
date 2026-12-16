@@ -362,6 +362,7 @@ import resizeIcon from '@iconify/icons-material-symbols/resize'
 import networkNode from '@iconify/icons-material-symbols/network-node'
 import textFields from '@iconify/icons-material-symbols/text-fields'
 import xcpIcon from '@iconify/icons-mdi/chip'
+import j1939Icon from '@iconify/icons-mdi/car-brake-alert'
 import a2lIcon from '@iconify/icons-mdi/table'
 import checkIndeterminateSmall from '@iconify/icons-material-symbols/check-indeterminate-small'
 import externalLinkIcon from '@iconify/icons-mdi/external-link'
@@ -680,15 +681,9 @@ const A2lDropdown = {
     return () => {
       const entries = Object.entries(dataBase.xcp ?? {})
       return h(ElDropdownMenu, { size: 'small' }, () => [
-        ...entries.map(([key, item]) =>
-          h(ElDropdownItem, { key, command: key }, () => item.name)
-        ),
+        ...entries.map(([key, item]) => h(ElDropdownItem, { key, command: key }, () => item.name)),
         ...(entries.length === 0
-          ? [
-              h(ElDropdownItem, { disabled: true }, () =>
-                i18next.t('uds.dropdowns.a2l.noXcp')
-              )
-            ]
+          ? [h(ElDropdownItem, { disabled: true }, () => i18next.t('uds.dropdowns.a2l.noXcp'))]
           : [])
       ])
     }
@@ -1079,6 +1074,13 @@ const baseTabsConfig = computed<TabConfig[]>(() => [
         labelKey: 'uds.toolbar.udsTester',
         icon: textFields,
         onClick: () => handleSelect(['tester'])
+      },
+      {
+        type: 'button',
+        label: 'J1939 DTC',
+        labelKey: 'uds.toolbar.j1939',
+        icon: j1939Icon,
+        onClick: () => handleSelect(['j1939'])
       },
       {
         type: 'button',

@@ -13,6 +13,178 @@ export interface CanBitrate {
   zlgSpec?: string
 }
 
+/**
+ * Bit rate shown in the device table:
+ * clock / (prescaler * (tseg1 + tseg2 + 1)).
+ * `clockMHz` overrides `bitrate.clock` for a CAN FD data-phase row, which uses the nominal clock.
+ */
+export function nominalBitrateHz(bitrate: CanBitrate, clockMHz?: number): number {
+  const clock = Number(clockMHz ?? bitrate.clock ?? 0) * 1_000_000
+  const quanta = Number(bitrate.timeSeg1) + Number(bitrate.timeSeg2) + 1
+  const prescaler = Number(bitrate.preScaler)
+  if (clock > 0 && quanta > 1 && prescaler > 0) {
+    return Math.round(clock / (prescaler * quanta))
+  }
+  return Number(bitrate.freq)
+}
+
+/**
+ * Longest bit the Leaf Light v2 classic CAN controller still decodes.
+ * canSetBusParams accepts 32 quanta and reports the requested bit rate, but the
+ * controller then sees no frames. CAN FD data-phase timing is not limited here.
+ */
+export const KVASER_MAX_QUANTA = 16
+
+/**
+ * Reported when the frequency field and the timing fields describe different rates.
+ * Vector uses one number for the driver; leaving them apart silently keeps the old rate.
+ */
+/** Integer prescaler that comes closest to `freq` at this clock and bit length. */
+export function prescalerForRequestedRate(clockMHz: number, freq: number, quanta: number): number {
+  if (!(clockMHz > 0) || !(freq > 0) || !(quanta > 1)) return 1
+  return Math.max(1, Math.round((clockMHz * 1_000_000) / (freq * quanta)))
+}
+
+export function bitrateMismatch(
+  bitrate: CanBitrate
+): { timingHz: number; frequencyHz: number } | undefined {
+  const timingHz = nominalBitrateHz(bitrate)
+  const frequencyHz = Math.round(Number(bitrate.freq))
+  if (!(timingHz > 0) || !(frequencyHz > 0) || timingHz === frequencyHz) return undefined
+  return { timingHz, frequencyHz }
+}
+
+export function formatBitrateMismatch(
+  vendor: string,
+  mismatch: { timingHz: number; frequencyHz: number }
+): string {
+  return `${vendor} bitrate mismatch: frequency is ${mismatch.frequencyHz} Hz but the timing calculates ${mismatch.timingHz} Hz. Make both fields match, then start again.`
+}
+
+/** Classic Kvaser controllers stay silent when the bit is longer than 16 quanta. */
+export function kvaserClassicQuantaError(tseg1: number, tseg2: number): string | undefined {
+  const quanta = tseg1 + tseg2 + 1
+  if (quanta <= KVASER_MAX_QUANTA) return undefined
+  return `Kvaser timing needs ${quanta} bit quanta, and this controller only decodes up to ${KVASER_MAX_QUANTA}. Choose a bit rate that divides the clock with a shorter bit.`
+}
+
+export interface NominalWatchUpdate {
+  nominalPrescaler?: number
+  nominalFreq?: number
+  fdPrescaler?: number
+  fdFreq?: number
+  /** True when the prescaler change must not be read back as a user timing edit. */
+  holdEcho: boolean
+}
+
+/**
+ * Decide how a Kvaser or Vector timing form should follow one edit.
+ * A frequency edit only changes the prescaler. A timing edit updates the
+ * frequency. While `held` is set, neither write happens, so loading a saved
+ * device or applying the prescaler itself cannot replace the typed rate.
+ */
+export function planNominalUpdate(input: {
+  held: boolean
+  clockMHz: number
+  prev?: ReadonlyArray<number | string | undefined> | null
+  next?: ReadonlyArray<number | string | undefined> | null
+}): NominalWatchUpdate {
+  const empty: NominalWatchUpdate = { holdEcho: false }
+  if (input.held || !input.prev || !input.next) return empty
+  const now = input.next
+  const prev = input.prev
+  const clock = input.clockMHz
+  const update: NominalWatchUpdate = { holdEcho: false }
+  const nominalTimingChanged =
+    now[0] !== prev[0] || now[1] !== prev[1] || now[2] !== prev[2] || now[3] !== prev[3]
+  const nominalFreqEdited = now[4] !== prev[4] && !nominalTimingChanged
+  const tseg1 = Number(now[2])
+  const tseg2 = Number(now[3])
+  if (nominalFreqEdited && Number(now[4]) > 0 && tseg1 > 0 && tseg2 > 0) {
+    const prescaler = prescalerForRequestedRate(clock, Number(now[4]), tseg1 + tseg2 + 1)
+    if (prescaler !== Number(now[1])) update.nominalPrescaler = prescaler
+  } else if (nominalTimingChanged && Number(now[1]) > 0 && tseg1 > 0 && tseg2 > 0) {
+    const freq = nominalBitrateHz({
+      freq: Number(now[4] ?? 0),
+      preScaler: Number(now[1]),
+      timeSeg1: tseg1,
+      timeSeg2: tseg2,
+      sjw: 1,
+      clock: String(clock)
+    })
+    if (freq > 0 && freq !== Number(now[4])) update.nominalFreq = freq
+  }
+  const fdTseg1 = Number(now[6])
+  const fdTseg2 = Number(now[7])
+  if (!(fdTseg1 > 0) || !(fdTseg2 > 0)) {
+    update.holdEcho = update.nominalPrescaler != null
+    return update
+  }
+  const fdTimingChanged = now[5] !== prev[5] || now[6] !== prev[6] || now[7] !== prev[7]
+  const fdFreqEdited = now[8] !== prev[8] && !fdTimingChanged && !nominalTimingChanged
+  if (fdFreqEdited && Number(now[8]) > 0) {
+    const prescaler = prescalerForRequestedRate(clock, Number(now[8]), fdTseg1 + fdTseg2 + 1)
+    if (prescaler !== Number(now[5])) update.fdPrescaler = prescaler
+  } else if ((fdTimingChanged || now[0] !== prev[0]) && Number(now[5]) > 0) {
+    const freq = nominalBitrateHz({
+      freq: Number(now[8] ?? 0),
+      preScaler: Number(now[5]),
+      timeSeg1: fdTseg1,
+      timeSeg2: fdTseg2,
+      sjw: 1,
+      clock: String(clock)
+    })
+    if (freq > 0 && freq !== Number(now[8])) update.fdFreq = freq
+  }
+  update.holdEcho = update.nominalPrescaler != null || update.fdPrescaler != null
+  return update
+}
+
+/**
+ * Bit timing to pass to canSetBusParams.
+ * The frequency is the device-table baud rate. For classic CAN, segments longer
+ * than the Leaf can decode are shortened only when the device clock still divides
+ * the same bit rate by an integer prescaler.
+ */
+export function kvaserBusTiming(
+  bitrate: CanBitrate,
+  clockMHz?: number,
+  options?: { limitQuanta?: boolean }
+): { freq: number; tseg1: number; tseg2: number; sjw: number } {
+  const clock = Number(clockMHz ?? bitrate.clock ?? 0)
+  const freq = nominalBitrateHz(bitrate, clockMHz)
+  let tseg1 = Math.max(1, Math.round(Number(bitrate.timeSeg1)))
+  let tseg2 = Math.max(1, Math.round(Number(bitrate.timeSeg2)))
+  const quanta = tseg1 + tseg2 + 1
+  if (options?.limitQuanta !== false && quanta > KVASER_MAX_QUANTA && clock > 0 && freq > 0) {
+    const fitted = fitKvaserQuanta(clock * 1_000_000, freq, (tseg1 + 1) / quanta)
+    if (fitted) {
+      tseg1 = fitted.tseg1
+      tseg2 = fitted.tseg2
+    }
+  }
+  const sjw = Math.max(1, Math.min(Math.round(Number(bitrate.sjw) || 1), tseg1, tseg2))
+  return { freq, tseg1, tseg2, sjw }
+}
+
+function fitKvaserQuanta(
+  clockHz: number,
+  freq: number,
+  sample: number
+): { tseg1: number; tseg2: number } | undefined {
+  let best: { tseg1: number; tseg2: number; err: number } | undefined
+  for (let quanta = 8; quanta <= KVASER_MAX_QUANTA; quanta++) {
+    const prescaler = clockHz / (freq * quanta)
+    if (prescaler < 1 || Math.abs(prescaler - Math.round(prescaler)) > 1e-6) continue
+    const tseg2 = Math.max(1, Math.min(quanta - 2, Math.round(quanta * (1 - sample))))
+    const tseg1 = quanta - 1 - tseg2
+    if (tseg1 < 1) continue
+    const err = Math.abs((tseg1 + 1) / quanta - sample)
+    if (!best || err < best.err) best = { tseg1, tseg2, err }
+  }
+  return best
+}
+
 export type CanVendor =
   | 'peak'
   | 'simulate'

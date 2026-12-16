@@ -378,6 +378,9 @@ import {
   CanBaseInfo,
   CanDevice,
   CanBitrate,
+  nominalBitrateHz,
+  planNominalUpdate,
+  prescalerForRequestedRate,
   RENODE_DEFAULT_BUS,
   RENODE_DEFAULT_HOST,
   RENODE_DEFAULT_MACHINE,
@@ -1094,9 +1097,18 @@ const dbList = computed(() => {
 function canFdChange() {
   nextTick(() => {
     if (vendorConfigLimit.value.clock) {
-      //check if clock is in vendorConfigLimit.value.clock,不存在则使用vendorConfigLimit.value.clock[0].clock
+      // The FD clock list may not contain the classic clock. Keep the requested
+      // bit rate by changing the prescaler instead of letting the new clock rewrite it.
       if (!vendorConfigLimit.value.clock.some((item) => item.clock == data.value.bitrate.clock)) {
+        const nextClock = Number(vendorConfigLimit.value.clock[0].clock)
+        const quanta = data.value.bitrate.timeSeg1 + data.value.bitrate.timeSeg2 + 1
+        const prescaler = prescalerForRequestedRate(nextClock, data.value.bitrate.freq, quanta)
+        nominalSyncHold = true
         data.value.bitrate.clock = vendorConfigLimit.value.clock[0].clock
+        data.value.bitrate.preScaler = prescaler
+        nextTick(() => {
+          nominalSyncHold = false
+        })
       }
     }
     if (data.value.canfd) {
@@ -1605,6 +1617,7 @@ onMounted(() => {
       },
       { deep: true }
     )
+    nominalSyncHold = false
   })
 })
 onUnmounted(() => {
@@ -1619,6 +1632,57 @@ const showCalculator = (row: CanBitrate) => {
 const calculatorVisible = ref(false)
 const currentRow = ref<CanBitrate | null>(null)
 
+function tracksNominalFreq(vendor: string) {
+  return vendor === 'kvaser' || vendor === 'vector'
+}
+
+// True while loading a saved device or applying our own prescaler update.
+// Those changes must not be treated as the user editing the timing.
+let nominalSyncHold = true
+
+function syncNominalFreq(row: CanBitrate, clockMHz: number) {
+  const hz = nominalBitrateHz(row, clockMHz)
+  if (hz > 0) row.freq = hz
+}
+
+watch(
+  () =>
+    tracksNominalFreq(props.vendor)
+      ? [
+          data.value.bitrate.clock,
+          data.value.bitrate.preScaler,
+          data.value.bitrate.timeSeg1,
+          data.value.bitrate.timeSeg2,
+          data.value.bitrate.freq,
+          data.value.bitratefd?.preScaler,
+          data.value.bitratefd?.timeSeg1,
+          data.value.bitratefd?.timeSeg2,
+          data.value.bitratefd?.freq
+        ]
+      : null,
+  (now, prev) => {
+    if (!tracksNominalFreq(props.vendor)) return
+    const update = planNominalUpdate({
+      held: nominalSyncHold,
+      clockMHz: Number(data.value.bitrate.clock || 16),
+      prev,
+      next: now
+    })
+    if (update.holdEcho) {
+      nominalSyncHold = true
+      nextTick(() => {
+        nominalSyncHold = false
+      })
+    }
+    if (update.nominalPrescaler != null) data.value.bitrate.preScaler = update.nominalPrescaler
+    if (update.nominalFreq != null) data.value.bitrate.freq = update.nominalFreq
+    const fd = data.value.bitratefd
+    if (!fd) return
+    if (update.fdPrescaler != null) fd.preScaler = update.fdPrescaler
+    if (update.fdFreq != null) fd.freq = update.fdFreq
+  }
+)
+
 const handleCalculatorResult = (result: any) => {
   if (currentRow.value) {
     const index = tableList.value.indexOf(currentRow.value)
@@ -1628,11 +1692,17 @@ const handleCalculatorResult = (result: any) => {
       data.value.bitrate.timeSeg2 = result.t2
       data.value.bitrate.sjw = result.sjw
       data.value.bitrate.preScaler = result.presc
+      if (tracksNominalFreq(props.vendor)) {
+        syncNominalFreq(data.value.bitrate, Number(data.value.bitrate.clock || 16))
+      }
     } else if (index == 1 && data.value.bitratefd) {
       data.value.bitratefd.timeSeg1 = result.t1
       data.value.bitratefd.timeSeg2 = result.t2
       data.value.bitratefd.sjw = result.sjw
       data.value.bitratefd.preScaler = result.presc
+      if (tracksNominalFreq(props.vendor)) {
+        syncNominalFreq(data.value.bitratefd, Number(data.value.bitrate.clock || 16))
+      }
     }
     nextTick(() => {
       ruleFormRef.value?.validateField('bitrate')

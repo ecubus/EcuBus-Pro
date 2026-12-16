@@ -184,13 +184,24 @@ export class VECTOR_CAN extends CanBase {
     // CAN波特率配置（完整逻辑）
     if (info.canfd && info.bitratefd) {
       //CANFD使能
+      const dataClock = Number(info.bitrate.clock)
+      const mismatches = [
+        bitrateMismatch(info.bitrate),
+        bitrateMismatch({ ...info.bitratefd, clock: String(dataClock) })
+      ].filter((item) => item != null)
+      if (mismatches.length > 0) {
+        const mismatch = mismatches[0]!
+        throw new Error(
+          `Vector bitrate mismatch: frequency is ${mismatch.frequencyHz} Hz but the timing calculates ${mismatch.timingHz} Hz. Make both fields match, then start again.`
+        )
+      }
       const fdParams = new VECTOR.XLcanFdConf()
-      fdParams.arbitrationBitRate = info.bitrate.freq //普通波特率
+      fdParams.arbitrationBitRate = nominalBitrateHz(info.bitrate)
       fdParams.tseg1Abr = info.bitrate.timeSeg1
       fdParams.tseg2Abr = info.bitrate.timeSeg2
       fdParams.sjwAbr = info.bitrate.sjw
 
-      fdParams.dataBitRate = info.bitratefd.freq //CANFD波特率
+      fdParams.dataBitRate = nominalBitrateHz(info.bitratefd, dataClock)
       fdParams.tseg1Dbr = info.bitratefd.timeSeg1
       fdParams.tseg2Dbr = info.bitratefd.timeSeg2
       fdParams.sjwDbr = info.bitratefd.sjw

@@ -301,16 +301,19 @@ export function isPlaceholderDtc(dtc: ParsedDtc): boolean {
 }
 
 export function parseDmPayload(
-  data: Uint8Array
+  data: Uint8Array,
+  allowSingleFramePadding = false
 ): { lamps: LampStatus; dtcs: ParsedDtc[] } | undefined {
-  // A usable DM needs the two lamp bytes plus one 4-byte DTC. An 8-byte
-  // single frame may carry two padding bytes after that DTC. Anything else
-  // with a short tail is truncated and must not replace a previous snapshot.
+  // A usable DM needs the two lamp bytes plus one 4-byte DTC. Only a raw
+  // 8-byte CAN frame may carry two padding bytes after that DTC. A reassembled
+  // transport payload must be an exact multiple of 4, or it must not replace
+  // the previous snapshot.
   if (data.length < 6) return undefined
   const body = data.length - 2
-  if (body % 4 !== 0 && data.length !== 8) return undefined
+  const aligned = body % 4 === 0
+  if (!aligned && !(allowSingleFramePadding && data.length === 8)) return undefined
   const dtcs: ParsedDtc[] = []
-  const dtcBytes = data.length === 8 ? 4 : body
+  const dtcBytes = !aligned && data.length === 8 ? 4 : body
   for (let offset = 2; offset + 4 <= 2 + dtcBytes; offset += 4) {
     const dtc = decodeDtc(data.subarray(offset, offset + 4))
     if (dtc && !isPlaceholderDtc(dtc)) dtcs.push(dtc)
@@ -587,7 +590,7 @@ export class J1939DiagnosticMonitor {
     decoded: J1939Id,
     kind: DmKind
   ): { previous?: DmSnapshot; next: DmSnapshot } | undefined {
-    const parsed = parseDmPayload(frame.data)
+    const parsed = parseDmPayload(frame.data, frame.data.length === 8)
     if (!parsed) return undefined
     return this.commit(this.makeSnapshot(frame, decoded, kind, parsed.lamps, parsed.dtcs))
   }
@@ -599,12 +602,14 @@ export class J1939DiagnosticMonitor {
     const control = frame.data[0]
     const da = decoded.da ?? 0xff
     const key = transportKey(frame.channel ?? '', decoded.sa, da)
-    if (control === TP_ABORT || control === TP_BAM || control === TP_RTS) {
-      // A new announcement, even for an unrelated PGN, ends the previous transfer.
+    if (control === TP_ABORT) {
       this.sessions.delete(key)
+      return undefined
     }
-    if (control !== TP_BAM && control !== TP_RTS) return undefined
-    if (frame.data.length < 8) return undefined
+    // A short or unknown control byte is not a new announcement.
+    if (frame.data.length < 8 || (control !== TP_BAM && control !== TP_RTS)) return undefined
+    // A complete BAM or RTS, even for an unrelated PGN, ends the previous transfer.
+    this.sessions.delete(key)
     const totalSize = frame.data[1] | (frame.data[2] << 8)
     const totalPackets = frame.data[3]
     const targetPgn = pgnFromTransport(frame.data)

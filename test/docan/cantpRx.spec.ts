@@ -317,6 +317,33 @@ describe('UDS client P2 on CAN_TP_SOCKET', () => {
     dispose()
   })
 
+  it('accepts a block-size flow control delivered with each consecutive-frame confirmation', async () => {
+    const base = new ManualConfirmCan()
+    const addr = { ...testerAddr, nBs: 200 }
+    const rxId = addrToId(swapAddr(addr))
+    let writes = 0
+    base.writeBase = (_id, _msgType, data) => {
+      base.sent.push(data)
+      writes++
+      const ts = writes * 1000
+      return new Promise<number>((resolve) => {
+        resolve(ts)
+        if (writes < 3) {
+          base.event.emit(base.getReadBaseId(rxId, addr), {
+            data: Buffer.from([0x30, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]),
+            ts: ts + 100
+          })
+        }
+      })
+    }
+    const tp = new CAN_TP(base as any)
+    await expect(
+      tp.writeTp(addr, Buffer.from([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]))
+    ).resolves.toBeTypeOf('number')
+    expect(base.sent.length).toBe(3)
+    tp.close(false)
+  })
+
   it('accepts flow control delivered in the same turn as the first-frame confirmation', async () => {
     const base = new ManualConfirmCan()
     const addr = { ...testerAddr, nBs: 200 }

@@ -219,6 +219,107 @@ describe('J1939 DM reassembly', () => {
     expect(monitor.snapshots()).toHaveLength(0)
   })
 
+  it('does not let a one-byte announcement cancel an open DM1 transfer', () => {
+    const monitor = new J1939DiagnosticMonitor()
+    monitor.push({
+      id: 0x1cecff0b,
+      channel: 'CAN1',
+      data: Uint8Array.from([0x20, 0x0a, 0x00, 0x02, 0xff, 0xca, 0xfe, 0x00]),
+      extended: true
+    })
+    monitor.push({
+      id: 0x1cecff0b,
+      channel: 'CAN1',
+      data: Uint8Array.from([0x20]),
+      extended: true
+    })
+    const done = monitor.push({
+      id: 0x1cebff0b,
+      channel: 'CAN1',
+      data: Uint8Array.from([0x01, 0x43, 0xff, 0x6e, 0x00, 0x00, 0x01, 0xff]),
+      extended: true
+    })
+    monitor.push({
+      id: 0x1cebff0b,
+      channel: 'CAN1',
+      data: Uint8Array.from([0x02, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff]),
+      extended: true
+    })
+    expect(done).toBeUndefined()
+    const spns = monitor
+      .snapshots()
+      .flatMap((item) => item.dtcs)
+      .map((dtc) => selectSpn(dtc, 3).spn)
+    expect(spns).toContain(110)
+  })
+
+  it('does not let an 8-byte reassembled tail clear a second DTC', () => {
+    const monitor = new J1939DiagnosticMonitor()
+    monitor.push({
+      id: 0x18feca00,
+      channel: 'CAN1',
+      data: Uint8Array.from([0x00, 0xff, 0x6e, 0x00, 0x00, 0x01, 0xbe, 0x00, 0x03, 0x05]),
+      extended: true
+    })
+    monitor.push({
+      id: 0x1cecff00,
+      channel: 'CAN1',
+      data: Uint8Array.from([0x20, 0x08, 0x00, 0x02, 0xff, 0xca, 0xfe, 0x00]),
+      extended: true
+    })
+    monitor.push({
+      id: 0x1cebff00,
+      channel: 'CAN1',
+      data: Uint8Array.from([0x01, 0x43, 0xff, 0x6e, 0x00, 0x00, 0x01, 0xff]),
+      extended: true
+    })
+    const mixed = monitor.push({
+      id: 0x1cebff00,
+      channel: 'CAN1',
+      data: Uint8Array.from([0x02, 0xaa, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]),
+      extended: true
+    })
+    expect(mixed).toBeUndefined()
+    const spns = monitor
+      .snapshots()
+      .flatMap((item) => item.dtcs)
+      .map((dtc) => selectSpn(dtc, 3).spn)
+    expect(spns).toEqual([110, 190])
+  })
+
+  it('keeps a broadcast and a directed transfer from the same source apart', () => {
+    const monitor = new J1939DiagnosticMonitor()
+    const directed = [
+      monitor.push({
+        id: 0x1cecf90b,
+        channel: 'CAN1',
+        data: Uint8Array.from([0x10, 0x06, 0x00, 0x01, 0xff, 0xca, 0xfe, 0x00]),
+        extended: true
+      }),
+      monitor.push({
+        id: 0x1cebf90b,
+        channel: 'CAN1',
+        data: Uint8Array.from([0x01, 0x43, 0xff, 0x6e, 0x00, 0x00, 0x01]),
+        extended: true
+      })
+    ]
+    expect(selectSpn(directed[1]!.next.dtcs[0], 3).spn).toBe(110)
+    monitor.push({
+      id: 0x1cecff0b,
+      channel: 'CAN1',
+      data: Uint8Array.from([0x20, 0x06, 0x00, 0x01, 0xff, 0xca, 0xfe, 0x00]),
+      extended: true
+    })
+    const broadcast = monitor.push({
+      id: 0x1cebff0b,
+      channel: 'CAN1',
+      data: Uint8Array.from([0x01, 0x43, 0xff, 0xbe, 0x00, 0x03, 0x05]),
+      extended: true
+    })
+    expect(selectSpn(broadcast!.next.dtcs[0], 3).spn).toBe(190)
+    expect(broadcast!.next.dtcs).toHaveLength(1)
+  })
+
   it('does not let a truncated DM1 clear an earlier fault', () => {
     const monitor = new J1939DiagnosticMonitor()
     const first = monitor.push({

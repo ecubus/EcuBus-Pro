@@ -56,6 +56,7 @@ export interface ParsedDtc {
 export interface CanFrameInput {
   id: number
   data: Uint8Array
+  source?: 'live' | 'manual'
   extended?: boolean
   remote?: boolean
   ts?: number
@@ -489,7 +490,7 @@ function parseCanId(token: string): number | undefined {
 
 function frameFromParts(id: number, data: Uint8Array): CanFrameInput | undefined {
   if (!decodeJ1939Id(id) || data.length === 0) return undefined
-  return { id, data, extended: true }
+  return { id, data, extended: true, source: 'manual' }
 }
 
 function parseHashedFrame(token: string): CanFrameInput | undefined {
@@ -574,10 +575,6 @@ function transportKey(channel: string, sa: number, da: number): string {
   return `${channel}\0${sa}\0${da}`
 }
 
-function snapshotKey(channel: string, sa: number, kind: DmKind): string {
-  return `${channel}\0${sa}\0${kind}`
-}
-
 function sameBytes(left: ParsedDtc[], right: ParsedDtc[]): boolean {
   if (left.length !== right.length) return false
   return left.every((dtc, index) =>
@@ -597,6 +594,28 @@ function timeLabelFor(ts: number | undefined): string {
 }
 
 export class J1939DiagnosticMonitor {
+  // A pasted capture may use the same interface names as a running project.
+  // Keep its clock, TP sessions and fault history independent of the live bus.
+  private readonly live = new DiagnosticStream('live')
+  private readonly manual = new DiagnosticStream('manual')
+
+  clear(): void {
+    this.live.clear()
+    this.manual.clear()
+  }
+
+  snapshots(): DmSnapshot[] {
+    return [...this.live.snapshots(), ...this.manual.snapshots()]
+  }
+
+  push(frame: CanFrameInput) {
+    return frame.source === 'manual' ? this.manual.push(frame) : this.live.push(frame)
+  }
+}
+
+class DiagnosticStream {
+  constructor(private readonly source: 'live' | 'manual') {}
+
   private sessions = new Map<string, TpSession>()
   private latest = new Map<string, DmSnapshot>()
 
@@ -605,8 +624,8 @@ export class J1939DiagnosticMonitor {
     this.latest.clear()
   }
 
-  snapshots(): DmSnapshot[] {
-    return [...this.latest.values()]
+  snapshots() {
+    return this.latest.values()
   }
 
   push(frame: CanFrameInput): { previous?: DmSnapshot; next: DmSnapshot } | undefined {
@@ -779,7 +798,7 @@ export class J1939DiagnosticMonitor {
   }
 
   private commit(snapshot: DmSnapshot): { previous?: DmSnapshot; next: DmSnapshot } {
-    snapshot.key = snapshotKey(snapshot.channel, snapshot.sa, snapshot.kind)
+    snapshot.key = `${this.source}\0${snapshot.channel}\0${snapshot.sa}\0${snapshot.kind}`
     const previous = this.latest.get(snapshot.key)
     this.latest.set(snapshot.key, snapshot)
     return { previous, next: snapshot }

@@ -520,6 +520,34 @@ function pushFrame(
   })
 }
 
+describe('J1939 live and manual input isolation', () => {
+  it('keeps live faults when a pasted report clears the same ECU on the same channel', () => {
+    const monitor = new J1939DiagnosticMonitor()
+    const live = pushFrame(monitor, 0x18feca00, [0x43, 0xff, 110, 0, 0, 1, 0xff, 0xff])
+    const [clear] = parseCanFrameLines('CAN1 18FECA00#00FF00000000FFFF').frames
+    const manual = monitor.push(clear)
+    expect(manual?.previous).toBeUndefined()
+    expect(manual?.next.key).not.toBe(live?.next.key)
+    expect(monitor.snapshots()).toHaveLength(2)
+    expect(spnsOf(monitor)).toEqual([110])
+    monitor.clear()
+    expect(monitor.snapshots()).toEqual([])
+  })
+
+  it('does not let pasted data, aborts or timestamps affect live transport', () => {
+    const monitor = new J1939DiagnosticMonitor()
+    pushFrame(monitor, 0x1cecf90b, [0x10, 10, 0, 2, 2, 0xca, 0xfe, 0], { ts: 1000 })
+    pushFrame(monitor, 0x1cebf90b, [1, 0x43, 0xff, 110, 0, 0, 1, 190], { ts: 2000 })
+    const { frames } = parseCanFrameLines(
+      'CAN1 1CEBF90B#02000305FFFFFFFF\nCAN1 1CEC0BF9#FF01FFFFFFCAFE00\n(9.0) CAN1 18F00400#0000'
+    )
+    expect(frames).toHaveLength(3)
+    for (const frame of frames) expect(monitor.push(frame)).toBeUndefined()
+    pushFrame(monitor, 0x1cebf90b, [2, 0, 3, 5, 255, 255, 255, 255], { ts: 3000 })
+    expect(spnsOf(monitor)).toEqual([110, 190])
+  })
+})
+
 describe('J1939 transport edges a later review would try', () => {
   it('does not let a receiver abort drop a broadcast from the same ECU', () => {
     const monitor = new J1939DiagnosticMonitor()

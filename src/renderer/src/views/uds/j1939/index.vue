@@ -316,7 +316,11 @@ function formatChange(change: DmChange): string {
 function publish(result: ReturnType<J1939DiagnosticMonitor['push']>) {
   if (!result) return
   const found = diffDmSnapshot(result.previous, result.next, legacy.value)
-  if (found.length) changes.value = [...found.map(formatChange), ...changes.value].slice(0, 40)
+  if (found.length) {
+    const prefix = result.next.channel ? `[${result.next.channel}] ` : ''
+    const lines = found.map((change) => prefix + formatChange(change))
+    changes.value = [...lines, ...changes.value].slice(0, 40)
+  }
   snapshots.value = monitor.snapshots()
 }
 
@@ -338,11 +342,11 @@ function clearAll() {
 function decodeManual() {
   const parsed = parseCanFrameLines(manualText.value)
   errors.value = parsed.errors
+  const manual = i18next.t('uds.j1939.manualChannel')
   let produced = 0
   for (const frame of parsed.frames) {
-    // A candump line already names its interface. Keep can0 and can1 apart.
-    if (!frame.channel) frame.channel = i18next.t('uds.j1939.manualChannel')
-    if (!frame.device) frame.device = i18next.t('uds.j1939.manualChannel')
+    frame.channel = frame.channel ? `${manual} · ${frame.channel}` : manual
+    frame.device = manual
     const result = monitor.push(frame)
     if (!result) continue
     produced++

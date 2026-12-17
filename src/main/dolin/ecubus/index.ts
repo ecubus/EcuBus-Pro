@@ -178,7 +178,7 @@ export class LinCable extends LinBase {
       //data
       str += initData.toString('hex').padStart(2 * length, '0')
       //checksum
-      const checksum = getCheckSum(initData, checksumType, frameId)
+      const checksum = getCheckSum(initData, checksumType, getPID(frameId))
       str += checksum.toString(16).padStart(2, '0')
       //end
       str += '\r'

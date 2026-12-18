@@ -157,6 +157,8 @@ setInterval(() => {
 }, 1000)
 ```
 
+A node script can also run a CANopen device. See [CANopen](./canopen.md).
+
 ## Diagnostic Operations
 
 1. **Tester Configuration**

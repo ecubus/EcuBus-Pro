@@ -39,6 +39,10 @@
         {
           "text": "J1939 DTC",
           "link": "can/j1939.md"
+        },
+        {
+          "text": "CANopen",
+          "link": "can/canopen.md"
         }
       ]
     },

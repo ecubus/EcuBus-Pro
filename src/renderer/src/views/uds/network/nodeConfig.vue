@@ -500,8 +500,6 @@ const handleConfirm = async () => {
       const ceil = getCeilInstance(editIndex.value)
       if (ceil) {
         ceil.changeName(dataBase.nodes[editIndex.value].name)
-        ceil.changeNameBottom(dataBase.nodes[editIndex.value].workNode || '')
-        ceil.setEnable(!dataBase.nodes[editIndex.value].disabled)
       }
 
       ElMessageBox.close()

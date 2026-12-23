@@ -132,10 +132,17 @@ import {
   Node as UdsNode,
   Replay as UdsReplay,
   XcpNode,
-  getCeilInstance,
   getCeilInstanceAs
 } from './udsView'
-import { useGlobalStart } from '@r/stores/runtime'
+import {
+  deviceInfo,
+  interactiveInfo,
+  nodeInfo,
+  logInfo,
+  replayInfo,
+  xcpInfo
+} from './shapes/cardInfo'
+import { useRuntimeStore, useGlobalStart } from '@r/stores/runtime'
 import fullscreenIcon from '@iconify/icons-material-symbols/fullscreen'
 import zoomInRounded from '@iconify/icons-material-symbols/add-rounded'
 import zoomOutRounded from '@iconify/icons-material-symbols/remove-rounded'
@@ -173,6 +180,7 @@ import {
 } from 'nodeCan/xcpConfig'
 import { cloneDeep } from 'lodash'
 import { UdsDevice } from 'nodeCan/uds'
+import { resolveLogSelection } from 'nodeCan/logFile'
 
 interface Tree {
   id: string
@@ -186,6 +194,7 @@ interface Tree {
 
 const dataBase = useDataStore()
 const globalStart = useGlobalStart()
+const runtime = useRuntimeStore()
 const leftWidth = ref(200)
 const initDone = ref(false)
 
@@ -805,6 +814,7 @@ function handleGraphContextMenu(event: MouseEvent) {
       const id = elementView.model.id as string
       const ceil = udsView.ceilMap.get(id)
       if (ceil) {
+        udsView.selectedElement = id
         const targetType = ceil.data.type
         const container = document.getElementById('networkMain')
         if (container) {
@@ -993,13 +1003,15 @@ onMounted(() => {
   viewport.value = createViewport(paper, hideContextMenu)
   udsView.setPaper(paper)
 
-  paper.on('element:mouseenter', function (elementView) {
-    elementView.showTools()
-  })
-
-  paper.on('element:mouseleave', function (elementView) {
-    elementView.hideTools()
-  })
+  paper.el.addEventListener(
+    'pointerdown',
+    (event) => {
+      if (event.button === 0 && !(event.target as Element).closest('[model-id]')) {
+        udsView.selectedElement = undefined
+      }
+    },
+    true
+  )
 
   // Keyboard events for copy/paste
   document.addEventListener('keydown', handleKeyboardEvent)
@@ -1015,7 +1027,8 @@ onMounted(() => {
   })
 
   // Double click to edit
-  paper.on('element:pointerdblclick', function (elementView) {
+  paper.on('element:pointerdblclick', function (elementView, event) {
+    if (event.target.closest('[event]')) return
     const model = elementView.model
     const id = model.id as string
     const ceil = udsView.ceilMap.get(id)
@@ -1094,7 +1107,7 @@ watchEffect(() => {
       }
     }
     for (const key of Object.keys(dataBase.devices)) {
-      udsView.addDevice(key, dataBase.devices[key])
+      udsView.addDevice(key, dataBase.devices[key]).setInfo(deviceInfo(dataBase.devices[key]))
       if (dataBase.devices[key].type == 'can' && dataBase.devices[key].canDevice) {
         const newName = dataBase.devices[key].canDevice.name
         updateXcpDeviceOnRename(key, 'can', newName)
@@ -1113,13 +1126,15 @@ watchEffect(() => {
         udsView.changeName(key, dataBase.devices[key].serialDevice.name)
       }
     }
-    // test nodes
-    for (const key of Object.keys(dataBase.nodes)) {
-      udsView.addNode(key, dataBase.nodes[key])
-      if (dataBase.nodes[key].isTest) {
-        udsView.changeName(key, dataBase.nodes[key].name)
+    for (const [key, node] of Object.entries(dataBase.nodes)) {
+      const cell = udsView.addNode(key, node)
+      cell.changeName(node.name)
+      cell.setInfo(nodeInfo(node))
+      if (node.isTest) {
+        cell.setActive(
+          runtime.testStates.isRunning[key] ? i18next.t('uds.network.card.running') : ''
+        )
       }
-      getCeilInstance(key)?.setEnable(!dataBase.nodes[key].disabled)
     }
     //check link
     for (const from of Object.keys(dataBase.ia)) {
@@ -1131,6 +1146,7 @@ watchEffect(() => {
     }
     //add new link
     for (const key of Object.keys(dataBase.ia)) {
+      udsView.ceilMap.get(key)?.setInfo(interactiveInfo(dataBase.ia[key]))
       for (const to of dataBase.ia[key].devices) {
         if (dataBase.devices[to]) {
           udsView.addLink(key, to)
@@ -1164,7 +1180,12 @@ watchEffect(() => {
     }
     //add new link
     for (const key of Object.keys(dataBase.logs)) {
-      for (const to of dataBase.logs[key].channel ?? []) {
+      const log = dataBase.logs[key]
+      const info = logInfo(log)
+      if (!resolveLogSelection(log, dataBase.devices).channels.length)
+        info.issue = i18next.t('uds.network.card.noChannel')
+      udsView.ceilMap.get(key)?.setInfo(info)
+      for (const to of log.channel ?? []) {
         if (dataBase.devices[to]) {
           udsView.addLink(to, key)
         }
@@ -1180,7 +1201,10 @@ watchEffect(() => {
     }
     //add new replays
     for (const key of Object.keys(dataBase.replays)) {
-      udsView.addReplay(key, dataBase.replays[key])
+      const replay = dataBase.replays[key]
+      const info = replayInfo(replay)
+      if (!replay.filePath) info.issue = i18next.t('uds.network.card.noFile')
+      udsView.addReplay(key, replay).setInfo(info)
     }
     //check replay links
     for (const from of Object.keys(dataBase.replays)) {
@@ -1245,6 +1269,9 @@ function syncXcp() {
     udsView.addXcp(key, cfg)
     udsView.changeName(key, cfg.name)
     const deviceId = xcpLinkedDeviceId(cfg, dataBase.devices)
+    const info = xcpInfo(cfg)
+    if (cfg.transport === 'can' && !deviceId) info.issue = i18next.t('uds.network.card.noDevice')
+    udsView.ceilMap.get(key)?.setInfo(info)
     for (const to of Object.keys(dataBase.devices)) {
       if (to !== deviceId) udsView.removeLink(key, to)
     }
@@ -1572,6 +1599,7 @@ onUnmounted(() => {
   width: 75px !important;
 }
 </style>
+<style src="./shapes/networkCard.css"></style>
 <style scoped>
 .tree-item {
   padding: 2px;

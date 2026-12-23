@@ -1,0 +1,101 @@
+#networkGraph [data-card='network'] {
+  --card-accent: var(--el-color-primary);
+  font-family: inherit;
+  color: var(--card-accent);
+}
+
+#networkGraph [data-kind='node'],
+#networkGraph [data-kind='test'] {
+  --card-accent: light-dark(#8450bd, #bb95ea);
+}
+
+#networkGraph [data-kind='log'],
+#networkGraph [data-kind='interactive'] {
+  --card-accent: light-dark(#aa6210, #ecb56a);
+}
+
+#networkGraph [data-kind='replay'],
+#networkGraph [data-kind='xcp'] {
+  --card-accent: light-dark(#097f78, #57c6b8);
+}
+
+#networkGraph [data-card] [joint-selector='body'] {
+  filter: drop-shadow(0 1px 2px rgb(0 0 0 / 8%));
+}
+
+#networkGraph [data-state='disabled'] [joint-selector='body'] {
+  stroke-dasharray: 5 3;
+  fill: var(--el-fill-color-light);
+}
+
+#networkGraph [data-state='disabled'] :is(text, [joint-selector='icon']) {
+  fill: var(--el-text-color-secondary);
+  color: var(--el-text-color-secondary);
+}
+
+#networkGraph [data-state='disabled'] [joint-selector='icon'] {
+  fill: none;
+}
+
+#networkGraph [data-state='issue'] [joint-selector='status'] {
+  fill: var(--el-color-danger);
+  font-size: 14px;
+}
+
+#networkGraph [data-state='active'] [joint-selector='status'] {
+  fill: light-dark(#14834d, #73d89e);
+}
+
+#networkGraph [data-state='active'] [joint-selector='body'] {
+  stroke: var(--el-color-success);
+  stroke-width: 1.5;
+}
+
+#networkGraph [data-card]:hover [joint-selector='body'] {
+  stroke: var(--card-accent);
+  stroke-width: 1.5;
+}
+
+#networkGraph [data-card][data-selected='true'] [joint-selector='body'] {
+  stroke: var(--el-color-primary);
+  stroke-width: 2;
+  filter: drop-shadow(0 0 3px var(--el-color-primary-light-5));
+}
+
+#networkGraph .network-action {
+  visibility: hidden;
+  color: var(--el-text-color-regular);
+  cursor: pointer;
+}
+
+#networkGraph [data-card]:hover .network-action {
+  visibility: visible;
+}
+
+#networkGraph [data-actions='1']:hover [joint-selector='summary'] {
+  clip-path: inset(0 max(0px, 100% - 106px) 0 0) fill-box;
+}
+
+#networkGraph [data-actions='2']:hover [joint-selector='summary'] {
+  clip-path: inset(0 max(0px, 100% - 82px) 0 0) fill-box;
+}
+
+#networkGraph [data-actions='3']:hover [joint-selector='summary'] {
+  clip-path: inset(0 max(0px, 100% - 58px) 0 0) fill-box;
+}
+
+#networkGraph .network-action rect {
+  fill: var(--el-fill-color-light);
+}
+
+#networkGraph .network-action:hover {
+  color: var(--el-color-primary);
+}
+
+#networkGraph .network-action[event='network:remove']:hover {
+  color: var(--el-color-danger);
+}
+
+#networkGraph .network-action:hover rect {
+  fill: var(--el-fill-color-darker);
+}

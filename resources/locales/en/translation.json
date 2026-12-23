@@ -2486,6 +2486,16 @@
       }
     },
     "network": {
+      "card": {
+        "panel": "Open panel",
+        "play": "Play",
+        "stop": "Stop",
+        "playing": "Playing",
+        "running": "Running",
+        "noChannel": "No channel matches the selected record types",
+        "noFile": "No replay file selected",
+        "noDevice": "No matching CAN device"
+      },
       "viewport": {
         "label": "Network canvas",
         "out": "Zoom out",

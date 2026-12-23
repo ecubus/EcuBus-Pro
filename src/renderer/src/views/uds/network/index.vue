@@ -40,16 +40,48 @@
       <div v-loading="loading" class="right">
         <div id="networkGraph" @contextmenu.prevent="handleGraphContextMenu" />
       </div>
-      <div class="help">
-        <span>
-          <Icon :icon="zoomInRounded" class="helpButton" @click="scalePaper1('in')" />
-        </span>
-        <span>
-          <Icon :icon="zoomOutRounded" class="helpButton" @click="scalePaper1('out')" />
-        </span>
-        <span>
-          <Icon :icon="fullscreenIcon" class="helpButton" @click="fitPater" />
-        </span>
+      <div
+        class="viewport-tools"
+        role="group"
+        :aria-label="i18next.t('uds.network.viewport.label')"
+        @mousedown.left.prevent
+      >
+        <el-button
+          text
+          :disabled="zoom <= MIN_ZOOM"
+          :title="i18next.t('uds.network.viewport.out')"
+          :aria-label="i18next.t('uds.network.viewport.out')"
+          @click="viewport?.zoomCenter(1 / 1.2)"
+        >
+          <Icon :icon="zoomOutRounded" />
+        </el-button>
+        <el-button
+          text
+          class="zoom-value"
+          :title="i18next.t('uds.network.viewport.reset')"
+          :aria-label="i18next.t('uds.network.viewport.reset')"
+          @click="viewport?.zoomCenter(1)"
+        >
+          {{ Math.round(zoom * 100) }}%
+        </el-button>
+        <el-button
+          text
+          :disabled="zoom >= MAX_ZOOM"
+          :title="i18next.t('uds.network.viewport.in')"
+          :aria-label="i18next.t('uds.network.viewport.in')"
+          @click="viewport?.zoomCenter(1.2)"
+        >
+          <Icon :icon="zoomInRounded" />
+        </el-button>
+        <el-divider direction="vertical" />
+        <el-button
+          text
+          :title="i18next.t('uds.network.viewport.fit')"
+          :aria-label="i18next.t('uds.network.viewport.fit')"
+          @click="fitPaper"
+        >
+          <Icon :icon="fullscreenIcon" />
+        </el-button>
       </div>
       <!-- Context menu -->
       <div
@@ -78,10 +110,12 @@
   </div>
 </template>
 <script lang="ts" setup>
+import { createViewport, MAX_ZOOM, MIN_ZOOM } from './canvas/viewport'
 import * as joint from '@joint/core'
 import {
   computed,
   onMounted,
+  shallowRef,
   toRef,
   ref,
   nextTick,
@@ -103,8 +137,8 @@ import {
 } from './udsView'
 import { useGlobalStart } from '@r/stores/runtime'
 import fullscreenIcon from '@iconify/icons-material-symbols/fullscreen'
-import zoomInRounded from '@iconify/icons-material-symbols/zoom-in-rounded'
-import zoomOutRounded from '@iconify/icons-material-symbols/zoom-out-rounded'
+import zoomInRounded from '@iconify/icons-material-symbols/add-rounded'
+import zoomOutRounded from '@iconify/icons-material-symbols/remove-rounded'
 import { Icon, IconifyIcon } from '@iconify/vue'
 import toolsPliersWireStripperOutline from '@iconify/icons-material-symbols/tools-pliers-wire-stripper-outline'
 import circlePlusFilled from '@iconify/icons-ep/circle-plus-filled'
@@ -514,8 +548,8 @@ const props = defineProps<{
 const h = toRef(props, 'height')
 const w = toRef(props, 'width')
 
-const panning = ref(false)
-const panStartPosition = { x: 0, y: 0 }
+const viewport = shallowRef<ReturnType<typeof createViewport>>()
+const zoom = computed(() => viewport.value?.zoom.value ?? 1)
 let paper: joint.dia.Paper
 
 // Clipboard for copy/paste functionality
@@ -750,7 +784,7 @@ function pasteNode() {
     if (deviceId) udsView.addLink(id, deviceId)
   }
 
-  fitPater()
+  fitPaper()
 }
 
 // Hide context menu
@@ -956,66 +990,8 @@ onMounted(() => {
     linkPinning: true
   })
 
-  paper.el.addEventListener('wheel', function (event) {
-    event.preventDefault() // 防止页面滚动
-    const delta = event.deltaY // 获取滚动方向和距离
-
-    if (event.ctrlKey) {
-      // 获取鼠标位置
-      const clientX = event.clientX
-      const clientY = event.clientY
-      // 获取鼠标基于画布的偏移
-      const offset = paper.clientToLocalPoint(clientX, clientY)
-      // 更新缩放比例
-      const currentScale = paper.scale().sx - delta * 0.001
-      // 应用缩放
-      paper.scaleUniformAtPoint(currentScale, { x: offset.x, y: offset.y })
-    } else {
-      if (event.shiftKey) {
-        paper.translate(paper.translate().tx - delta * 0.2, paper.translate().ty) // 滚动时移动画布
-      } else {
-        paper.translate(paper.translate().tx, paper.translate().ty - delta * 0.2) // 滚动时移动画布
-      }
-    }
-  })
+  viewport.value = createViewport(paper, hideContextMenu)
   udsView.setPaper(paper)
-
-  // Mouse down event to start panning
-  paper.on('blank:pointerdown', function (event, x, y) {
-    panning.value = true
-    panStartPosition.x = x
-    panStartPosition.y = y
-    //add class to body to change the cursor icon
-    document.body.classList.add('is-panning')
-
-    // prevent text selection
-    event.preventDefault()
-  })
-
-  // Mouse move event to handle panning
-  paper.on('cell:pointermove blank:pointermove', function (event: any, x: number, y: number) {
-    if (panning.value && paper) {
-      // Calculate the distance the mouse has moved
-      const dx = x - panStartPosition.x
-      const dy = y - panStartPosition.y
-      // Move the paper by that distance
-      paper.translate(paper.translate().tx + dx, paper.translate().ty + dy)
-    }
-  })
-
-  // Mouse up event to end panning
-  paper.on('cell:pointerup blank:pointerup', function (event: any, x: number, y: number) {
-    if (panning.value && paper) {
-      // Update the paper origin position
-      paper.translate(
-        paper.translate().tx + (x - panStartPosition.x),
-        paper.translate().ty + (y - panStartPosition.y)
-      )
-      panning.value = false
-      //remove class from body to change the cursor icon back
-      document.body.classList.remove('is-panning')
-    }
-  })
 
   paper.on('element:mouseenter', function (elementView) {
     elementView.showTools()
@@ -1048,11 +1024,6 @@ onMounted(() => {
     }
   })
 
-  // Hide context menu on blank click
-  paper.on('blank:pointerdown', function () {
-    hideContextMenu()
-  })
-
   nextTick(() => {
     if (project.project.wins['network'].hide) {
       const q = watch(
@@ -1075,8 +1046,6 @@ onMounted(() => {
       initDone.value = true
       loading.value = false
     }
-
-    // fitPater()
   })
 })
 const layout = inject('layout') as Layout
@@ -1356,9 +1325,7 @@ function buildView() {
       }
     })
   }
-  fitPater()
-
-  layout.on(`max:network`, fitPater)
+  fitPaper()
 }
 
 function editNode(data: Tree) {
@@ -1577,53 +1544,19 @@ function addNode(type: string, parent?: Tree) {
     }
   }
   //fit
-  fitPater()
+  fitPaper()
 }
 
-function scalePaper1(command: 'in' | 'out') {
-  if (paper) {
-    const step = 0.1 // Scaling step
-    const currentScale = paper.scale().sx // Assuming uniform scaling for simplicity
-
-    // Determine the new scale based on the command
-    let newScale = command === 'in' ? currentScale + step : currentScale - step
-
-    // Limit the scale to a reasonable range to prevent too much scaling
-    newScale = Math.max(0.2, Math.min(5, newScale))
-
-    // Calculate the center of the paper
-    const originalSize = paper.getComputedSize()
-    const centerX = originalSize.width / 2
-    const centerY = originalSize.height / 2
-
-    // Calculate the new origin to keep the center
-    const newOriginX = paper.translate().tx - centerX * (newScale - currentScale)
-    const newOriginY = paper.translate().ty - centerY * (newScale - currentScale)
-
-    // Update the origin and scale
-    paper.translate(newOriginX, newOriginY)
-    paper.scale(newScale, newScale)
-  }
-}
-
-function fitPater() {
+function fitPaper() {
   nextTick(() => {
-    if (paper) {
-      paper.transformToFitContent({
-        horizontalAlign: 'middle',
-        verticalAlign: 'middle',
-        padding: 50,
-        maxScaleX: 1.5,
-        maxScaleY: 1.5
-      })
-    }
+    if (!isUnmounted) viewport.value?.fit()
   })
 }
 
 onUnmounted(() => {
   isUnmounted = true
   udsView.clear()
-  layout.off(`max:network`, fitPater)
+  viewport.value?.dispose()
   paper.remove()
   window.logBus.off('replayStop', replayCallback)
   window.logBus.off('replayProgress', replayCallback)
@@ -1633,10 +1566,6 @@ onUnmounted(() => {
 })
 </script>
 <style>
-.is-panning {
-  cursor: move;
-}
-
 .tree-popover {
   --el-popover-padding: 0px !important;
   min-width: 75px !important;
@@ -1735,23 +1664,46 @@ onUnmounted(() => {
   position: relative;
 }
 
-.help {
-  bottom: 0px;
-  right: 0px;
-  z-index: 2;
+#networkGraph.pan-ready,
+#networkGraph.pan-ready :deep(*) {
+  cursor: grab !important;
+}
+
+#networkGraph.is-panning,
+#networkGraph.is-panning :deep(*) {
+  cursor: grabbing !important;
+}
+
+.viewport-tools {
+  display: flex;
+  align-items: center;
   position: absolute;
-  margin: 10px;
-  color: #909399;
-  font-size: 20px;
+  right: 12px;
+  bottom: 12px;
+  z-index: 2;
+  padding: 4px;
+  background: var(--el-bg-color-overlay);
+  border: 1px solid var(--el-border-color);
+  border-radius: 8px;
+  box-shadow: var(--el-box-shadow-lighter);
 }
 
-.helpButton {
-  margin: 2px;
+.viewport-tools .el-button {
+  margin: 0;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  font-size: 18px;
 }
 
-.helpButton:hover {
-  cursor: pointer;
-  color: var(--el-color-primary);
+.viewport-tools .zoom-value {
+  width: 52px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.viewport-tools .el-divider {
+  margin: 0 4px;
 }
 
 .tree-label {

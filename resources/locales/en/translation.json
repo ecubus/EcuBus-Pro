@@ -2509,6 +2509,10 @@
         "fit": "Fit to window"
       },
       "tree": {
+        "search": "Search network",
+        "empty": "No matches",
+        "show": "Show network tree",
+        "hide": "Hide network tree",
         "devices": "Devices",
         "interactive": "Interactive",
         "can": "Can",

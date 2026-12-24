@@ -1,4 +1,4 @@
-import type { dia } from '@joint/core'
+import type { dia, g } from '@joint/core'
 import { ref } from 'vue'
 
 export const MIN_ZOOM = 0.2
@@ -28,6 +28,29 @@ export function createViewport(paper: dia.Paper, dismissMenu: () => void) {
     const { width, height } = paper.getComputedSize()
     const anchor = paper.paperToLocalPoint(width / 2, height / 2)
     paper.scaleUniformAtPoint(factor === 1 ? 1 : stepZoom(zoom.value, factor), anchor)
+  }
+
+  function reveal(bounds: g.Rect, toolbar?: HTMLElement) {
+    const { width, height } = paper.getComputedSize()
+    const box = paper.localToPaperRect(bounds)
+    const right = box.x + box.width
+    const bottom = box.y + box.height
+    const origin = toolbar && el.getBoundingClientRect()
+    const tools = toolbar?.getBoundingClientRect()
+    const covered =
+      tools &&
+      origin &&
+      right > tools.left - origin.left &&
+      bottom > tools.top - origin.top &&
+      box.x < tools.right - origin.left &&
+      box.y < tools.bottom - origin.top
+    if (!covered && box.x >= 0 && box.y >= 0 && right <= width && bottom <= height) return
+    const { tx, ty } = paper.translate()
+    const usableHeight = tools && origin ? Math.max(0, tools.top - origin.top) : height
+    paper.translate(
+      tx + (width - box.width) / 2 - box.x,
+      ty + (usableHeight - box.height) / 2 - box.y
+    )
   }
 
   function fit() {
@@ -157,5 +180,5 @@ export function createViewport(paper: dia.Paper, dismissMenu: () => void) {
     controller.abort()
     paper.off('scale', onScale)
   }
-  return { zoom, zoomCenter, fit, dispose }
+  return { zoom, zoomCenter, fit, reveal, dispose }
 }

@@ -13,7 +13,7 @@ import { UdsDevice } from 'nodeCan/uds'
 import { Layout } from '../layout'
 import { useDataStore } from '@r/stores/data'
 import nodeConfig from './nodeConfig.vue'
-import { h } from 'vue'
+import { h, ref } from 'vue'
 import { useProjectStore } from '@r/stores/project'
 import { cloneDeep, isEqual } from 'lodash'
 import { Inter, LogItem, NodeItem, ReplayItem } from 'src/preload/data'
@@ -358,16 +358,17 @@ export class UDSView {
   graph: joint.dia.Graph
   paper?: joint.dia.Paper
   ceilMap: Map<string, udsCeil> = new Map()
-  private selectedId?: string
+  private readonly selectedId = ref<string>()
 
   get selectedElement() {
-    return this.selectedId
+    return this.selectedId.value
   }
 
   set selectedElement(id: string | undefined) {
-    if (id === this.selectedId) return
-    if (this.selectedId) this.ceilMap.get(this.selectedId)?.rect.attr('root/data-selected', 'false')
-    this.selectedId = id
+    if (id === this.selectedId.value) return
+    if (this.selectedId.value)
+      this.ceilMap.get(this.selectedId.value)?.rect.attr('root/data-selected', 'false')
+    this.selectedId.value = id
     highlightPaths(this.graph, id)
     if (id) this.ceilMap.get(id)?.rect.attr('root/data-selected', 'true')
   }
@@ -404,7 +405,7 @@ export class UDSView {
     graph.on('remove', (cell: joint.dia.Cell) => {
       if (cell.isElement()) {
         const id = String(cell.id)
-        if (id === this.selectedId) this.selectedElement = undefined
+        if (id === this.selectedId.value) this.selectedElement = undefined
         this.ceilMap.delete(id)
         ceilInstanceMap.delete(id)
       }
@@ -420,7 +421,7 @@ export class UDSView {
       this.pending = false
       if (!this.paper) return
       routeBuses(this.graph, this.grouped)
-      highlightPaths(this.graph, this.selectedId)
+      highlightPaths(this.graph, this.selectedId.value)
     })
   }
 

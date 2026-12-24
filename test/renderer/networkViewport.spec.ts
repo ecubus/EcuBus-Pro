@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { dia } from '@joint/core'
+import type { dia, g } from '@joint/core'
 import { createViewport, stepZoom } from '../../src/renderer/src/views/uds/network/canvas/viewport'
 
 function setup() {
@@ -15,6 +15,12 @@ function setup() {
     scale: () => ({ sx: 2 }),
     translate: vi.fn(() => ({ tx: 30, ty: -20 })),
     getComputedSize: () => ({ width: 800, height: 600 }),
+    localToPaperRect: ({ x, y, width, height }: DOMRect) => ({
+      x: x * 2 + 30,
+      y: y * 2 - 20,
+      width: width * 2,
+      height: height * 2
+    }),
     paperToLocalPoint: vi.fn(() => ({ x: 185, y: 160 })),
     scaleUniformAtPoint: vi.fn(),
     on: vi.fn(),
@@ -52,6 +58,33 @@ describe('Network viewport', () => {
     expect(paper.scaleUniformAtPoint).toHaveBeenCalledWith(2.4, { x: 185, y: 160 })
     viewport.zoomCenter(1)
     expect(paper.scaleUniformAtPoint).toHaveBeenLastCalledWith(1, { x: 185, y: 160 })
+  })
+
+  it('leaves visible cards in place including those at the edge', () => {
+    const { paper, viewport } = setup()
+    viewport.reveal({ x: 285, y: 260, width: 100, height: 50 } as g.Rect)
+    expect(paper.translate).not.toHaveBeenCalled()
+  })
+
+  it('centers a clipped card using the current scale and translation', () => {
+    const { paper, viewport } = setup()
+    viewport.reveal({ x: -20, y: 20, width: 100, height: 50 } as g.Rect)
+    expect(paper.translate).toHaveBeenLastCalledWith(340, 210)
+    expect(paper.scaleUniformAtPoint).not.toHaveBeenCalled()
+  })
+
+  it('moves a card clear of the toolbar but leaves cards beside it alone', () => {
+    const { paper, viewport } = setup()
+    Object.assign(paper.el, { getBoundingClientRect: () => ({ left: 220, top: 10 }) })
+    const tools = {
+      getBoundingClientRect: () => ({ left: 810, top: 560, right: 1010, bottom: 600 })
+    } as HTMLElement
+    const rect = { x: 10, y: 260, width: 100, height: 50 } as g.Rect
+    viewport.reveal(rect, tools)
+    expect(paper.translate).not.toHaveBeenCalled()
+    rect.x = 280
+    viewport.reveal(rect, tools)
+    expect(paper.translate).toHaveBeenLastCalledWith(-260, -295)
   })
 
   it('pans in screen pixels and stops on focus loss', () => {

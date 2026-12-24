@@ -2488,6 +2488,9 @@
     "network": {
       "card": {
         "panel": "Open panel",
+        "enable": "Enable",
+        "disable": "Disable",
+        "locked": "Stop measurement to change this setting",
         "play": "Play",
         "stop": "Stop",
         "playing": "Playing",
@@ -2498,6 +2501,8 @@
       },
       "viewport": {
         "label": "Network canvas",
+        "arrange": "Arrange by device",
+        "restore": "Restore layout before arrangement",
         "out": "Zoom out",
         "reset": "Reset zoom to 100%",
         "in": "Zoom in",

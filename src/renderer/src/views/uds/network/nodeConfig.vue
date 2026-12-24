@@ -122,13 +122,15 @@
               <!-- stop -->
             </el-form-item>
             <el-form-item
+              v-if="!formData.isTest"
               :label="i18next.t('uds.network.nodeConfig.labels.nodeActive')"
               prop="disabled"
             >
               <el-switch
-                v-model="formData.disabled"
-                :active-text="i18next.t('uds.network.nodeConfig.options.disabled')"
-                :inactive-text="i18next.t('uds.network.nodeConfig.options.enabled')"
+                :model-value="!formData.disabled"
+                :active-text="i18next.t('uds.network.nodeConfig.options.enabled')"
+                :inactive-text="i18next.t('uds.network.nodeConfig.options.disabled')"
+                @update:model-value="formData.disabled = !$event"
               />
             </el-form-item>
             <el-form-item v-if="formData.isTest">

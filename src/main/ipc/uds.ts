@@ -611,6 +611,7 @@ async function globalStart(
   //replays
   for (const key in data.replays) {
     const replay = data.replays[key]
+    if (replay.disabled) continue
     const replayItem = new Replay(
       replay,
       {

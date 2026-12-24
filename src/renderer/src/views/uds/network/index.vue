@@ -76,6 +76,25 @@
         <el-divider direction="vertical" />
         <el-button
           text
+          class="arrange-network"
+          :title="i18next.t('uds.network.viewport.arrange')"
+          :aria-label="i18next.t('uds.network.viewport.arrange')"
+          @click="arrangeNetwork"
+        >
+          <Icon :icon="arrangeIcon" />
+        </el-button>
+        <el-button
+          v-if="previousLayout"
+          text
+          class="restore-network"
+          :title="i18next.t('uds.network.viewport.restore')"
+          :aria-label="i18next.t('uds.network.viewport.restore')"
+          @click="restoreLayout"
+        >
+          <Icon :icon="undoIcon" />
+        </el-button>
+        <el-button
+          text
           :title="i18next.t('uds.network.viewport.fit')"
           :aria-label="i18next.t('uds.network.viewport.fit')"
           @click="fitPaper"
@@ -143,6 +162,9 @@ import {
   xcpInfo
 } from './shapes/cardInfo'
 import { useRuntimeStore, useGlobalStart } from '@r/stores/runtime'
+import type { NetworkLayout } from './canvas/layout'
+import arrangeIcon from '@iconify/icons-material-symbols/account-tree-outline'
+import undoIcon from '@iconify/icons-material-symbols/undo-rounded'
 import fullscreenIcon from '@iconify/icons-material-symbols/fullscreen'
 import zoomInRounded from '@iconify/icons-material-symbols/add-rounded'
 import zoomOutRounded from '@iconify/icons-material-symbols/remove-rounded'
@@ -178,7 +200,7 @@ import {
   type XcpConnectionConfig,
   type XcpConnectionStatus
 } from 'nodeCan/xcpConfig'
-import { cloneDeep } from 'lodash'
+import { cloneDeep, isEqual } from 'lodash'
 import { UdsDevice } from 'nodeCan/uds'
 import { resolveLogSelection } from 'nodeCan/logFile'
 
@@ -835,7 +857,7 @@ function handleGraphContextMenu(event: MouseEvent) {
 function showContextMenu(x: number, y: number, targetId: string, targetType: string) {
   // Check if the element can be deleted
   let canDelete = true
-  if (targetType === 'device') {
+  if (targetType === 'device' || targetType === 'soa') {
     // Devices cannot be deleted from context menu (they are managed elsewhere)
     canDelete = false
   } else if (targetType === 'node' && dataBase.nodes[targetId]?.isTest) {
@@ -878,11 +900,13 @@ function handleContextCopy() {
 
 // Handle context menu delete action
 function handleContextDelete() {
-  const targetId = contextMenu.value.targetId
-  const targetType = contextMenu.value.targetType
   hideContextMenu()
+  if (contextMenu.value.canDelete) confirmRemove(contextMenu.value.targetId)
+}
 
-  if (!contextMenu.value.canDelete) return
+function confirmRemove(targetId: string) {
+  const cell = udsView.ceilMap.get(targetId)
+  if (!cell || !cell.events.listenerCount('remove') || dataBase.nodes[targetId]?.isTest) return
 
   // Confirm deletion
   ElMessageBox.confirm(
@@ -899,19 +923,7 @@ function handleContextDelete() {
     }
   )
     .then(() => {
-      // Remove from data store
-      if (targetType === 'node') {
-        delete dataBase.nodes[targetId]
-      } else if (targetType === 'interactive') {
-        delete dataBase.ia[targetId]
-      } else if (targetType === 'log') {
-        delete dataBase.logs[targetId]
-      } else if (targetType === 'replay') {
-        delete dataBase.replays[targetId]
-      } else if (targetType === 'xcp') {
-        delete dataBase.xcp?.[targetId]
-      }
-      layout.removeWin(targetId)
+      if (udsView.ceilMap.get(targetId) === cell) cell.events.emit('remove', cell)
     })
     .catch(() => {
       // Cancelled
@@ -1001,7 +1013,20 @@ onMounted(() => {
   })
 
   viewport.value = createViewport(paper, hideContextMenu)
-  udsView.setPaper(paper)
+  udsView.setPaper(paper, project.project.networkLayout)
+  paper.on('network:toggle', (_view, event) => event.stopPropagation())
+  paper.on('network:remove', (view, event) => {
+    event.stopPropagation()
+    if (event.button === 0) confirmRemove(String(view.model.id))
+  })
+  paper.el.addEventListener('click', toggleCard)
+  paper.el.addEventListener('keydown', toggleCard)
+  paper.on('element:pointerup', () => {
+    if (!moved) return
+    moved = false
+    saveLayout()
+  })
+  udsView.graph.on('change:position', trackMove)
 
   paper.el.addEventListener(
     'pointerdown',
@@ -1129,7 +1154,7 @@ watchEffect(() => {
     for (const [key, node] of Object.entries(dataBase.nodes)) {
       const cell = udsView.addNode(key, node)
       cell.changeName(node.name)
-      cell.setInfo(nodeInfo(node))
+      cell.setInfo({ ...nodeInfo(node), locked: globalStart.value })
       if (node.isTest) {
         cell.setActive(
           runtime.testStates.isRunning[key] ? i18next.t('uds.network.card.running') : ''
@@ -1182,6 +1207,7 @@ watchEffect(() => {
     for (const key of Object.keys(dataBase.logs)) {
       const log = dataBase.logs[key]
       const info = logInfo(log)
+      info.locked = globalStart.value
       if (!resolveLogSelection(log, dataBase.devices).channels.length)
         info.issue = i18next.t('uds.network.card.noChannel')
       udsView.ceilMap.get(key)?.setInfo(info)
@@ -1203,6 +1229,7 @@ watchEffect(() => {
     for (const key of Object.keys(dataBase.replays)) {
       const replay = dataBase.replays[key]
       const info = replayInfo(replay)
+      info.locked = globalStart.value
       if (!replay.filePath) info.issue = i18next.t('uds.network.card.noFile')
       udsView.addReplay(key, replay).setInfo(info)
     }
@@ -1352,6 +1379,7 @@ function buildView() {
       }
     })
   }
+  udsView.finishLoad()
   fitPaper()
 }
 
@@ -1574,6 +1602,56 @@ function addNode(type: string, parent?: Tree) {
   fitPaper()
 }
 
+function toggleCard(event: MouseEvent | KeyboardEvent) {
+  const toggle = (event.target as Element).closest('[event="network:toggle"]')
+  if (!toggle) return
+  if (event instanceof KeyboardEvent) {
+    if (event.key !== ' ' && event.key !== 'Enter') return
+    event.preventDefault()
+    event.stopPropagation()
+    if (event.repeat) return
+  } else if (event.detail > 1) return
+  if (globalStart.value) return
+  const id = toggle.closest('[model-id]')?.getAttribute('model-id')
+  if (!id) return
+  const item = dataBase.nodes[id] ?? dataBase.logs[id] ?? dataBase.replays[id]
+  if (!item || dataBase.nodes[id]?.isTest) return
+  item.disabled = !item.disabled
+}
+
+const previousLayout = shallowRef<NetworkLayout>()
+let moved = false
+
+function trackMove(_cell: joint.dia.Element, _pos: joint.g.Point, options: { ui?: boolean }) {
+  if (options.ui) moved = true
+}
+
+function saveLayout() {
+  project.project.networkLayout = udsView.snapshot()
+  project.projectDirty = true
+}
+
+function arrangeNetwork() {
+  if (!udsView.ceilMap.size) return
+  const before = udsView.snapshot()
+  udsView.arrange()
+  if (isEqual(before, udsView.snapshot())) {
+    fitPaper()
+    return
+  }
+  previousLayout.value = before
+  saveLayout()
+  fitPaper()
+}
+
+function restoreLayout() {
+  if (!previousLayout.value) return
+  udsView.applyLayout(previousLayout.value)
+  previousLayout.value = undefined
+  saveLayout()
+  fitPaper()
+}
+
 function fitPaper() {
   nextTick(() => {
     if (!isUnmounted) viewport.value?.fit()
@@ -1582,6 +1660,9 @@ function fitPaper() {
 
 onUnmounted(() => {
   isUnmounted = true
+  paper.el.removeEventListener('click', toggleCard)
+  paper.el.removeEventListener('keydown', toggleCard)
+  udsView.graph.off('change:position', trackMove)
   udsView.clear()
   viewport.value?.dispose()
   paper.remove()

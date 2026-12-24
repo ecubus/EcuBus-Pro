@@ -28,10 +28,10 @@
               prop="disabled"
             >
               <el-switch
-                v-model="formData.disabled"
-                disabled
-                :active-text="i18next.t('uds.network.logConfig.options.disabled')"
-                :inactive-text="i18next.t('uds.network.logConfig.options.enabled')"
+                :model-value="!formData.disabled"
+                :active-text="i18next.t('uds.network.logConfig.options.enabled')"
+                :inactive-text="i18next.t('uds.network.logConfig.options.disabled')"
+                @update:model-value="formData.disabled = !$event"
               />
             </el-form-item>
             <el-form-item :label="i18next.t('uds.network.logConfig.labels.transport')" prop="type">

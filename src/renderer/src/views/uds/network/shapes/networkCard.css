@@ -63,33 +63,44 @@
 }
 
 #networkGraph .network-action {
-  visibility: hidden;
   color: var(--el-text-color-regular);
   cursor: pointer;
 }
 
-#networkGraph [data-card]:hover .network-action {
-  visibility: visible;
+#networkGraph [joint-selector='toggle'] {
+  cursor: pointer;
 }
 
-#networkGraph [data-actions='1']:hover [joint-selector='summary'] {
-  clip-path: inset(0 max(0px, 100% - 106px) 0 0) fill-box;
+#networkGraph [joint-selector='toggle']:focus-visible {
+  outline: 2px solid var(--el-color-primary);
+  outline-offset: -1px;
+  border-radius: 8px;
 }
 
-#networkGraph [data-actions='2']:hover [joint-selector='summary'] {
-  clip-path: inset(0 max(0px, 100% - 82px) 0 0) fill-box;
-}
-
-#networkGraph [data-actions='3']:hover [joint-selector='summary'] {
-  clip-path: inset(0 max(0px, 100% - 58px) 0 0) fill-box;
+#networkGraph [joint-selector='toggle'][aria-disabled='true'],
+#networkGraph [data-state='disabled'] [event='network:play'] {
+  cursor: not-allowed;
+  opacity: 0.5;
 }
 
 #networkGraph .network-action rect {
-  fill: var(--el-fill-color-light);
+  fill: transparent;
 }
 
 #networkGraph .network-action:hover {
   color: var(--el-color-primary);
+}
+
+#networkGraph .network-action[event='network:play'] {
+  color: light-dark(#008754, #52dfab);
+}
+
+#networkGraph [data-state='active'] .network-action[event='network:play'] {
+  color: light-dark(#d5394b, #ff7988);
+}
+
+#networkGraph [data-state='disabled'] .network-action[event='network:play'] {
+  color: var(--el-text-color-regular);
 }
 
 #networkGraph .network-action[event='network:remove']:hover {

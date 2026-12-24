@@ -1,4 +1,10 @@
-import { createCard, cardAttrs, type CardAction } from './shapes/networkCard'
+import {
+  createCard,
+  cardAttrs,
+  playbackIcon,
+  type CardAction,
+  type CardButtons
+} from './shapes/networkCard'
 import type { CardInfo } from './shapes/cardInfo'
 import * as joint from '@joint/core'
 import { EventEmitter } from 'events'
@@ -11,7 +17,14 @@ import { h } from 'vue'
 import { useProjectStore } from '@r/stores/project'
 import { cloneDeep, isEqual } from 'lodash'
 import { Inter, LogItem, NodeItem, ReplayItem } from 'src/preload/data'
-import { useDark } from '@vueuse/core'
+import {
+  freePosition,
+  groupByDevice,
+  validPosition,
+  type NetworkLayout,
+  type Point
+} from './canvas/layout'
+import { connection, highlightPaths, routeBuses } from './canvas/routing'
 import logConfig from './logConfig.vue'
 import replayConfig from './replayConfig.vue'
 import i18next from 'i18next'
@@ -49,15 +62,9 @@ export class udsCeil {
     paper: joint.dia.Paper,
     graph: joint.dia.Graph,
     e: udsBase,
-    private x: number,
-    private y: number,
-    button: {
-      edit: boolean
-      panel: boolean
-      remove: boolean
-      lockY?: boolean
-      lockX?: boolean
-    }
+    x: number,
+    y: number,
+    button: CardButtons
   ) {
     this.graph = graph
 
@@ -69,51 +76,12 @@ export class udsCeil {
     })
     this.graph.addCell(this.rect)
     const view = this.rect.findView(paper)
-    for (const action of ['edit', 'remove', 'panel', 'play'] as CardAction[]) {
+    for (const action of ['edit', 'panel', 'play'] as CardAction[]) {
       view?.on('network:' + action, (event: Event) => {
         event.stopPropagation()
         this.events.emit(action, this)
       })
     }
-    ;(this.rect as any).on('change:position', (cell: any, newPos) => {
-      if (newPos.x == this.x && newPos.y == this.y) {
-        return
-      }
-
-      if (newPos.x > -100) {
-        newPos.x = -100
-      }
-      if (newPos.y < -100) {
-        newPos.y = -100
-      }
-      if (button.lockY && !button.lockX) {
-        this.x = newPos.x
-        cell.set('position', {
-          x: newPos.x,
-          y: this.y
-        })
-
-        if (this.data.type === 'replay') {
-          replayXOffset = newPos.x - 200
-        } else {
-          nodeXOffset = newPos.x - 200
-        }
-      } else if (button.lockX && !button.lockY) {
-        this.y = newPos.y
-        cell.set('position', {
-          x: this.x,
-          y: newPos.y
-        })
-
-        deviceYOffset = newPos.y + 200
-      } else if (button.lockX && button.lockY) {
-        cell.set('position', {
-          x: this.x,
-          y: this.y
-        })
-      }
-    })
-
     // Register this instance in the global map
     ceilInstanceMap.set(e.id, this)
   }
@@ -197,9 +165,7 @@ export class udsHardware extends udsCeil {
       {
         panel: false,
         edit: true,
-        remove: false,
-        lockX: true,
-        lockY: false
+        remove: false
       }
     )
   }
@@ -227,9 +193,7 @@ export class IG extends udsCeil {
       {
         panel: false,
         edit: true,
-        remove: true,
-        lockX: false,
-        lockY: true
+        remove: true
       }
     )
   }
@@ -257,9 +221,7 @@ export class Log extends udsCeil {
       {
         panel: false,
         edit: true,
-        remove: true,
-        lockX: true,
-        lockY: false
+        remove: true
       }
     )
   }
@@ -290,8 +252,7 @@ export class Replay extends udsCeil {
         panel: false,
         edit: true,
         remove: true,
-        lockX: false,
-        lockY: true
+        play: true
       }
     )
     this.setPlaying(false)
@@ -302,11 +263,9 @@ export class Replay extends udsCeil {
     this.setActive(playing ? i18next.t('uds.network.card.playing') : '')
     this.rect.attr({
       play: {
-        display: 'inline',
-        fill: playing ? 'var(--el-color-danger)' : 'var(--el-color-primary)',
         title: i18next.t(playing ? 'uds.network.card.stop' : 'uds.network.card.play')
       },
-      playIcon: { d: playing ? 'M6 6h12v12H6z' : 'M8 5v14l11-7z' }
+      playIcon: { d: playbackIcon(playing) }
     })
   }
 
@@ -344,9 +303,7 @@ export class Node extends udsCeil {
       {
         panel: ig.isTest ? false : true,
         edit: true,
-        remove: ig.isTest ? false : true,
-        lockX: false,
-        lockY: true
+        remove: ig.isTest ? false : true
       }
     )
   }
@@ -374,9 +331,7 @@ export class XcpNode extends udsCeil {
       {
         panel: false,
         edit: true,
-        remove: true,
-        lockX: false,
-        lockY: true
+        remove: true
       }
     )
   }
@@ -399,9 +354,6 @@ export interface udsLoger {
   filePath?: string
   joined: string[]
 }
-let deviceYOffset = 0
-let nodeXOffset = -200
-let replayXOffset = -200
 export class UDSView {
   graph: joint.dia.Graph
   paper?: joint.dia.Paper
@@ -416,26 +368,108 @@ export class UDSView {
     if (id === this.selectedId) return
     if (this.selectedId) this.ceilMap.get(this.selectedId)?.rect.attr('root/data-selected', 'false')
     this.selectedId = id
+    highlightPaths(this.graph, id)
     if (id) this.ceilMap.get(id)?.rect.attr('root/data-selected', 'true')
   }
 
-  private isDark = useDark()
+  private grouped = false
+  private pending = false
+  private saved?: NetworkLayout
 
   constructor(
     graph: joint.dia.Graph,
     private layout: Layout
   ) {
     this.graph = graph
-    const t: any = this.graph
+    graph.on('add', (cell: joint.dia.Cell) => {
+      if (cell.isElement()) {
+        const saved = this.saved?.positions?.[String(cell.id)]
+        if (validPosition(saved)) {
+          cell.position(saved.x, saved.y)
+        } else {
+          const occupied: Point[] = graph
+            .getElements()
+            .filter((c) => c !== cell)
+            .map((c) => c.position())
+          // Reserve positions of cards not yet added when loading a saved layout.
+          if (this.saved)
+            occupied.push(...Object.values(this.saved.positions ?? {}).filter(validPosition))
+          const start = cell.position()
+          const point = freePosition(start, occupied, start.x >= 0)
+          cell.position(point.x, point.y)
+        }
+      }
+      this.scheduleRouting()
+    })
+    graph.on('remove', (cell: joint.dia.Cell) => {
+      if (cell.isElement()) {
+        const id = String(cell.id)
+        if (id === this.selectedId) this.selectedElement = undefined
+        this.ceilMap.delete(id)
+        ceilInstanceMap.delete(id)
+      }
+      this.scheduleRouting()
+    })
+    graph.on('change:position', () => this.scheduleRouting())
   }
-  setPaper(paper: joint.dia.Paper) {
+
+  private scheduleRouting() {
+    if (this.pending) return
+    this.pending = true
+    queueMicrotask(() => {
+      this.pending = false
+      if (!this.paper) return
+      routeBuses(this.graph, this.grouped)
+      highlightPaths(this.graph, this.selectedId)
+    })
+  }
+
+  snapshot(): NetworkLayout {
+    return {
+      grouped: this.grouped,
+      positions: Object.fromEntries(
+        this.graph.getElements().map((card) => {
+          const { x, y } = card.position()
+          return [card.id, { x, y }]
+        })
+      )
+    }
+  }
+
+  applyLayout(layout: NetworkLayout) {
+    this.grouped = layout.grouped
+    const occupied = Object.values(layout.positions).filter(validPosition)
+    for (const card of this.graph.getElements()) {
+      const saved = layout.positions[String(card.id)]
+      const pos = validPosition(saved) ? saved : freePosition(card.position(), occupied, false)
+      card.position(pos.x, pos.y)
+      if (!validPosition(saved)) occupied.push(pos)
+    }
+    this.scheduleRouting()
+  }
+
+  arrange() {
+    const ids = [...this.ceilMap.keys()]
+    const devices = ids.filter((id) => this.ceilMap.get(id) instanceof udsHardware)
+    const positions = groupByDevice(ids, devices, this.graph.getLinks().map(connection))
+    this.applyLayout({ grouped: true, positions: Object.fromEntries(positions) })
+  }
+
+  setPaper(paper: joint.dia.Paper, saved?: NetworkLayout) {
     this.paper = paper
+    this.saved = saved
+    this.grouped = saved?.grouped === true
   }
+
+  finishLoad() {
+    this.saved = undefined
+  }
+
   clear() {
-    deviceYOffset = 0
-    nodeXOffset = -200
-    replayXOffset = -200
+    this.paper = undefined
     this.selectedElement = undefined
+    this.saved = undefined
+    for (const id of this.ceilMap.keys()) ceilInstanceMap.delete(id)
     this.graph.clear()
     this.ceilMap.clear()
   }
@@ -465,8 +499,7 @@ export class UDSView {
   addDevice(id: string, data: UdsDevice) {
     const e = this.ceilMap.get(id)
     if (!e) {
-      const element = new udsHardware(this.paper!, this.graph, id, data, 0, deviceYOffset)
-      deviceYOffset += 200
+      const element = new udsHardware(this.paper!, this.graph, id, data, 0, 0)
       this.ceilMap.set(id, element)
       element.on('edit', (ceil) => {
         if (data.type == 'someip') {
@@ -494,8 +527,7 @@ export class UDSView {
     if (e) {
       return e
     }
-    const element = new IG(this.paper!, this.graph, id, data, nodeXOffset, -200)
-    nodeXOffset -= 250
+    const element = new IG(this.paper!, this.graph, id, data, -200, -200)
     element.on('remove', (ceil) => {
       const dataBase = useDataStore()
 
@@ -546,8 +578,7 @@ export class UDSView {
   addXcp(id: string, data: { name: string }) {
     const e = this.ceilMap.get(id)
     if (e) return e
-    const element = new XcpNode(this.paper!, this.graph, id, data.name, nodeXOffset, -200)
-    nodeXOffset -= 250
+    const element = new XcpNode(this.paper!, this.graph, id, data.name, -200, -200)
     element.on('remove', (ceil) => {
       const dataBase = useDataStore()
       delete dataBase.xcp?.[ceil.getId()]
@@ -570,8 +601,7 @@ export class UDSView {
     if (e) {
       return e
     }
-    const element = new Node(this.paper!, this.graph, id, data, nodeXOffset, -200)
-    nodeXOffset -= 250
+    const element = new Node(this.paper!, this.graph, id, data, -200, -200)
     element.on('remove', (ceil) => {
       const dataBase = useDataStore()
       const project = useProjectStore()
@@ -635,14 +665,7 @@ export class UDSView {
   addLog(id: string, data: LogItem) {
     const e = this.ceilMap.get(id)
     if (!e) {
-      let logsNumbers = 0
-      for (const key of this.ceilMap.keys()) {
-        if (this.ceilMap.get(key) instanceof Log) {
-          logsNumbers++
-        }
-      }
-
-      const element = new Log(this.paper!, this.graph, id, data, 200, 150 + logsNumbers * 150)
+      const element = new Log(this.paper!, this.graph, id, data, 200, 150)
 
       this.ceilMap.set(id, element)
       element.on('remove', (ceil) => {
@@ -679,8 +702,7 @@ export class UDSView {
   addReplay(id: string, data: ReplayItem) {
     const e = this.ceilMap.get(id)
     if (!e) {
-      const element = new Replay(this.paper!, this.graph, id, data, replayXOffset, -200)
-      replayXOffset -= 250
+      const element = new Replay(this.paper!, this.graph, id, data, -200, -200)
 
       this.ceilMap.set(id, element)
       element.on('remove', (ceil) => {
@@ -723,7 +745,7 @@ export class UDSView {
           replayElement.setPlaying(false)
         } else {
           // Start replay
-          if (globalStart.value) {
+          if (globalStart.value && item && !item.disabled) {
             window.electron.ipcRenderer.invoke('ipc-replay-start', id).then(() => {
               replayElement.setPlaying(true)
             })
@@ -739,32 +761,12 @@ export class UDSView {
     if (this.getLink(from, to)) {
       return
     }
-    const link = new joint.shapes.standard.Link()
-    link.source({
-      id: from,
-      anchor: {
-        name: 'bottom'
-      }
-    })
-    link.target({
-      id: to,
-      anchor: {
-        name: 'left'
-      }
-    })
-    link.router('rightAngle')
-    // Add styling for better visibility based on theme
-    const linkColor = this.isDark.value ? '#FFFFFF' : '#000000'
-    link.attr({
-      line: {
-        stroke: linkColor,
-        strokeWidth: 2,
-        targetMarker: {
-          type: 'path',
-          d: 'M 10 -5 0 0 10 5 Z',
-          fill: linkColor
-        }
-      }
+    const device = this.ceilMap.get(from) instanceof udsHardware ? from : to
+    const link = new joint.shapes.standard.Link({
+      source: { id: from },
+      target: { id: to },
+      device,
+      z: -2
     })
     this.graph.addCell(link)
   }

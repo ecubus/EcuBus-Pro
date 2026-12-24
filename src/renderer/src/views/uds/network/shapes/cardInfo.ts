@@ -9,6 +9,7 @@ export type CardInfo = {
   summary: string
   issue?: string
   disabled?: boolean
+  locked?: boolean
 }
 
 function rate(value?: number) {

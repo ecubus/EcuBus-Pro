@@ -28,10 +28,10 @@
               prop="disabled"
             >
               <el-switch
-                v-model="formData.disabled"
-                disabled
-                :active-text="i18next.t('uds.network.replayConfig.options.disabled')"
-                :inactive-text="i18next.t('uds.network.replayConfig.options.enabled')"
+                :model-value="!formData.disabled"
+                :active-text="i18next.t('uds.network.replayConfig.options.enabled')"
+                :inactive-text="i18next.t('uds.network.replayConfig.options.disabled')"
+                @update:model-value="formData.disabled = !$event"
               />
             </el-form-item>
 

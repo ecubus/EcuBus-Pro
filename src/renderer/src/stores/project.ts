@@ -16,6 +16,7 @@ export interface ProjectInfo {
 }
 
 export interface Project {
+  networkLayout?: import('../views/uds/network/canvas/layout').NetworkLayout
   displayName?: string
   desc?: string
   wins: Record<

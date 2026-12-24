@@ -69,6 +69,24 @@ describe('Network cards', () => {
     )
   })
 
+  it('reflects configuration switches and locks them while measuring', () => {
+    const node = nodeInfo({ id: 'n', name: 'Script', channel: [] })
+    const enabled = cardAttrs(node, '', 'Script')
+    expect(enabled.toggle.display).toBe('inline')
+    expect(enabled.toggle['aria-checked']).toBe('true')
+    const off = cardAttrs({ ...node, disabled: true, locked: true }, '', 'Script')
+    expect(off.toggle['aria-checked']).toBe('false')
+    expect(off.toggle['aria-disabled']).toBe('true')
+    expect(off.toggle.tabindex).toBe(-1)
+    expect(off.toggleThumb.cx).toBeLessThan(enabled.toggleThumb.cx)
+    for (const kind of ['test', 'device', 'interactive', 'xcp'] as const) {
+      expect(cardAttrs({ ...node, kind }, '', 'Other').toggle.display).toBe('none')
+    }
+    for (const kind of ['replay', 'log'] as const) {
+      expect(cardAttrs({ ...node, kind }, '', 'Other').toggle.display).toBe('inline')
+    }
+  })
+
   it('shows replay progress only on replay and flags missing configuration', () => {
     const replay = replayInfo({
       id: 'r',

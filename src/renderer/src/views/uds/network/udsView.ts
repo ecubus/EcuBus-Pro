@@ -260,6 +260,7 @@ export class Replay extends udsCeil {
 
   setPlaying(playing: boolean) {
     this.isPlaying = playing
+    if (!playing) this.rect.attr('progress/width', 0)
     this.setActive(playing ? i18next.t('uds.network.card.playing') : '')
     this.rect.attr({
       play: {
@@ -274,7 +275,8 @@ export class Replay extends udsCeil {
   }
 
   setProgress(percent: number) {
-    // Clamp percent between 0 and 100
+    // A queued progress event can arrive after the card has stopped.
+    if (!this.isPlaying) return
     const clamped = Math.max(0, Math.min(100, percent))
     this.rect.attr('progress/width', ((this.rect.size().width - 20) * clamped) / 100)
   }

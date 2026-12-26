@@ -259,15 +259,10 @@ const collapsed = computed(() => (query.value.trim() ? searchFolded.value : fold
 watch(query, () => searchFolded.value.clear())
 const initDone = ref(false)
 
-// When globalStart stops, stop all playing replays and restore to play (idle) state
-watch(globalStart, (val) => {
-  if (val) return
+watch(globalStart, (running) => {
+  if (running) return
   for (const id of Object.keys(dataBase.replays)) {
-    const replay = getCeilInstanceAs<UdsReplay>(id)
-    if (replay?.getIsPlaying()) {
-      replay.setPlaying(false)
-      replay.setProgress(0)
-    }
+    getCeilInstanceAs<UdsReplay>(id)?.setPlaying(false)
   }
 })
 
@@ -763,10 +758,8 @@ interface RelayProgress {
 }
 function replayCallback(val: RelayStop | RelayProgress) {
   if (val.key === 'replayStop') {
-    const replay = getCeilInstanceAs<UdsReplay>(val.values[0].message.replayId)
-
-    if (replay) {
-      replay.setPlaying(false)
+    for (const { message } of val.values) {
+      getCeilInstanceAs<UdsReplay>(message.replayId)?.setPlaying(false)
     }
   } else if (val.key === 'replayProgress') {
     const last = val.values[val.values.length - 1]

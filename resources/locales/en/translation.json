@@ -2527,7 +2527,7 @@
         "xcp": "XCP"
       },
       "dialogs": {
-        "deleteNodeMessage": "This will permanently delete the node. Continue?",
+        "deleteNodeMessage": "Permanently delete “{{name}}”?",
         "warning": "Warning",
         "ok": "OK",
         "cancel": "Cancel"

@@ -146,22 +146,22 @@
       </div>
       <!-- Context menu -->
       <div
-        v-if="contextMenu.visible"
+        v-if="contextMenu"
         class="context-menu"
         :style="{ left: contextMenu.x + 'px', top: contextMenu.y + 'px' }"
       >
-        <div class="context-menu-item" @click="handleContextEdit">
+        <div class="context-menu-item" @click="handleContextAction('edit')">
           <Icon :icon="editIcon" class="menu-icon" />
           {{ i18next.t('uds.network.contextMenu.edit') }}
         </div>
-        <div class="context-menu-item" @click="handleContextCopy">
+        <div class="context-menu-item" @click="handleContextAction('copy')">
           <Icon :icon="copyIcon" class="menu-icon" />
           {{ i18next.t('uds.network.contextMenu.copy') }}
         </div>
         <div
           v-if="contextMenu.canDelete"
           class="context-menu-item danger"
-          @click="handleContextDelete"
+          @click="handleContextAction('delete')"
         >
           <Icon :icon="deleteIcon" class="menu-icon" />
           {{ i18next.t('uds.network.contextMenu.delete') }}
@@ -188,6 +188,7 @@ import {
 } from 'vue'
 import {
   UDSView,
+  type udsCeil,
   udsHardware,
   Node as UdsNode,
   Replay as UdsReplay,
@@ -393,14 +394,12 @@ let isUnmounted = false
 const trackedDeviceMeta = new Map<string, { type: string; name: string }>()
 
 // Context menu state
-const contextMenu = ref<{
-  visible: boolean
+const contextMenu = shallowRef<{
   x: number
   y: number
-  targetId: string
-  targetType: string
+  cell: udsCeil
   canDelete: boolean
-}>({ visible: false, x: 0, y: 0, targetId: '', targetType: '', canDelete: false })
+}>()
 
 watch(() => udsView.selectedElement, revealSelection)
 watch(sidebarHidden, revealSelection)
@@ -622,99 +621,56 @@ function pasteNode() {
   fitPaper()
 }
 
-// Hide context menu
 function hideContextMenu() {
-  contextMenu.value.visible = false
+  contextMenu.value = undefined
 }
 
-// Handle context menu event on graph
+function canRemove(cell: udsCeil) {
+  return cell.events.listenerCount('remove') > 0 && !dataBase.nodes[cell.getId()]?.isTest
+}
+
 function handleGraphContextMenu(event: MouseEvent) {
-  if (!paper) return
+  hideContextMenu()
+  if (!(event.target instanceof Element)) return
+  // Geometry queries may return an obscured card first when cards overlap.
+  const id = event.target.closest('[data-card="network"]')?.getAttribute('model-id')
+  if (!id) return
+  const cell = udsView.ceilMap.get(id)
+  const container = paper.el.closest('#networkMain')
+  if (!cell || !container) return
 
-  // Find the element at the click position
-  const localPoint = paper.clientToLocalPoint({ x: event.clientX, y: event.clientY })
-  const elementViews = paper.findViewsFromPoint(localPoint)
-  if (elementViews && elementViews.length > 0) {
-    const elementView = elementViews[0]
-    if (elementView && elementView.model) {
-      const id = elementView.model.id as string
-      const ceil = udsView.ceilMap.get(id)
-      if (ceil) {
-        udsView.selectedElement = id
-        const targetType = ceil.data.type
-        const container = document.getElementById('networkMain')
-        if (container) {
-          const containerRect = container.getBoundingClientRect()
-          showContextMenu(
-            event.clientX - containerRect.left,
-            event.clientY - containerRect.top,
-            id,
-            targetType
-          )
-        }
-      }
-    }
-  }
-}
-
-// Show context menu at position
-function showContextMenu(x: number, y: number, targetId: string, targetType: string) {
-  // Check if the element can be deleted
-  let canDelete = true
-  if (targetType === 'device' || targetType === 'soa') {
-    // Devices cannot be deleted from context menu (they are managed elsewhere)
-    canDelete = false
-  } else if (targetType === 'node' && dataBase.nodes[targetId]?.isTest) {
-    // Test nodes cannot be deleted
-    canDelete = false
-  }
-
+  udsView.selectedElement = id
+  const { left, top } = container.getBoundingClientRect()
   contextMenu.value = {
-    visible: true,
-    x,
-    y,
-    targetId,
-    targetType,
-    canDelete
+    x: event.clientX - left,
+    y: event.clientY - top,
+    cell,
+    canDelete: canRemove(cell)
   }
 }
 
-// Handle context menu edit action
-function handleContextEdit() {
-  const targetId = contextMenu.value.targetId
-  const targetType = contextMenu.value.targetType
+function handleContextAction(action: 'edit' | 'copy' | 'delete') {
+  const cell = contextMenu.value?.cell
   hideContextMenu()
-
-  // Trigger edit based on type
-  const ceil = udsView.ceilMap.get(targetId)
-  if (ceil) {
-    ceil.events.emit('edit', ceil)
+  if (!cell || udsView.ceilMap.get(cell.getId()) !== cell) return
+  const id = cell.getId()
+  if (action === 'edit') {
+    editElement(id)
+  } else if (action === 'copy') {
+    udsView.selectedElement = id
+    copySelectedNode()
+  } else {
+    confirmRemove(id)
   }
-}
-
-// Handle context menu copy action
-function handleContextCopy() {
-  const targetId = contextMenu.value.targetId
-  hideContextMenu()
-
-  // Copy to clipboard
-  udsView.selectedElement = targetId
-  copySelectedNode()
-}
-
-// Handle context menu delete action
-function handleContextDelete() {
-  hideContextMenu()
-  if (contextMenu.value.canDelete) confirmRemove(contextMenu.value.targetId)
 }
 
 function confirmRemove(targetId: string) {
   const cell = udsView.ceilMap.get(targetId)
-  if (!cell || !cell.events.listenerCount('remove') || dataBase.nodes[targetId]?.isTest) return
+  if (!cell || !canRemove(cell)) return
 
   // Confirm deletion
   ElMessageBox.confirm(
-    i18next.t('uds.network.dialogs.deleteNodeMessage'),
+    i18next.t('uds.network.dialogs.deleteNodeMessage', { name: cell.data.name }),
     i18next.t('uds.network.dialogs.warning'),
     {
       confirmButtonText: i18next.t('uds.network.dialogs.ok'),
@@ -727,7 +683,8 @@ function confirmRemove(targetId: string) {
     }
   )
     .then(() => {
-      if (udsView.ceilMap.get(targetId) === cell) cell.events.emit('remove', cell)
+      if (udsView.ceilMap.get(targetId) === cell && canRemove(cell))
+        cell.events.emit('remove', cell)
     })
     .catch(() => {
       // Cancelled
@@ -833,6 +790,7 @@ onMounted(() => {
   paper.el.addEventListener(
     'pointerdown',
     (event) => {
+      hideContextMenu()
       if (event.button === 0 && !(event.target as Element).closest('[model-id]')) {
         udsView.selectedElement = undefined
       }

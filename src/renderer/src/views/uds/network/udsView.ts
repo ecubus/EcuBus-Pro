@@ -6,6 +6,7 @@ import {
   type CardButtons
 } from './shapes/networkCard'
 import type { CardInfo } from './shapes/cardInfo'
+import { ReplayProgress } from './shapes/replayProgress'
 import * as joint from '@joint/core'
 import { EventEmitter } from 'events'
 import { ElMessageBox } from 'element-plus'
@@ -77,8 +78,9 @@ export class udsCeil {
     this.graph.addCell(this.rect)
     const view = this.rect.findView(paper)
     for (const action of ['edit', 'panel', 'play'] as CardAction[]) {
-      view?.on('network:' + action, (event: Event) => {
+      view?.on('network:' + action, (event: joint.dia.Event) => {
         event.stopPropagation()
+        if (event.button !== undefined && event.button !== 0) return
         this.events.emit(action, this)
       })
     }
@@ -228,7 +230,7 @@ export class Log extends udsCeil {
 }
 
 export class Replay extends udsCeil {
-  private isPlaying = false
+  private readonly progress = new ReplayProgress(this.rect)
 
   constructor(
     paper: joint.dia.Paper,
@@ -259,8 +261,7 @@ export class Replay extends udsCeil {
   }
 
   setPlaying(playing: boolean) {
-    this.isPlaying = playing
-    if (!playing) this.rect.attr('progress/width', 0)
+    this.progress.setPlaying(playing)
     this.setActive(playing ? i18next.t('uds.network.card.playing') : '')
     this.rect.attr({
       play: {
@@ -271,14 +272,11 @@ export class Replay extends udsCeil {
   }
 
   getIsPlaying() {
-    return this.isPlaying
+    return this.progress.isPlaying
   }
 
   setProgress(percent: number) {
-    // A queued progress event can arrive after the card has stopped.
-    if (!this.isPlaying) return
-    const clamped = Math.max(0, Math.min(100, percent))
-    this.rect.attr('progress/width', ((this.rect.size().width - 20) * clamped) / 100)
+    this.progress.setProgress(percent)
   }
 }
 

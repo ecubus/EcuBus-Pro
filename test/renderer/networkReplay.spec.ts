@@ -1,40 +1,32 @@
-import { dia } from '@joint/core'
-import { describe, expect, it, vi } from 'vitest'
-import { Replay } from '../../src/renderer/src/views/uds/network/udsView'
-
-vi.mock('../../src/renderer/src/views/uds/network/nodeConfig.vue', () => ({}))
-vi.mock('../../src/renderer/src/views/uds/network/logConfig.vue', () => ({}))
-vi.mock('../../src/renderer/src/views/uds/network/replayConfig.vue', () => ({}))
-vi.mock('@r/stores/data', () => ({}))
-vi.mock('@r/stores/project', () => ({}))
+import { describe, expect, it } from 'vitest'
+import { createCard } from '../../src/renderer/src/views/uds/network/shapes/networkCard'
+import { ReplayProgress } from '../../src/renderer/src/views/uds/network/shapes/replayProgress'
 
 describe('Network replay card', () => {
   it('clears progress on stop and ignores queued progress until playback restarts', () => {
-    const paper = { findViewByModel: () => undefined } as unknown as dia.Paper
-    const replay = new Replay(
-      paper,
-      new dia.Graph(),
+    const card = createCard(
       'trip',
-      { id: 'trip', name: 'Trip', filePath: 'trip.asc', format: 'asc', channel: [] },
+      'Trip',
       0,
-      0
+      0,
+      { edit: true, panel: false, remove: true, play: true },
+      { edit: 'Edit', panel: 'Panel', remove: 'Delete' }
     )
-    const width = () => replay.rect.attr('progress/width')
-    try {
-      replay.setPlaying(true)
-      replay.setProgress(50)
-      expect(width()).toBe(65)
-      replay.setPlaying(false)
-      expect(width()).toBe(0)
-      replay.setProgress(75)
-      expect(width()).toBe(0)
-      replay.setPlaying(false)
-      replay.setPlaying(true)
-      expect(width()).toBe(0)
-      replay.setProgress(10)
-      expect(width()).toBe(13)
-    } finally {
-      replay.destroy()
-    }
+    const replay = new ReplayProgress(card)
+    const width = () => card.attr('progress/width')
+    replay.setPlaying(true)
+    replay.setProgress(50)
+    expect(width()).toBe(65)
+    replay.setPlaying(false)
+    expect(replay.isPlaying).toBe(false)
+    expect(width()).toBe(0)
+    replay.setProgress(75)
+    expect(width()).toBe(0)
+    replay.setPlaying(false)
+    replay.setPlaying(true)
+    expect(replay.isPlaying).toBe(true)
+    expect(width()).toBe(0)
+    replay.setProgress(10)
+    expect(width()).toBe(13)
   })
 })

@@ -201,6 +201,7 @@ import { ElMessageBox, FormInstance, FormRules, TransferKey } from 'element-plus
 import { cloneDeep } from 'lodash'
 import { TesterInfo } from 'nodeCan/tester'
 import { getCeilInstance } from './udsView'
+import { ignoreDialogDismissal } from './dialog'
 import { useGlobalStart } from '@r/stores/runtime'
 import i18next from 'i18next'
 
@@ -261,7 +262,7 @@ function editScript(action: 'open' | 'edit' | 'build' | 'refresh') {
                 type: 'error',
                 buttonSize: 'small',
                 appendTo: '#tester'
-              })
+              }).catch(ignoreDialogDismissal)
             })
         } else {
           buildStatus.value = ''
@@ -295,7 +296,7 @@ function editScript(action: 'open' | 'edit' | 'build' | 'refresh') {
                 type: 'error',
                 buttonSize: 'small',
                 appendTo: '#tester'
-              })
+              }).catch(ignoreDialogDismissal)
             })
             .finally(() => {
               buildLoading.value = false
@@ -311,7 +312,7 @@ function editScript(action: 'open' | 'edit' | 'build' | 'refresh') {
             buttonSize: 'small',
             appendTo: '#tester'
           }
-        )
+        ).catch(ignoreDialogDismissal)
       }
     } else {
       ElMessageBox.alert(
@@ -323,7 +324,7 @@ function editScript(action: 'open' | 'edit' | 'build' | 'refresh') {
           buttonSize: 'small',
           appendTo: '#tester'
         }
-      )
+      ).catch(ignoreDialogDismissal)
     }
   } else {
     openTs()

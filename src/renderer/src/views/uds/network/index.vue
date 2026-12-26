@@ -218,6 +218,7 @@ import chevron from '@iconify/icons-material-symbols/chevron-right-rounded'
 import { visibleRows, findPath, matchesQuery, type Tree } from './canvas/tree'
 import circlePlusFilled from '@iconify/icons-ep/circle-plus-filled'
 import { ElMessageBox } from 'element-plus'
+import { ignoreDialogDismissal } from './dialog'
 import editIcon from '@iconify/icons-material-symbols/edit'
 import fileIcon from '@iconify/icons-material-symbols/file-open-rounded'
 import copyIcon from '@iconify/icons-material-symbols/content-copy'
@@ -683,14 +684,9 @@ function confirmRemove(targetId: string) {
       closeOnClickModal: false,
       closeOnPressEscape: false
     }
-  )
-    .then(() => {
-      if (udsView.ceilMap.get(targetId) === cell && canRemove(cell))
-        cell.events.emit('remove', cell)
-    })
-    .catch(() => {
-      // Cancelled
-    })
+  ).then(() => {
+    if (udsView.ceilMap.get(targetId) === cell && canRemove(cell)) cell.events.emit('remove', cell)
+  }, ignoreDialogDismissal)
 }
 
 interface RelayStop {

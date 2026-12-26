@@ -114,6 +114,44 @@ describe('Network layout', () => {
     expect(b.attr('line/vertexMarker')).toBeUndefined()
   })
 
+  it('keeps shared taps in device order when highlighting changes the link stacking order', () => {
+    const graph = new joint.dia.Graph()
+    for (const [id, x, y] of [
+      ['z-device', 0, 0],
+      ['a-device', 0, 200],
+      ['script', 200, 0],
+      ['log', 400, 0]
+    ] as const) {
+      new joint.shapes.standard.Rectangle({
+        id,
+        position: { x, y },
+        size: { width: 150, height: 100 }
+      }).addTo(graph)
+    }
+    const links = ['a-device', 'z-device'].map((device) => {
+      const edge = (from: string, to: string) =>
+        new joint.shapes.standard.Link({
+          source: { id: from },
+          target: { id: to },
+          device,
+          z: -2
+        }).addTo(graph)
+      return { script: edge('script', device), log: edge(device, 'log') }
+    })
+    const taps = () => links.map(({ script, log }) => [script.vertices()[0].x, log.vertices()[1].x])
+    routeBuses(graph, true)
+    const initial = taps()
+    for (const selected of ['a-device', 'z-device', undefined]) {
+      highlightPaths(graph, selected)
+      routeBuses(graph, true)
+      expect(taps()).toEqual(initial)
+    }
+    expect(initial).toEqual([
+      [287, 487],
+      [263, 463]
+    ])
+  })
+
   it.each([true, false])(
     'refreshes an existing Manhattan route once per obstacle change (grouped=%s)',
     async (grouped) => {

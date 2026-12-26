@@ -39,14 +39,18 @@ export function routeBuses(
   changed: string[] = []
 ) {
   const links = graph.getLinks()
-  const taps = new Map<string, dia.Link[]>()
+  const cards = graph.getElements()
+  // Highlighting changes link z-order. Assign taps in the same device order as the bus rows.
+  const order = new Map(cards.map((card, index) => [String(card.id), index]))
+  const taps = new Map<string, string[]>()
   for (const link of links) {
-    const { peer } = connection(link)
+    const { device, peer } = connection(link)
+    if (!order.has(device) || !order.has(peer)) continue
     const group = taps.get(peer) ?? []
-    group.push(link)
+    group.push(device)
     taps.set(peer, group)
   }
-  const cards = graph.getElements()
+  for (const group of taps.values()) group.sort((a, b) => order.get(a)! - order.get(b)!)
   const bounds = new Map(cards.map((card) => [String(card.id), card.getBBox()]))
   const obstacles = [...bounds.values()]
   for (const link of links) {
@@ -55,7 +59,7 @@ export function routeBuses(
     const card = bounds.get(peer)
     if (!bus || !card) continue
     const group = taps.get(peer)!
-    const dx = tapOffset(group.indexOf(link), group.length)
+    const dx = tapOffset(group.indexOf(device), group.length)
     const x1 = bus.center().x
     const x2 = card.center().x + dx
     const y = bus.bottomLeft().y + 40

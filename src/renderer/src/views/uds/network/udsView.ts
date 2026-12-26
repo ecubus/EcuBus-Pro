@@ -10,6 +10,7 @@ import { ReplayProgress } from './shapes/replayProgress'
 import * as joint from '@joint/core'
 import { EventEmitter } from 'events'
 import { ElMessageBox } from 'element-plus'
+import { ignoreDialogDismissal } from './dialog'
 import { UdsDevice } from 'nodeCan/uds'
 import { Layout } from '../layout'
 import { useDataStore } from '@r/stores/data'
@@ -627,7 +628,7 @@ export class UDSView {
           h(nodeConfig, {
             editIndex: id
           })
-      }).catch(null)
+      }).catch(ignoreDialogDismissal)
     })
     element.on('panel', (ceil) => {
       const dataBase = useDataStore()
@@ -648,7 +649,9 @@ export class UDSView {
           }
         }
       } else {
-        ElMessageBox.alert(i18next.t('uds.network.udsView.dialogs.selectWorkNode'))
+        ElMessageBox.alert(i18next.t('uds.network.udsView.dialogs.selectWorkNode')).catch(
+          ignoreDialogDismissal
+        )
       }
     })
     this.ceilMap.set(id, element)
@@ -685,7 +688,7 @@ export class UDSView {
             h(logConfig, {
               editIndex: id
             })
-        }).catch(null)
+        }).catch(ignoreDialogDismissal)
       })
       return element
     } else {
@@ -723,7 +726,7 @@ export class UDSView {
             h(replayConfig, {
               editIndex: id
             })
-        }).catch(null)
+        }).catch(ignoreDialogDismissal)
       })
       element.on('play', (ceil) => {
         const dataBase = useDataStore()

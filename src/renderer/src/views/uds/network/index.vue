@@ -40,7 +40,7 @@
                 :title="item.label"
                 :aria-expanded="item.id ? undefined : !collapsed.has(item.key)"
                 :aria-pressed="item.id ? item.id === udsView.selectedElement : undefined"
-                @click="activate(item)"
+                @click="activate(item, $event)"
                 @dblclick.stop="item.id && editElement(item.id)"
               >
                 <Icon
@@ -79,7 +79,7 @@
         ><Icon :icon="openPanel"
       /></el-button>
       <div v-loading="loading" class="right">
-        <div id="networkGraph" @contextmenu.prevent="handleGraphContextMenu" />
+        <div id="networkGraph" tabindex="-1" @contextmenu.prevent="handleGraphContextMenu" />
       </div>
       <div
         ref="toolbar"
@@ -204,7 +204,7 @@ import {
   xcpInfo
 } from './shapes/cardInfo'
 import { useRuntimeStore, useGlobalStart } from '@r/stores/runtime'
-import type { NetworkLayout } from './canvas/layout'
+import { positionsForCards, type NetworkLayout } from './canvas/layout'
 import arrangeIcon from '@iconify/icons-material-symbols/account-tree-outline'
 import undoIcon from '@iconify/icons-material-symbols/undo-rounded'
 import fullscreenIcon from '@iconify/icons-material-symbols/fullscreen'
@@ -331,8 +331,10 @@ const tree = computed(() => {
   return [...protocols, nodes, logs, replays]
 })
 const rows = computed(() => visibleRows(tree.value, query.value, collapsed.value))
-function activate(item: Tree) {
+function activate(item: Tree, event?: MouseEvent) {
   hideContextMenu()
+  // Keep keyboard activation on the tree, but let pointer users pan immediately.
+  if (event?.detail) paper.el.focus({ preventScroll: true })
   if (!item.id) {
     const set = collapsed.value
     if (!set.delete(item.key)) set.add(item.key)
@@ -771,8 +773,11 @@ onMounted(() => {
     linkPinning: true
   })
 
-  viewport.value = createViewport(paper, hideContextMenu)
-  udsView.setPaper(paper, project.project.networkLayout)
+  viewport.value = createViewport(paper, hideContextMenu, () => {
+    // Panning prevents the mousedown normally used to activate the parent window.
+    layout.clickWin('network')
+    paper.el.focus({ preventScroll: true })
+  })
   paper.on('network:toggle', (_view, event) => event.stopPropagation())
   paper.on('network:remove', (view, event) => {
     event.stopPropagation()
@@ -1061,6 +1066,18 @@ function syncXcp() {
 }
 
 function buildView() {
+  const saved = project.project.networkLayout
+  const { devices, ia, nodes, xcp, logs, replays } = dataBase
+  udsView.setPaper(
+    paper,
+    saved && {
+      grouped: saved.grouped,
+      positions: positionsForCards(
+        saved,
+        [devices, ia, nodes, xcp ?? {}, logs, replays].flatMap(Object.keys)
+      )
+    }
+  )
   trackedDeviceMeta.clear()
   for (const key of Object.keys(dataBase.devices)) {
     udsView.addDevice(key, dataBase.devices[key])
@@ -1134,6 +1151,7 @@ function buildView() {
     })
   }
   udsView.finishLoad()
+  udsView.graph.on('add remove', syncLayout)
   fitPaper()
 }
 
@@ -1345,6 +1363,17 @@ function saveLayout() {
   project.projectDirty = true
 }
 
+let layoutPending = false
+function syncLayout(cell: joint.dia.Cell) {
+  if (!cell.isElement() || layoutPending || !project.project.networkLayout) return
+  const owner = project.project
+  layoutPending = true
+  nextTick(() => {
+    layoutPending = false
+    if (!isUnmounted && project.open && project.project === owner) saveLayout()
+  })
+}
+
 function arrangeNetwork() {
   if (!udsView.ceilMap.size) return
   const before = udsView.snapshot()
@@ -1377,6 +1406,7 @@ onUnmounted(() => {
   paper.el.removeEventListener('click', toggleCard)
   paper.el.removeEventListener('keydown', toggleCard)
   udsView.graph.off('change:position', trackMove)
+  udsView.graph.off('add remove', syncLayout)
   udsView.clear()
   viewport.value?.dispose()
   paper.remove()

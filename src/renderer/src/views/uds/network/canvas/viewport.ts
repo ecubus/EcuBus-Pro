@@ -10,7 +10,7 @@ export function stepZoom(current: number, factor: number) {
   return Math.min(MAX_ZOOM, Math.max(min, current * factor))
 }
 
-export function createViewport(paper: dia.Paper, dismissMenu: () => void) {
+export function createViewport(paper: dia.Paper, dismissMenu: () => void, onPanStart: () => void) {
   const zoom = ref(paper.scale().sx)
   const el = paper.el
   const controller = new AbortController()
@@ -145,6 +145,7 @@ export function createViewport(paper: dia.Paper, dismissMenu: () => void) {
       event.preventDefault()
       event.stopPropagation()
       dismissMenu()
+      onPanStart()
       el.setPointerCapture(event.pointerId)
       drag = { id: event.pointerId, x: event.clientX, y: event.clientY, ...paper.translate() }
       el.classList.add('is-panning')

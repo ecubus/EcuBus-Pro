@@ -21,11 +21,12 @@ import { Inter, LogItem, NodeItem, ReplayItem } from 'src/preload/data'
 import {
   freePosition,
   groupByDevice,
+  positionsForCards,
   validPosition,
   type NetworkLayout,
   type Point
 } from './canvas/layout'
-import { connection, highlightPaths, routeBuses } from './canvas/routing'
+import { connection, createRoutingScheduler, highlightPaths, routeBuses } from './canvas/routing'
 import logConfig from './logConfig.vue'
 import replayConfig from './replayConfig.vue'
 import i18next from 'i18next'
@@ -374,7 +375,7 @@ export class UDSView {
   }
 
   private grouped = false
-  private pending = false
+  private readonly scheduleRouting: () => void
   private saved?: NetworkLayout
 
   constructor(
@@ -393,14 +394,12 @@ export class UDSView {
             .filter((c) => c !== cell)
             .map((c) => c.position())
           // Reserve positions of cards not yet added when loading a saved layout.
-          if (this.saved)
-            occupied.push(...Object.values(this.saved.positions ?? {}).filter(validPosition))
+          if (this.saved) occupied.push(...Object.values(this.saved.positions))
           const start = cell.position()
           const point = freePosition(start, occupied, start.x >= 0)
           cell.position(point.x, point.y)
         }
       }
-      this.scheduleRouting()
     })
     graph.on('remove', (cell: joint.dia.Cell) => {
       if (cell.isElement()) {
@@ -409,18 +408,10 @@ export class UDSView {
         this.ceilMap.delete(id)
         ceilInstanceMap.delete(id)
       }
-      this.scheduleRouting()
     })
-    graph.on('change:position', () => this.scheduleRouting())
-  }
-
-  private scheduleRouting() {
-    if (this.pending) return
-    this.pending = true
-    queueMicrotask(() => {
-      this.pending = false
+    this.scheduleRouting = createRoutingScheduler(graph, (changed) => {
       if (!this.paper) return
-      routeBuses(this.graph, this.grouped)
+      routeBuses(this.graph, this.grouped, this.paper, changed)
       highlightPaths(this.graph, this.selectedId.value)
     })
   }
@@ -439,9 +430,10 @@ export class UDSView {
 
   applyLayout(layout: NetworkLayout) {
     this.grouped = layout.grouped
-    const occupied = Object.values(layout.positions).filter(validPosition)
+    const positions = positionsForCards(layout, this.ceilMap.keys())
+    const occupied = Object.values(positions)
     for (const card of this.graph.getElements()) {
-      const saved = layout.positions[String(card.id)]
+      const saved = positions[String(card.id)]
       const pos = validPosition(saved) ? saved : freePosition(card.position(), occupied, false)
       card.position(pos.x, pos.y)
       if (!validPosition(saved)) occupied.push(pos)

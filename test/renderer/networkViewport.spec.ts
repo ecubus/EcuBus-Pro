@@ -5,6 +5,7 @@ import { createViewport, stepZoom } from '../../src/renderer/src/views/uds/netwo
 function setup() {
   vi.stubGlobal('window', new EventTarget())
   const el = Object.assign(new EventTarget(), {
+    closest: vi.fn(),
     classList: { toggle: vi.fn(), add: vi.fn(), remove: vi.fn() },
     setPointerCapture: vi.fn(),
     hasPointerCapture: () => true,
@@ -26,7 +27,8 @@ function setup() {
     on: vi.fn(),
     off: vi.fn()
   }
-  const viewport = createViewport(paper as unknown as dia.Paper, vi.fn())
+  const onPanStart = vi.fn()
+  const viewport = createViewport(paper as unknown as dia.Paper, vi.fn(), onPanStart)
   function pointer(type: string, x: number, y: number, button = 1) {
     el.dispatchEvent(
       Object.assign(new Event(type), {
@@ -38,7 +40,7 @@ function setup() {
       })
     )
   }
-  return { paper, viewport, pointer }
+  return { paper, viewport, pointer, onPanStart }
 }
 
 afterEach(() => vi.unstubAllGlobals())
@@ -85,6 +87,20 @@ describe('Network viewport', () => {
     rect.x = 280
     viewport.reveal(rect, tools)
     expect(paper.translate).toHaveBeenLastCalledWith(-260, -295)
+  })
+
+  it('activates once per pan, leaving ordinary card and context clicks alone', () => {
+    const { paper, pointer, onPanStart } = setup()
+    paper.el.closest.mockReturnValueOnce(paper.el)
+    pointer('pointerdown', 10, 30, 0)
+    pointer('pointerdown', 10, 30, 2)
+    expect(onPanStart).not.toHaveBeenCalled()
+    pointer('pointerdown', 10, 30, 0)
+    pointer('pointermove', 30, 50)
+    pointer('pointerup', 30, 50, 0)
+    expect(onPanStart).toHaveBeenCalledTimes(1)
+    pointer('pointerdown', 10, 30, 1)
+    expect(onPanStart).toHaveBeenCalledTimes(2)
   })
 
   it('pans in screen pixels and stops on focus loss', () => {

@@ -1,13 +1,15 @@
 import * as joint from '@joint/core'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   freePosition,
   groupByDevice,
+  positionsForCards,
   tapOffset,
   validPosition
 } from '../../src/renderer/src/views/uds/network/canvas/layout'
 import {
   connection,
+  createRoutingScheduler,
   highlightPaths,
   routeBuses
 } from '../../src/renderer/src/views/uds/network/canvas/routing'
@@ -46,6 +48,26 @@ describe('Network layout', () => {
     expect(validPosition(undefined)).toBe(false)
     expect(tapOffset(0, 1)).toBe(0)
     expect(tapOffset(15, 16)).toBeLessThanOrEqual(60)
+  })
+
+  it('reserves later cards but releases deleted or invalid positions without modifying the project', () => {
+    const start = { x: -200, y: -200 }
+    const saved = {
+      grouped: false,
+      positions: {
+        script: start,
+        deletedReplay: { x: -700, y: -200 },
+        laterCard: { x: -450, y: -200 },
+        invalid: { x: NaN, y: -200 }
+      }
+    }
+    const ids = ['script', 'newReplay', 'laterCard', 'invalid']
+    const positions = positionsForCards(saved, ids)
+    expect(Object.keys(positions)).toEqual(['script', 'laterCard'])
+    const replay = freePosition(start, Object.values(positions), false)
+    expect(replay).toEqual({ x: -700, y: -200 })
+    expect(saved.positions.deletedReplay).toEqual(replay)
+    expect(positionsForCards(saved, [])).toEqual({})
   })
 
   it('routes shared taps, preserves logger direction and highlights only connected paths', () => {
@@ -91,4 +113,58 @@ describe('Network layout', () => {
     expect(b.vertices()).toEqual([])
     expect(b.attr('line/vertexMarker')).toBeUndefined()
   })
+
+  it.each([true, false])(
+    'refreshes an existing Manhattan route once per obstacle change (grouped=%s)',
+    async (grouped) => {
+      const graph = new joint.dia.Graph()
+      const add = (id: string, x: number, y: number) =>
+        new joint.shapes.standard.Rectangle({
+          id,
+          position: { x, y },
+          size: { width: 150, height: 100 }
+        }).addTo(graph)
+      const device = add('a', 40, 50)
+      add('b', 620, 100)
+      const link = new joint.shapes.standard.Link({
+        source: { id: 'b' },
+        target: { id: 'a' },
+        device: 'a'
+      }).addTo(graph)
+      const requestConnectionUpdate = vi.fn()
+      const paper = {
+        findViewByModel: () => ({ requestConnectionUpdate })
+      } as unknown as joint.dia.Paper
+      const schedule = createRoutingScheduler(graph, (changed) =>
+        routeBuses(graph, grouped, paper, changed)
+      )
+      schedule()
+      await Promise.resolve()
+      expect(link.router()?.name).toBe('manhattan')
+      device.position(50, 50)
+      await Promise.resolve()
+      expect(requestConnectionUpdate).not.toHaveBeenCalled()
+
+      const obstacle = add('c', 300, 300)
+      await Promise.resolve()
+      expect(requestConnectionUpdate).toHaveBeenCalledTimes(1)
+      obstacle.startBatch('pointer')
+      obstacle.position(300, 200)
+      await Promise.resolve()
+      obstacle.position(300, 85)
+      await Promise.resolve()
+      expect(requestConnectionUpdate).toHaveBeenCalledTimes(1)
+      obstacle.stopBatch('pointer')
+      await Promise.resolve()
+      expect(requestConnectionUpdate).toHaveBeenCalledTimes(2)
+
+      device.position(40, 50)
+      obstacle.position(300, 300)
+      await Promise.resolve()
+      expect(requestConnectionUpdate).toHaveBeenCalledTimes(3)
+      obstacle.remove()
+      await Promise.resolve()
+      expect(requestConnectionUpdate).toHaveBeenCalledTimes(4)
+    }
+  )
 })

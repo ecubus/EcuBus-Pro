@@ -8,7 +8,36 @@ export function connection(link: dia.Link): Connection {
   return link.get('device') === from ? { device: from, peer: to } : { device: to, peer: from }
 }
 
-export function routeBuses(graph: dia.Graph, grouped: boolean) {
+export function createRoutingScheduler(graph: dia.Graph, route: (changed: string[]) => void) {
+  let pending = false
+  const changed = new Set<string>()
+  function schedule() {
+    if (pending) return
+    pending = true
+    queueMicrotask(() => {
+      pending = false
+      // Keep updating bus taps during a drag, but reroute unrelated paths only on drop.
+      const obstacles = graph.hasActiveBatch('pointer') ? [] : [...changed]
+      if (obstacles.length) changed.clear()
+      route(obstacles)
+    })
+  }
+  graph.on('add remove change:position', (cell: dia.Cell) => {
+    if (cell.isElement()) changed.add(String(cell.id))
+    schedule()
+  })
+  graph.on('batch:stop', ({ batchName }) => {
+    if (batchName === 'pointer' && changed.size) schedule()
+  })
+  return schedule
+}
+
+export function routeBuses(
+  graph: dia.Graph,
+  grouped: boolean,
+  paper?: dia.Paper,
+  changed: string[] = []
+) {
   const links = graph.getLinks()
   const taps = new Map<string, dia.Link[]>()
   for (const link of links) {
@@ -50,7 +79,13 @@ export function routeBuses(graph: dia.Graph, grouped: boolean) {
               box.x + box.width > x1)
         ))
     if (!grouped || blocked) {
-      if (link.get('router')?.name === 'manhattan') continue
+      if (link.get('router')?.name === 'manhattan') {
+        // JointJS automatically refreshes links attached to a moved endpoint only.
+        if (changed.some((id) => id !== device && id !== peer)) {
+          paper?.findViewByModel<dia.LinkView>(link)?.requestConnectionUpdate()
+        }
+        continue
+      }
       link.removeAttr('line/vertexMarker')
       link.set({
         source: { id: link.source().id },

@@ -74,7 +74,8 @@ export function nodeInfo(node: NodeItem): CardInfo {
     heading: node.isTest ? 'Test' : 'Node',
     detail: filename(node.script),
     summary: node.workNode ?? '',
-    disabled: node.disabled
+    // Legacy projects can carry the script-only disabled flag on test nodes.
+    disabled: !node.isTest && node.disabled
   }
 }
 

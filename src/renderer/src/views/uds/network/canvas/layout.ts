@@ -6,6 +6,16 @@ export function validPosition(point?: Point): point is Point {
   return !!point && Number.isFinite(point.x) && Number.isFinite(point.y)
 }
 
+// Only reserve space for cards that still exist, including those loaded later.
+export function positionsForCards(layout: NetworkLayout, ids: Iterable<string>) {
+  const active = new Set(ids)
+  return Object.fromEntries(
+    Object.entries(layout.positions ?? {}).filter(
+      ([id, point]) => active.has(id) && validPosition(point)
+    )
+  )
+}
+
 // One horizontal bus per device. Shared peers get their own columns to the right
 // of every private branch, so their vertical drops never cross another card.
 export function groupByDevice(ids: string[], devices: string[], connections: Connection[]) {

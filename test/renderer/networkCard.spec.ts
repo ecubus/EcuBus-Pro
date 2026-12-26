@@ -47,7 +47,7 @@ describe('Network cards', () => {
     expect(deviceInfo(device)).toMatchObject({ heading: 'CAN', summary: '500k' })
   })
 
-  it('distinguishes disabled tests from active scripts and retains the full name', () => {
+  it('ignores the legacy disabled flag on tests and retains the full name', () => {
     const info = nodeInfo({
       id: 'n',
       name: 'n',
@@ -57,16 +57,24 @@ describe('Network cards', () => {
       disabled: true
     })
     const name = 'Test node with a long name'
-    const attrs = cardAttrs(info, 'Running', name)
-    expect(attrs.root).toMatchObject({
+    const idle = cardAttrs(info, '', name)
+    expect(idle.root).toMatchObject({
       'data-kind': 'test',
-      'data-state': 'disabled',
+      'data-state': 'idle',
       title: name + '\ntest.ts'
     })
+    expect(idle.status.text).toBe('')
+    const running = cardAttrs(info, 'Running', name)
+    expect(running.root['data-state']).toBe('active')
+    expect(running.status.text).toBe('Running')
+    expect(running.toggle.display).toBe('none')
+  })
+
+  it('preserves the disabled state of ordinary scripts', () => {
+    const info = nodeInfo({ id: 'n', name: 'Script', channel: [], disabled: true })
+    const attrs = cardAttrs(info, 'Running', 'Script')
+    expect(attrs.root['data-state']).toBe('disabled')
     expect(attrs.status.text).toBe('OFF')
-    expect(cardAttrs({ ...info, disabled: false }, 'Running', name).root['data-state']).toBe(
-      'active'
-    )
   })
 
   it('reflects configuration switches and locks them while measuring', () => {

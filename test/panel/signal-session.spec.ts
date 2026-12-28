@@ -82,7 +82,7 @@ it('only the main window answers snapshot requests for its active session', () =
   })
 })
 
-it('discards queued CAN and LIN frames from an earlier measurement before decoding', () => {
+it('discards queued CAN, LIN and A2L samples from an earlier measurement before decoding', () => {
   const file = 'src/renderer/src/worker/dataParse.ts'
   const source = ts.createSourceFile(file, readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true)
   const handler = source.statements.find((node) =>
@@ -113,6 +113,7 @@ it('discards queued CAN and LIN frames from an earlier measurement before decodi
     data: [
       { signalSession: 'old', message: { method: 'canBase' } },
       { signalSession: 'old', message: { method: 'linBase' } },
+      { signalSession: 'old', message: { method: 'a2lSignal' } },
       { signalSession: 'new', message: { method: 'canBase' } }
     ]
   })

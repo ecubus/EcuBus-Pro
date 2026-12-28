@@ -105,6 +105,7 @@
           :sources="sources"
           :disabled="!!active && isLocked(document, active)"
           @add="addSource"
+          @drag="draggedSource = $event"
         />
       </aside>
       <div
@@ -518,11 +519,13 @@
               <div class="binding-name">{{ active.binding?.node.name || t('unbound') }}</div>
               <div
                 v-if="
-                  active.binding?.kind === 'signal' && !['number', 'display'].includes(active.type)
+                  active.binding?.kind === 'signal' &&
+                  (active.binding.node.bindValue.a2l ||
+                    !['number', 'display'].includes(active.type))
                 "
                 class="binding-name"
               >
-                {{ t('raw') }}
+                {{ active.binding.node.bindValue.a2l ? 'A2L · ' + t('readOnly') : t('raw') }}
               </div>
               <div class="property-actions">
                 <el-button
@@ -975,7 +978,7 @@ import PanelCanvas from './PanelCanvas.vue'
 import SourceLibrary from './SourceLibrary.vue'
 import { useDataStore } from '@r/stores/data'
 import { getAllSysVar } from 'nodeCan/sysVar'
-import { panelSources, applyBinding, acceptsBinding } from './sources'
+import { panelSources, applyBinding, acceptsBinding, type PanelSource } from './sources'
 import { commonProperties, patchControls } from './properties'
 import { canWrite } from './runtime'
 const workspace = ref<HTMLElement>()
@@ -1270,9 +1273,9 @@ function add(
   mutate((value) => value.controls.push(control))
   selected.value = [control.id]
 }
-function addSource(key: string) {
-  const source = sources.value.find((item) => item.key === key)
-  if (source) add('display', undefined, undefined, undefined, source.binding)
+let draggedSource: PanelSource | undefined
+function addSource(binding: PanelBinding) {
+  add('display', undefined, undefined, undefined, binding)
 }
 function commitBatchUnit(value: string) {
   patch('unit', value)
@@ -1281,9 +1284,10 @@ function commitBatchUnit(value: string) {
 function drop(event: DragEvent) {
   if (preview.value) return
   const type = event.dataTransfer?.getData('application/ecubus-control') as PanelControlType
-  const source = sources.value.find(
-    (item) => item.key === event.dataTransfer?.getData('application/ecubus-panel-source')
-  )
+  const key = event.dataTransfer?.getData('application/ecubus-panel-source')
+  const source =
+    draggedSource?.key === key ? draggedSource : sources.value.find((item) => item.key === key)
+  draggedSource = undefined
   if (!source && !controlTypes.includes(type)) return
   const stage = (event.currentTarget as HTMLElement)
     .querySelector('.panel-stage')!

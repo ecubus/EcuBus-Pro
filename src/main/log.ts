@@ -13,10 +13,12 @@ import {
 import {
   XcpDaqIdField,
   XcpTraceHook,
+  daqHeaderSize,
   daqIdFieldFromKeyByte,
   describeXcpRx,
   describeXcpTx
 } from './xcp/xcpTrace'
+import type { XcpMemory } from './xcp/xcpMemory'
 import EventEmitter from 'events'
 import type { Sequence, ServiceItem } from './share/uds'
 import { PayloadType } from './doip'
@@ -1013,7 +1015,8 @@ export class XcpLOG implements XcpTraceHook {
 
   constructor(
     private connection: string,
-    instance?: string
+    instance?: string,
+    private onDaq?: XcpMemory['daq']
   ) {
     const et = externalTransport.map((t) => t.t())
     const formatList = [format.json(), format.label({ label: connection || 'XCP' })]
@@ -1038,7 +1041,17 @@ export class XcpLOG implements XcpTraceHook {
       this.noteResponse(packet)
       this.pending = undefined
     }
-    this.emit(describeXcpRx(packet, this.connection, this.daqField, this.byteOrder), packet, ts)
+    const record = describeXcpRx(packet, this.connection, this.daqField, this.byteOrder)
+    const received = xcpTraceTs(ts, this.baseTs)
+    this.emit(record, packet, received)
+    if (record.kind === 'daq' && record.odt != null) {
+      this.onDaq?.(
+        record.daqList,
+        record.odt,
+        packet.subarray(daqHeaderSize(this.daqField)),
+        received
+      )
+    }
   }
 
   close(): void {

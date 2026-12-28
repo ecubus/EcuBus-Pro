@@ -2,6 +2,7 @@ import type { PanelBinding, PanelControl } from 'src/preload/panel'
 import { validBytes } from './hexText'
 import { acceptsBinding } from './sources'
 import type { DataSet } from 'src/preload/data'
+import { currentSignalValue } from '../../../../stores/signalValues'
 
 export function signalWriteIsUnique(binding: PanelBinding, database: DataSet['database']) {
   if (binding.kind !== 'signal') return true
@@ -24,6 +25,7 @@ export function physicalWriteAvailable(control: PanelControl, database: DataSet[
   )
     return true
   const target = control.binding.node.bindValue
+  if (target.a2l) return true
   const can = database.can[target.dbKey]?.messages
     .find((m) => m.id === target.frameId)
     ?.signals.find((s) => s.name === target.signalName)
@@ -70,6 +72,7 @@ export function writeTarget(binding: PanelBinding) {
       ? { channel: 'ipc-var-set', name: value.variableFullName }
       : null
   }
+  if (binding.node.bindValue.a2l) return null
   return {
     channel: 'ipc-signal-set',
     name: `${binding.node.bindValue.dbName}.${binding.node.bindValue.signalName}`
@@ -111,22 +114,38 @@ export class PanelConnection {
       groups.set(key, [...(groups.get(key) || []), control])
     })
     groups.forEach((ids, key) => {
-      const listener = (data: PanelUpdate) => {
-        const latest = data.values[data.values.length - 1]
-        if (!latest) return
+      const display = (sample: PanelUpdate['values'][number][1]) => {
         ids.forEach((control) =>
           this.update(
             control.id,
             control.binding?.kind === 'signal' &&
-              ['display', 'number'].includes(control.type) &&
-              control.numberValueType === 'physical'
-              ? (latest[1].value ?? NaN)
-              : latest[1].rawValue
+              ((['display', 'number'].includes(control.type) &&
+                control.numberValueType === 'physical') ||
+                (control.binding.node.bindValue.a2l &&
+                  ['progress', 'gauge'].includes(control.type) &&
+                  typeof sample.value === 'number'))
+              ? (sample.value ?? NaN)
+              : sample.rawValue
           )
         )
       }
+      const listener = (data: PanelUpdate) => {
+        const latest = data.values.at(-1)
+        if (latest) display(latest[1])
+      }
       this.listeners.set(key, listener)
       this.bus.on(key, listener)
+      // A one-shot upload in Util.Init may have arrived before the panel mounted.
+      if (key.startsWith('a2l.')) {
+        const cached = currentSignalValue(key)
+        if (
+          cached &&
+          typeof cached.rawValue === 'number' &&
+          (typeof cached.value === 'number' || typeof cached.value === 'string')
+        ) {
+          display({ rawValue: cached.rawValue, value: cached.value })
+        }
+      }
     })
   }
   disconnect() {

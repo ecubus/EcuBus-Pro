@@ -2,6 +2,7 @@ import { writeMessageData } from '../database/dbc/calc'
 import { writeMessageData as writeLinMessageData } from '../database/ldf/calc'
 
 import { CanMessage } from 'nodeCan/can'
+import type { A2lSignalSample } from 'nodeCan/a2lSignal'
 import { LinMsg } from 'nodeCan/lin'
 import { ServiceItem } from 'nodeCan/uds'
 import { SomeipMessage, SomeipMessageTypeMap } from 'nodeCan/someip'
@@ -688,6 +689,17 @@ function parseSomeipData(raw: any) {
   result['someipBase'] = list
   return result
 }
+export function parseA2lData(
+  batch: { message: { key: string; ts: number; data: A2lSignalSample } }[]
+) {
+  const result: Record<string, [number, A2lSignalSample][]> = {}
+  for (const { message } of batch) {
+    const samples = (result[message.key] ??= [])
+    samples.push([message.ts / 1_000_000, message.data])
+  }
+  return result
+}
+
 // Export functions for both testing and worker usage
 export { parseLinData, initDataBase, parseCanData }
 
@@ -715,6 +727,10 @@ let activeSignalSession: string | undefined
 let port: MessagePort
 function dataHandle(method: string, data: any, signalSession?: string) {
   switch (method) {
+    case 'a2lSignal': {
+      self.postMessage({ ...parseA2lData(data), __signalSession: signalSession })
+      break
+    }
     case 'canBase': {
       const result = parseCanData(data)
       if (result) {
@@ -796,7 +812,7 @@ if (isWorker) {
           data.forEach((item: any) => {
             const method = item.message.method
             if (
-              (method === 'canBase' || method === 'linBase') &&
+              (method === 'canBase' || method === 'linBase' || method === 'a2lSignal') &&
               activeSignalSession &&
               item.signalSession !== activeSignalSession
             )

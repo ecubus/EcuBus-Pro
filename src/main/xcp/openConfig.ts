@@ -8,14 +8,16 @@ import { XcpCanTransport } from './xcpCan'
 import { XcpMaster, XcpTransport } from './xcpMaster'
 import { XcpTcpTransport } from './xcpTcp'
 import { XcpUdpTransport } from './xcpUdp'
+import type { XcpMemory } from './xcpMemory'
 
 export function openTransportFromConfig(
   cfg: XcpConnectionConfig,
-  findCan?: (device?: string) => CanBase
+  findCan?: (device?: string) => CanBase,
+  onDaq?: XcpMemory['daq']
 ): XcpTransport {
   switch (cfg.transport) {
     case 'udp': {
-      const trace = new XcpLOG(cfg.name, `${cfg.ip}:${cfg.port}`)
+      const trace = new XcpLOG(cfg.name, `${cfg.ip}:${cfg.port}`, onDaq)
       try {
         return new XcpUdpTransport(cfg.ip, cfg.port, trace)
       } catch (err) {
@@ -24,7 +26,7 @@ export function openTransportFromConfig(
       }
     }
     case 'tcp': {
-      const trace = new XcpLOG(cfg.name, `${cfg.ip}:${cfg.port}`)
+      const trace = new XcpLOG(cfg.name, `${cfg.ip}:${cfg.port}`, onDaq)
       try {
         return new XcpTcpTransport(cfg.ip, cfg.port, trace)
       } catch (err) {
@@ -37,7 +39,7 @@ export function openTransportFromConfig(
         throw new Error('CAN device is not available')
       }
       const base = findCan(cfg.device || undefined)
-      const trace = new XcpLOG(cfg.name, cfg.device || base.info?.name || '')
+      const trace = new XcpLOG(cfg.name, cfg.device || base.info?.name || '', onDaq)
       try {
         return new XcpCanTransport(
           base,

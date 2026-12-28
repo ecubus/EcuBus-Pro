@@ -123,11 +123,12 @@ export type GraphBindSignalValue = {
   dbName: string
   dbKey: string
   signalName: string
-  frameId: number
-  startBit: number
   bitLength: number
   stringRange?: { name: string; value: number }[]
-}
+} & (
+  | { frameId: number; startBit: number; a2l?: never }
+  | { frameId?: never; startBit?: never; a2l: import('nodeCan/a2lSignal').A2lSignalRef }
+)
 
 export type GraphBindFrameValue = {
   frameInfo: any

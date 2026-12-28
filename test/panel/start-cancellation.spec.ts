@@ -15,6 +15,8 @@ function functions(file: string, names: string[]) {
 const code = ts.transpileModule(
   functions('src/main/ipc/uds.ts', ['globalStart', 'globalStop']) +
     '\n' +
+    functions('src/main/serial/index.ts', ['openSerialDevice']) +
+    '\n' +
     functions('src/main/ipc/plugin.ts', ['startPlugins', 'stopPlugins']) +
     '\nexports.globalStart = globalStart',
   { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }
@@ -53,6 +55,9 @@ it.each([
     waitForStart,
     global: { deviceIndexMap: new Map() },
     startController: controller,
+    measurementRunning: false,
+    setupProjectTesters: () => ({ cantps: [], doips: [] }),
+    clearA2lBindings: vi.fn(),
     trackEvent: vi.fn(),
     getDeviceSymbol: () => '',
     VarLOG: class {
@@ -156,9 +161,11 @@ it.each([
   )
   await entered
   await context.exports.globalStop()
+  expect(context.clearA2lBindings).toHaveBeenCalledOnce()
   await expect(starting).rejects.toThrow()
   if (phase.startsWith('node')) expect(nodeClose).toHaveBeenCalledOnce()
-  if (phase.startsWith('serial')) expect(serialClose).toHaveBeenCalledOnce()
+  // openSerialDevice owns the pending handle until open settles.
+  if (phase.startsWith('serial')) expect(serialClose).not.toHaveBeenCalled()
   // The cancelled start must settle even while the original operation remains pending.
   release()
   await new Promise((resolve) => setImmediate(resolve))
@@ -167,8 +174,7 @@ it.each([
   expect(context.setInterval).not.toHaveBeenCalled()
   expect(context.serialBaseMap.size).toBe(0)
   expect(context.nodeMap.size).toBe(0)
-  if (phase.startsWith('serial'))
-    expect(serialClose).toHaveBeenCalledTimes(phase === 'serial' ? 2 : 1)
+  if (phase.startsWith('serial')) expect(serialClose).toHaveBeenCalledOnce()
   if (phase.startsWith('node')) expect(nodeClose).toHaveBeenCalledOnce()
   if (phase.startsWith('plugin')) {
     expect(pluginStop).toHaveBeenCalledTimes(2)

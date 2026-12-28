@@ -411,7 +411,10 @@ function dataUpdate({
         {
           data: [
             {
-              value: latestData ? latestData[1].value : 0,
+              value:
+                key.startsWith('a2l.') && typeof latestData[1].value === 'string'
+                  ? latestData[1].rawValue
+                  : latestData[1].value,
               name: enabledCharts.value.find((c) => c.id === key)?.name || ''
             }
           ]

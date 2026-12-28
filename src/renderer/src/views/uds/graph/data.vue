@@ -199,7 +199,8 @@ function getFullName(row: GraphNode<GraphBindSignalValue | GraphBindVariableValu
   if (row.type === 'variable') {
     return (row.bindValue as any).variableFullName
   }
-  return (row.bindValue as any).signalName
+  const target = row.bindValue as GraphBindSignalValue
+  return target.a2l ? `${target.dbName}.${target.signalName}` : target.signalName
 }
 
 // VxeTable配置

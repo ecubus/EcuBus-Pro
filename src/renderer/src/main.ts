@@ -28,7 +28,8 @@ import { useDataStore } from './stores/data'
 
 import { Layout } from './views/uds/layout'
 import { useProjectStore } from './stores/project'
-import { useRuntimeStore } from './stores/runtime'
+import { useMeasurementStarted, useRuntimeStore } from './stores/runtime'
+import { boundA2lSignals } from 'nodeCan/a2lSignal'
 import {
   clearSignalValues,
   recordSignalValues,
@@ -183,6 +184,18 @@ if (window.params.id) {
   runtimeChannel.postMessage(undefined)
 } else {
   const dataParseWorker = new DataParseWorker()
+  const started = useMeasurementStarted()
+  watch(
+    () => (started.value ? boundA2lSignals(dataStore) : undefined),
+    (refs) => {
+      if (refs)
+        window.electron.ipcRenderer.send(
+          'ipc-xcp-a2l-subscribe',
+          runtimeStore.signalSession,
+          cloneDeep(refs)
+        )
+    }
+  )
   window.api?.getPort(id)
 
   window.dataParseWorker = dataParseWorker

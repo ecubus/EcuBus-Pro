@@ -157,6 +157,15 @@ export function applyBinding(control: PanelControl, binding: PanelBinding) {
   if (!acceptsBinding(control, binding)) return false
   const first = !control.binding
   control.binding = JSON.parse(JSON.stringify(binding))
+  if (binding.kind === 'signal' && binding.node.bindValue.a2l) {
+    const axis = binding.node.yAxis
+    if (typeof axis?.min === 'number') control.min = axis.min
+    if (typeof axis?.max === 'number') control.max = Math.max(control.min, axis.max)
+    control.unit = axis?.unit || ''
+    control.numberValueType = 'physical'
+    control.options = []
+    return true
+  }
   if (first) {
     if (binding.kind === 'variable') {
       const axis = binding.node.yAxis as { min?: number; max?: number; unit?: string } | undefined

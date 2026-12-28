@@ -96,7 +96,7 @@ import {
 import TraceItem from '../ostrace/item'
 import { startPlugins, stopPlugins } from './plugin'
 import { resetXcpWorkerPresence } from '../xcp/presence'
-import { closeActiveXcpProbes } from './xcp'
+import { closeActiveXcpProbes, prepareA2lBindings, clearA2lBindings } from './xcp'
 import Replay, { ReplayReader } from '../replay'
 import { BlfReader } from '../replay/blfReader'
 import { AscReader } from '../replay/ascReader'
@@ -861,6 +861,7 @@ export async function requestGlobalStart(
 
     exTransportList.push(...startProjectFileLogs(data.logs, projectInfo.path, projectInfo.name))
     controller.signal.throwIfAborted()
+    await prepareA2lBindings(projectInfo.path, data)
     await globalStart(data, projectInfo, controller.signal)
     measurementRunning = true
     const measurementStartMs = getMeasurementStartMs()
@@ -1039,6 +1040,7 @@ export function globalStop(emit = false): Promise<void> {
   globalStopPromise = (async () => {
     startController?.abort(new Error('Measurement start cancelled'))
     measurementRunning = false
+    clearA2lBindings()
     trackEvent('app_stop')
     stopPlugins()
     //clear all replay

@@ -1712,6 +1712,9 @@
       },
       "viewer": {
         "selectSource": "Select XCP A2L source",
+        "bindingHint": "Values update only when matching XCP data arrives. Binding a signal sends no requests.",
+        "noMatches": "No matching symbols",
+        "bind": "Add",
         "openFile": "Open A2L",
         "module": "Module",
         "reload": "Reload",

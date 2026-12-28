@@ -30,6 +30,14 @@ Open the A2L viewer from the **Diagnostics → A2L Viewer** dropdown by selectin
 
 ![A2L File and XCP IF_DATA Info](../../../media/um/xcp/a2l-viewer-info.png)
 
+## Display A2L signals in Data, Graph, Gauge and Panel
+
+1. Configure an A2L file on a saved XCP connection. In **Data**, **Graph** or **Gauge**, open **Add Signal → A2L**. Choose a connection, module and symbol type, then search by name or description.
+2. In the **Panel** editor, open **Sources → A2L**. Double-click a symbol to create a display or drag it onto an existing control. You can also use **Signal → A2L** in the control properties. Number and display controls can show physical or raw values.
+3. Start measurement. Binding a symbol never opens a connection or requests data. Values and timestamps update only when a script reads the corresponding bytes through the saved XCP connection or a DAQ packet arrives with a known ODT mapping. Graphs add no points between samples.
+
+Bindings support scalar measurements with ECU addresses and directly stored `VALUE` characteristics. The project stores references and resolves addresses from the A2L file at each start. Arrays, curves, maps, formulas and quadratic rational conversions are unsupported. Check the system log and Trace for lookup or read errors.
+
 ## Supported Transports
 
 | Transport | Key Settings | Notes |

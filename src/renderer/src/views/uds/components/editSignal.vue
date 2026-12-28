@@ -16,10 +16,19 @@
                 :label="i18next.t('uds.components.editSignal.labels.signalName')"
                 >{{ props.node.bindValue.signalName }}</el-descriptions-item
               >
-              <el-descriptions-item :label="i18next.t('uds.components.editSignal.labels.frameId')"
+              <el-descriptions-item
+                v-if="props.node.bindValue.a2l"
+                :label="i18next.t('uds.xcp.viewer.columns.kind')"
+              >
+                {{ i18next.t('uds.xcp.viewer.kinds.' + props.node.bindValue.a2l.kind) }}
+              </el-descriptions-item>
+              <el-descriptions-item
+                v-else
+                :label="i18next.t('uds.components.editSignal.labels.frameId')"
                 >0x{{ props.node.bindValue.frameId.toString(16) }}</el-descriptions-item
               >
               <el-descriptions-item
+                v-if="!props.node.bindValue.a2l"
                 :label="i18next.t('uds.components.editSignal.labels.startBit')"
                 >{{ props.node.bindValue.startBit }}</el-descriptions-item
               >

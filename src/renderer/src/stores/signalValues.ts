@@ -3,7 +3,7 @@ const values = new Map<string, SignalValue>()
 
 export function recordSignalValues(batch: Record<string, unknown>) {
   for (const [key, samples] of Object.entries(batch)) {
-    if (!/^(can|lin)\..+\.signals\./.test(key) || !Array.isArray(samples)) continue
+    if (!/^(can|lin|a2l)\..+\.signals\./.test(key) || !Array.isArray(samples)) continue
     const value = samples.at(-1)?.[1]
     if (value && typeof value === 'object') values.set(key, value)
   }

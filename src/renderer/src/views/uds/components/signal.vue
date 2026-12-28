@@ -1,6 +1,20 @@
 <template>
   <div style="margin-top: -5px">
-    <VxeGrid v-bind="gridOptions" ref="vxeRef" @cell-click="handleCellClick">
+    <el-radio-group v-if="hasA2l" v-model="source" size="small" style="margin-bottom: 6px">
+      <el-radio-button value="bus">CAN / LIN</el-radio-button>
+      <el-radio-button value="a2l">A2L</el-radio-button>
+    </el-radio-group>
+    <A2lSignalPicker
+      v-if="hasA2l && source === 'a2l'"
+      :height="pickerHeight"
+      @add="(node) => emits('addSignal', { ...node, color: randomColor() })"
+    />
+    <VxeGrid
+      v-show="!hasA2l || source === 'bus'"
+      v-bind="gridOptions"
+      ref="vxeRef"
+      @cell-click="handleCellClick"
+    >
       <template #toolbar>
         <div
           style="
@@ -80,6 +94,7 @@
 </template>
 <script setup lang="ts">
 import { useDataStore } from '@r/stores/data'
+import A2lSignalPicker from './A2lSignalPicker.vue'
 import { computed, h, ref, onMounted } from 'vue'
 import type { VxeGridProps } from 'vxe-table'
 import waveIcon from '@iconify/icons-material-symbols/airwave-rounded'
@@ -139,7 +154,24 @@ const defaultProps = {
   selectableLevel: 'signal' as SelectableLevel
 }
 
-const database = useDataStore().database
+const store = useDataStore()
+const database = store.database
+const hasA2l = computed(
+  () =>
+    (props.protocolFilter ?? 'all') === 'all' &&
+    props.selectableLevel !== 'frame' &&
+    !props.speicalDb &&
+    Object.values(store.xcp ?? {}).some((cfg) => cfg.a2lFile)
+)
+const source = ref(
+  props.highlightId?.startsWith('a2l.') ||
+    (!Object.keys(database.can).length && !Object.keys(database.lin).length)
+    ? 'a2l'
+    : 'bus'
+)
+const pickerHeight = computed(() =>
+  hasA2l.value ? Math.max(200, props.height - 30) : props.height
+)
 
 const highlightedRow = ref<TreeItem | null>(null)
 const isExpanded = ref(false)
@@ -162,7 +194,7 @@ const allSignals = computed(() => {
 
 const gridOptions = computed<VxeGridProps<TreeItem>>(() => ({
   border: true,
-  height: props.height,
+  height: pickerHeight.value,
   size: 'mini',
   treeConfig: {
     rowField: 'id',

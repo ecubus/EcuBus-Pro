@@ -113,6 +113,7 @@ const valid = computed(() =>
         }
       } else if (binding?.kind === 'signal') {
         const target = binding.node.bindValue
+        if (target.a2l) return [control.id, !!data.xcp?.[target.a2l.connectionId]?.a2lFile]
         const can = data.database.can[target.dbKey]
         const lin = data.database.lin[target.dbKey]
         exists =

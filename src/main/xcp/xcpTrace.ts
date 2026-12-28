@@ -126,6 +126,19 @@ function readWord(packet: Buffer, offset: number, byteOrder: ByteOrder): number 
   return byteOrder === ByteOrder.MOTOROLA ? (lo << 8) | hi : lo | (hi << 8)
 }
 
+export function daqHeaderSize(field: XcpDaqIdField) {
+  switch (field) {
+    case 'relative-word-aligned':
+      return 4
+    case 'relative-word':
+      return 3
+    case 'relative-byte':
+      return 2
+    case 'absolute-odt':
+      return 1
+  }
+}
+
 function describeDaq(
   connection: string,
   packet: Buffer,
@@ -133,14 +146,7 @@ function describeDaq(
   byteOrder: ByteOrder,
   prefix: 'DAQ' | 'STIM'
 ): XcpTraceRecord {
-  const minLen =
-    field === 'relative-word-aligned'
-      ? 4
-      : field === 'relative-word'
-        ? 3
-        : field === 'relative-byte'
-          ? 2
-          : 1
+  const minLen = daqHeaderSize(field)
   if (packet.length < minLen) {
     const symbol = `${prefix}_TRUNCATED`
     return {

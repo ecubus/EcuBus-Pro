@@ -19,6 +19,8 @@ import { CAN_TP, CAN_TP_SOCKET, TpError as CanTpError } from './docan/cantp'
 import { getCachedA2lDocument } from './a2l'
 import { XcpMaster, XcpTransport } from './xcp'
 import { openTransportFromConfig } from './xcp/openConfig'
+import { activeA2lBindings } from './xcp/a2lBindings'
+import type { XcpMemory } from './xcp/xcpMemory'
 import { noteXcpWorkerClose, noteXcpWorkerOpen } from './xcp/presence'
 import { resolveXcpConnection, XcpConnectionConfig, XcpInlineAddr } from './share/xcpConfig'
 import {
@@ -155,7 +157,13 @@ export class NodeClass {
   private cantpSocketMap: Map<string, { tp: CAN_TP; socket: CAN_TP_SOCKET }> = new Map()
   private xcpMasterMap: Map<
     string,
-    { master: XcpMaster; transport: XcpTransport; configId?: string; a2lFile?: string }
+    {
+      master: XcpMaster
+      transport: XcpTransport
+      configId?: string
+      a2lFile?: string
+      memory?: XcpMemory
+    }
   > = new Map()
   private xcpClosing = false
   private activeLogIds = new Set<string>()
@@ -1142,9 +1150,12 @@ export class NodeClass {
       const configs = (global.dataSet?.xcp ?? {}) as Record<string, XcpConnectionConfig>
       const input = (data.name ?? data.addr) as string | XcpInlineAddr
       const cfg = resolveXcpConnection(input, configs, data.device)
+      const configId = cfg.id !== 'inline' ? cfg.id : undefined
+      const memory = configId && cfg.a2lFile ? activeA2lBindings?.observe(configId) : undefined
       const transport = openTransportFromConfig(
         cfg,
-        cfg.transport === 'can' ? findCanBase : undefined
+        cfg.transport === 'can' ? findCanBase : undefined,
+        memory?.daq
       )
       let master: XcpMaster
       try {
@@ -1154,8 +1165,7 @@ export class NodeClass {
         throw err
       }
       const handle = `xcp-${Date.now()}-${Math.random().toString(36).slice(2)}`
-      const configId = cfg.id !== 'inline' ? cfg.id : undefined
-      this.xcpMasterMap.set(handle, { master, transport, configId, a2lFile: cfg.a2lFile })
+      this.xcpMasterMap.set(handle, { master, transport, configId, a2lFile: cfg.a2lFile, memory })
       if (configId) noteXcpWorkerOpen(configId, cfg.name)
       return handle
     }
@@ -1181,7 +1191,13 @@ export class NodeClass {
       if (typeof fn !== 'function') {
         throw new Error(`unknown or forbidden xcp command: ${method}`)
       }
-      const result = await fn.apply(entry.master, args)
+      const result = await fn.apply(entry.master, args).catch((error: unknown) => {
+        entry.memory?.failed(method)
+        throw error
+      })
+      if (this.xcpMasterMap.get(data.handle) === entry) {
+        entry.memory?.completed(method, args, result, getTsUs() - global.startTs)
+      }
       // Normalize Buffers to plain number arrays so they survive worker RPC cleanly.
       return Buffer.isBuffer(result) ? Array.from(result) : result
     }

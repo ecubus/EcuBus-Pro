@@ -1,4 +1,4 @@
-import { ipcMain, app, safeStorage } from 'electron'
+import { ipcMain, app, net, safeStorage } from 'electron'
 import axios from 'axios'
 import { store } from '../store'
 import log from 'electron-log/main'
@@ -51,13 +51,87 @@ ipcMain.on('ipc-casdoor-login-start', (_event, state: string) => {
 
 // Casdoor integration config
 const serverUrl = 'https://door.whyengineer.com'
-const authCodeUrl = `${serverUrl}/api/login/oauth/access_token`
-const refreshTokenUrl = `${serverUrl}/api/login/oauth/refresh_token`
-const getUserInfoUrl = `${serverUrl}/api/get-account`
+const endpoints = {
+  access_token: '/api/login/oauth/access_token',
+  refresh_token: '/api/login/oauth/refresh_token',
+  profile: '/api/get-account'
+}
 
 // Load OAuth credentials from environment variables (set during build)
 const clientId = (import.meta.env as any).MAIN_VITE_CLIENT_ID || ''
 const clientSecret = (import.meta.env as any).MAIN_VITE_CLIENT_SECRET || ''
+
+export interface User {
+  id: string
+  name: string
+  displayName: string
+  email: string
+  avatar?: string
+}
+
+interface TokenResponse {
+  access_token: string
+  refresh_token?: string
+  expires_in?: number
+}
+
+// Casdoor may echo credentials in error_description or msg. Only expose known error codes.
+const oauthErrors = new Set([
+  'invalid_request',
+  'invalid_client',
+  'invalid_grant',
+  'unauthorized_client',
+  'unsupported_grant_type',
+  'invalid_scope',
+  'invalid_token',
+  'access_denied',
+  'server_error',
+  'temporarily_unavailable'
+])
+
+async function requestCasdoor<T>(operation: keyof typeof endpoints, init: RequestInit): Promise<T> {
+  // Use Chromium's system proxy support for the entire sign-in flow, including HTTPS tunnels.
+  const signal = AbortSignal.timeout(30_000)
+  let response: Response
+  try {
+    response = await net.fetch(serverUrl + endpoints[operation], {
+      ...init,
+      signal,
+      credentials: 'omit',
+      redirect: 'error',
+      cache: 'no-store'
+    })
+  } catch {
+    throw new Error(`Casdoor ${operation} failed (${signal.aborted ? 'timeout' : 'network error'})`)
+  }
+
+  const data = await response.json().catch(() => null)
+  if (!response.ok || !data || data.error || data.status === 'error') {
+    const html = response.headers.get('content-type')?.includes('text/html')
+    let reason = html ? 'HTML response' : 'invalid response'
+    if (oauthErrors.has(data?.error)) reason = data.error
+    throw new Error(`Casdoor ${operation} failed (HTTP ${response.status}, ${reason})`)
+  }
+  return data
+}
+
+async function requestToken(grant: { code: string } | { refresh_token: string; scope: 'profile' }) {
+  const refresh = 'refresh_token' in grant
+  const data = await requestCasdoor<TokenResponse>(refresh ? 'refresh_token' : 'access_token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      grant_type: refresh ? 'refresh_token' : 'authorization_code',
+      client_id: clientId,
+      client_secret: clientSecret,
+      ...grant
+    })
+  })
+  if (!data.access_token || typeof data.access_token !== 'string') {
+    throw new Error('Casdoor did not return an access token')
+  }
+  return data
+}
 
 // Token management in main process
 let currentAccessToken: string | null = null
@@ -73,8 +147,8 @@ function decryptToken(encryptedToken: string): string {
   if (safeStorage.isEncryptionAvailable()) {
     try {
       return safeStorage.decryptString(Buffer.from(encryptedToken, 'base64'))
-    } catch (e) {
-      log.error('Failed to decrypt token:', e)
+    } catch {
+      log.error('Failed to decrypt refresh token')
       return ''
     }
   }
@@ -106,17 +180,10 @@ function setupTokenAutoRefresh(expiresIn: number) {
       }
 
       const refreshToken = decryptToken(storedRefreshToken)
-      const newTokens = await refreshAccessToken(refreshToken)
-
-      currentAccessToken = newTokens.token
+      await refreshAccessToken(refreshToken)
       log.info('Access token auto-refreshed successfully')
-
-      // Setup next refresh
-      if (newTokens.expiresIn) {
-        setupTokenAutoRefresh(newTokens.expiresIn)
-      }
-    } catch (error) {
-      log.error('Auto-refresh failed:', error)
+    } catch {
+      log.error('Auto-refresh failed')
       currentAccessToken = null
     }
   }, refreshInSeconds * 1000)
@@ -136,96 +203,50 @@ export function getCurrentAccessToken(): string | null {
 }
 
 async function fetchUserProfile(accessToken: string) {
-  const resp = await axios({
-    method: 'get',
-    url: `${getUserInfoUrl}?accessToken=${accessToken}`
+  const profile = await requestCasdoor<{ status: string; data: User }>('profile', {
+    headers: { Authorization: `Bearer ${accessToken}` }
   })
-  return resp.data
+  if (profile.status !== 'ok' || !profile.data?.id) {
+    throw new Error('Casdoor returned an invalid user profile')
+  }
+  // The account response can include tokens. Only send display fields over IPC.
+  const { id, name, displayName, email, avatar } = profile.data
+  return { status: profile.status, data: { id, name, displayName, email, avatar } }
 }
 
 async function getUserInfo(code: string) {
   try {
-    const { data } = await axios({
-      method: 'post',
-      url: authCodeUrl,
-      headers: {
-        'content-type': 'application/json'
-      },
-      data: JSON.stringify({
-        grant_type: 'authorization_code',
-        client_id: clientId,
-        client_secret: clientSecret,
-        code: code
-      })
-    })
-
-    if (data.access_token) {
-      const userProfile = await fetchUserProfile(data.access_token)
-
-      // Store access token in main process memory
-      currentAccessToken = data.access_token
-
-      // Only store refresh token (encrypted on disk)
+    const data = await requestToken({ code })
+    const userProfile = await fetchUserProfile(data.access_token)
+    if (data.refresh_token) {
       store.set('refresh_token', encryptToken(data.refresh_token))
-
-      // Setup auto-refresh timer
-      if (data.expires_in) {
-        setupTokenAutoRefresh(data.expires_in)
-      }
-
-      return {
-        ...userProfile
-        // Don't return token to renderer - main process handles all authenticated requests
-      }
     } else {
-      throw new Error('Failed to get access token')
+      store.delete('refresh_token')
     }
+    currentAccessToken = data.access_token
+    if (data.refresh_token && data.expires_in) setupTokenAutoRefresh(data.expires_in)
+    return userProfile
   } catch (error) {
-    log.error('Casdoor auth error:', error)
+    log.error('Casdoor auth error:', error instanceof Error ? error.message : 'Unknown error')
     throw error
   }
 }
 
 async function refreshAccessToken(refreshToken: string) {
   try {
-    const { data } = await axios({
-      method: 'post',
-      url: refreshTokenUrl,
-      headers: {
-        'content-type': 'application/json'
-      },
-      data: JSON.stringify({
-        grant_type: 'refresh_token',
-        client_id: clientId,
-        client_secret: clientSecret,
-        refresh_token: refreshToken,
-        scope: 'profile'
-      })
-    })
-
-    if (data.access_token) {
-      // Update access token in memory
-      currentAccessToken = data.access_token
-
-      // Update refresh token if new one provided (Token Rotation)
-      if (data.refresh_token) {
-        store.set('refresh_token', encryptToken(data.refresh_token))
-      }
-
-      // Setup auto-refresh timer
-      if (data.expires_in) {
-        setupTokenAutoRefresh(data.expires_in)
-      }
-
-      return {
-        token: data.access_token,
-        expiresIn: data.expires_in
-      }
-    } else {
-      throw new Error('Failed to refresh access token')
+    const data = await requestToken({ refresh_token: refreshToken, scope: 'profile' })
+    // Keep the existing refresh token when Casdoor does not rotate it.
+    if (data.refresh_token) {
+      store.set('refresh_token', encryptToken(data.refresh_token))
     }
+    currentAccessToken = data.access_token
+    if (data.expires_in) setupTokenAutoRefresh(data.expires_in)
+    return { token: data.access_token, expiresIn: data.expires_in }
   } catch (error) {
-    log.error('Casdoor refresh token error:', error)
+    log.error(
+      'Casdoor refresh token error:',
+      error instanceof Error ? error.message : 'Unknown error'
+    )
     throw error
   }
 }
@@ -244,13 +265,7 @@ ipcMain.handle('ipc-auto-login', async () => {
     log.info('Auto-login: Using refresh token to get new access token')
     const newTokens = await refreshAccessToken(refreshToken)
 
-    // Fetch user profile with new access token
-    const user = await fetchUserProfile(currentAccessToken!)
-
-    return {
-      ...user
-      // Don't return token to renderer
-    }
+    return await fetchUserProfile(newTokens.token)
   } catch (error: any) {
     log.error('Auto login failed:', error.message)
     // Clear invalid refresh token and token
@@ -342,7 +357,8 @@ ipcMain.handle('ipc-authenticated-request', async (event, url: string, options: 
           })
           return retryResponse.data
         } catch (refreshError) {
-          log.error('Token refresh failed:', refreshError)
+          // An Axios retry error can contain the Authorization header.
+          log.error('Token refresh or authenticated request retry failed')
           throw refreshError
         }
       }
@@ -369,8 +385,8 @@ export function handleProtocolUrl(protocolUrl: string): boolean {
         return true
       }
     }
-  } catch (e) {
-    log.error('Error handling protocol URL:', e)
+  } catch {
+    log.error('Error handling protocol URL')
   }
   return false
 }

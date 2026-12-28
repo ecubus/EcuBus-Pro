@@ -36,6 +36,13 @@
         </div>
 
         <div class="actions">
+          <el-alert
+            v-if="loginError"
+            :title="loginError"
+            type="error"
+            show-icon
+            :closable="false"
+          />
           <el-button type="primary" size="large" :loading="loading" @click="openLogin">
             {{ $t('user.signIn') }}
           </el-button>
@@ -95,12 +102,13 @@ import supportIcon from '@iconify/icons-material-symbols/support-agent'
 import pluginIcon from '@iconify/icons-material-symbols/extension'
 import moreIcon from '@iconify/icons-material-symbols/stars-outline'
 import { onMounted, onUnmounted, ref } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessageBox } from 'element-plus'
 import { v4 as uuidv4 } from 'uuid'
 import i18next from 'i18next'
 
 const userStore = useUserStore()
 const loading = ref(false)
+const loginError = ref('')
 const loginTimer = ref<ReturnType<typeof setTimeout> | null>(null)
 
 // Casdoor config - will be loaded from backend
@@ -113,6 +121,7 @@ const casdoorConfig: {
 async function openLogin() {
   if (loading.value) return
 
+  loginError.value = ''
   loading.value = true
 
   // Generate and store random state for CSRF protection
@@ -168,7 +177,7 @@ const handleReceiveCode = async (_event, code, returnedState) => {
   const storedState = sessionStorage.getItem('auth_state')
   if (!storedState || storedState !== returnedState) {
     loading.value = false
-    ElMessage.error(i18next.t('user.messages.securityVerificationFailed'))
+    loginError.value = i18next.t('user.messages.securityVerificationFailed')
     sessionStorage.removeItem('auth_state')
     return
   }
@@ -184,11 +193,15 @@ const handleReceiveCode = async (_event, code, returnedState) => {
 
     if (userInfo) {
       userStore.setUser(userInfo)
-      // ElMessage.success('Login successful')
     }
-  } catch (e) {
-    console.error(e)
-    ElMessage.error(i18next.t('user.messages.loginFailed'))
+  } catch (error) {
+    // Electron wraps IPC exceptions. Never display the raw exception or response body.
+    const message = error instanceof Error ? error.message : ''
+    const status = message.match(/\bHTTP [45]\d{2}\b/)?.[0]
+    const title = /network error|timeout|HTML response/.test(message)
+      ? i18next.t('user.messages.loginNetworkError')
+      : i18next.t('user.messages.loginFailed')
+    loginError.value = status ? `${title} (${status})` : title
   } finally {
     loading.value = false
   }
@@ -221,11 +234,12 @@ onUnmounted(() => {
 .login-container {
   display: flex;
   justify-content: center;
-  align-items: center;
+  overflow-y: auto;
   height: 100%;
 }
 
 .login-card {
+  margin: auto 0;
   text-align: center;
   padding: 40px;
   background: var(--el-bg-color-overlay);

@@ -3341,7 +3341,8 @@
       "warning": "Warning",
       "ok": "OK",
       "securityVerificationFailed": "Security verification failed (State mismatch). Please try logging in again.",
-      "loginFailed": "Login failed"
+      "loginFailed": "Login failed",
+      "loginNetworkError": "Sign-in failed. Check your network and system proxy settings, then try again."
     }
   },
   "project": {

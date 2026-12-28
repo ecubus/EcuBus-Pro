@@ -484,6 +484,7 @@ import { Layout } from './layout'
 import i18next from 'i18next'
 
 let allLogData: LogData[] = []
+let pendingLogs: LogData[] = []
 
 interface LogData {
   dir?: 'Tx' | 'Rx' | '--'
@@ -598,7 +599,6 @@ function addToIdList(id: string) {
     idList.value.add(id)
   }
 }
-// const logData = ref<LogData[]>([])
 
 interface CanBaseLog {
   method: 'canBase'
@@ -705,16 +705,16 @@ interface LogItem {
 const globalStart = useGlobalStart()
 watch(globalStart, (val) => {
   if (val) {
-    void closeTraceFileSession()
-    clearLog(i18next.t('uds.trace.messages.startTrace'))
+    void clearLog(i18next.t('uds.trace.messages.startTrace'))
     isPaused.value = false
-    logData = []
   } else {
     isPaused.value = true
   }
 })
 
 function clearLog(msg = i18next.t('uds.trace.tooltips.clearTrace')) {
+  const closing = closeTraceFileSession()
+  pendingLogs = []
   allLogData = []
   idList.value.clear()
   xcpInstanceList.value.clear()
@@ -726,6 +726,7 @@ function clearLog(msg = i18next.t('uds.trace.tooltips.clearTrace')) {
   grid.loadData([])
   grid.setExpandRowKeys([])
   grid.scrollYTo(0)
+  return closing
 }
 const maxDataLen = 1024
 function data2str(data: Uint8Array) {
@@ -811,7 +812,12 @@ watch(
   }
 )
 
-function insertData2(data: LogData[]) {
+// Exports must include frames received since the last table refresh.
+function flushPendingLogs() {
+  if (!pendingLogs.length) return
+  const data = pendingLogs
+  pendingLogs = []
+
   if (isOverwrite.value) {
     for (const item of data) {
       if (item.id) {
@@ -872,7 +878,6 @@ function insertData2(data: LogData[]) {
   }
 }
 
-let logData: LogData[] = []
 let timer: any = null
 let liveSeqCounter = 0
 
@@ -927,7 +932,7 @@ function logDisplay({ values }: { values: LogItem[] }) {
       data.key = `${data.channel}-${data.device}-${data.id}-${data.ts.toFixed(0)}`
     }
 
-    logData.push(data)
+    pendingLogs.push(data)
   }
   for (const val of vals) {
     if (
@@ -1559,6 +1564,7 @@ function formatHexDump(bytes: number[]): string {
   return lines.join('\n')
 }
 async function buildExcelBuffer(): Promise<Uint8Array> {
+  flushPendingLogs()
   const workbook = new ExcelJS.Workbook()
   const worksheet = workbook.addWorksheet('Log Data')
 
@@ -1601,6 +1607,7 @@ async function buildAscContent(): Promise<string> {
     )
   }
 
+  flushPendingLogs()
   const deviceKeys = Object.keys(database.devices)
   const lines = [formatAscHeader(new Date(runtimeStore.measurementStartMs || Date.now()))]
   for (const log of allLogData) {
@@ -1622,6 +1629,9 @@ async function buildAscContent(): Promise<string> {
     if (line) {
       lines.push(line)
     }
+  }
+  if (lines.length === 1) {
+    throw new Error(i18next.t('uds.trace.messages.noAscRecords'))
   }
   lines.push(ASC_END, '')
   return lines.join(ASC_EOL)
@@ -1660,10 +1670,10 @@ async function onAttachExportTrace(
 }
 
 async function saveAll(command: string) {
-  isPaused.value = true
   const loadingInstance = ElLoading.service()
 
   if (command == 'excel') {
+    isPaused.value = true
     buildExcelBuffer()
       .then((buffer) => {
         const blob = new Blob([buffer], {
@@ -1695,7 +1705,9 @@ async function saveAll(command: string) {
     }
 
     try {
-      download(await buildAscContent())
+      const content = await buildAscContent()
+      isPaused.value = true
+      download(content)
     } catch (err: any) {
       ElMessage.error(err.message || String(err))
     }
@@ -2042,15 +2054,11 @@ async function onDrop(e: DragEvent) {
   const filePath = window.electron.webUtils.getPathForFile(file)
   if (!filePath) return
 
-  const closing = closeTraceFileSession()
+  const closing = clearLog(i18next.t('uds.trace.messages.dropFileHint'))
+  isPaused.value = true
   const revision = traceFileRevision
   await closing
   if (revision !== traceFileRevision) return
-  clearLog(i18next.t('uds.trace.messages.dropFileHint'))
-  logData = []
-  isPaused.value = true
-  channelDbcMapCache = null
-  channelMsgNameCache = null
 
   const loadingInstance = ElLoading.service({
     text: i18next.t('uds.trace.messages.parsingFile')
@@ -2079,6 +2087,15 @@ async function onDrop(e: DragEvent) {
     }
 
     traceFileSessionId.value = sessionId
+    if (totalFrames === 0) {
+      ElMessage.warning(
+        skippedSymbolicFrames
+          ? i18next.t('uds.trace.messages.skippedSymbolicFrames', { count: skippedSymbolicFrames })
+          : i18next.t('uds.trace.emptyText')
+      )
+      await closeTraceFileSession()
+      return
+    }
     traceFileTotalFrames.value = totalFrames
     traceFileChannelCount.value = channels.length + linChannels.length
     traceFileMeasurementStartMs.value = measurementStartTimeMs
@@ -2148,6 +2165,11 @@ defineExpose({
 })
 
 function togglePause() {
+  if (isPaused.value) {
+    // Returning to live capture must also invalidate a file still being opened.
+    if (traceFileActive.value) void clearLog()
+    else traceFileRevision++
+  }
   isPaused.value = !isPaused.value
   scrollY = -1
 }
@@ -2404,12 +2426,7 @@ onBeforeMount(() => {
 })
 onMounted(() => {
   window.electron.ipcRenderer.on('attach-export-trace', onAttachExportTrace)
-  timer = setInterval(() => {
-    if (logData.length) {
-      insertData2(logData)
-      logData = []
-    }
-  }, 100)
+  timer = setInterval(flushPendingLogs, 100)
 
   for (const item of trace.value.filter!) {
     const v = LogFilter.value.find((v) => v.v == item)

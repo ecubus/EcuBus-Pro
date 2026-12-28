@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { createRenderer, ssrContextKey } from 'vue'
 import { createPinia } from 'pinia'
 import mitt from 'mitt'
+import { ElMessage } from 'element-plus'
 import Trace from '../../src/renderer/src/views/uds/trace.vue'
 
 vi.mock('@r/stores/data', () => ({
@@ -81,6 +82,16 @@ function emit(method: string, data: object) {
   })
 }
 
+function emitCan() {
+  emit('canBase', {
+    ts: 1_234_567,
+    id: 0x123,
+    dir: 'OUT',
+    msgType: { idType: 'STANDARD', remote: false, canfd: false, brs: false },
+    data: Uint8Array.of(0, 0xab)
+  })
+}
+
 async function saveAsc() {
   const downloads = createObjectURL.mock.calls.length
   await trace.saveAll('asc')
@@ -103,7 +114,6 @@ const linMessage = {
 it('keeps the original LIN replay time and checksum in Trace', async () => {
   const absTimeStr = '2026-06-01 12:00:00.123'
   emit('linBase', { ...linMessage, ts: 987654, originalTs: 123456, absTimeStr })
-  vi.advanceTimersByTime(100)
   expect(await saveAsc()).toMatch(/0\.123456 L2 2d Rx 3 11 ff 58\s+checksum = 69 .*CSM = enhanced/)
   expect(trace.getData()[0]).toMatchObject({ ts: 123456, absTimeStr, raw: { checksum: 0x69 } })
 })
@@ -205,4 +215,71 @@ it('maps only CAN devices when a LIN error shares a channel number with CAN', as
   trace.decodeSelectedRow(error)
   expect(trace.detailInfo.dataBytes).toEqual([0x11, 0xff, 0x58])
   expect(trace.detailInfo.frameFields).toContainEqual({ label: 'Checksum', value: '0x00' })
+})
+
+it('saves received CAN frames before the first refresh, exactly once', async () => {
+  emitCan()
+  const text = await saveAsc()
+  expect(text).toMatch(/1\.234567 2\s+123\s+Tx\s+d 2 00 AB\r\nEnd TriggerBlock/)
+  vi.advanceTimersByTime(100)
+  expect(trace.getData()).toHaveLength(1)
+})
+
+it('discards pending frames on clear and explains when no records can be written to ASC', async () => {
+  emitCan()
+  trace.clearLog()
+  emit('udsSent', { ts: 1, service: { name: 'DiagnosticSessionControl' }, recvData: [0x10, 1] })
+  vi.advanceTimersByTime(100)
+  await trace.saveAll('asc')
+  expect(trace.getData().map((row: any) => row.method)).toEqual(['udsSent'])
+  expect(createObjectURL).not.toHaveBeenCalled()
+  expect(ElMessage.error).toHaveBeenCalledWith('uds.trace.messages.noAscRecords')
+  emitCan()
+  expect(await saveAsc()).toContain('00 AB')
+})
+
+it.each(['resume', 'clear'])(
+  'leaves the imported file on %s and exports live rows',
+  async (action) => {
+    invoke
+      .mockResolvedValueOnce({ sessionId: 'old', totalFrames: 1, channels: [1] })
+      .mockResolvedValueOnce({ frames: [{ isError: true, channel: 1, ts: 0 }], prevLastTs: -1 })
+      .mockResolvedValueOnce('full file')
+    await dropFile()
+    expect(await saveAsc()).toBe('full file')
+    if (action === 'clear') {
+      trace.clearLog()
+      expect(invoke).toHaveBeenCalledWith('ipc-trace-file-close', 'old')
+    }
+    trace.togglePause()
+    emitCan()
+    vi.advanceTimersByTime(100)
+    expect(await saveAsc()).toContain('00 AB')
+    expect(invoke).toHaveBeenCalledWith('ipc-trace-file-close', 'old')
+    expect(trace.getData()).toHaveLength(1)
+  }
+)
+
+it('closes an empty file instead of offering a header-only export', async () => {
+  invoke.mockResolvedValueOnce({ sessionId: 'empty', totalFrames: 0, channels: [] })
+  await dropFile()
+  expect(invoke).toHaveBeenCalledWith('ipc-trace-file-close', 'empty')
+  expect(ElMessage.warning).toHaveBeenCalled()
+  await trace.saveAll('asc')
+  expect(createObjectURL).not.toHaveBeenCalled()
+})
+
+it('ignores a file that finishes opening after live capture resumes', async () => {
+  let finishOpen!: (result: object) => void
+  invoke.mockReturnValueOnce(new Promise((resolve) => (finishOpen = resolve)))
+  const opening = dropFile()
+  await Promise.resolve()
+  expect(invoke).toHaveBeenCalledWith('ipc-trace-file-open', 'old.asc')
+  trace.togglePause()
+  emitCan()
+  finishOpen({ sessionId: 'late', totalFrames: 1, channels: [1] })
+  await opening
+  expect(invoke).toHaveBeenCalledTimes(2)
+  expect(invoke).toHaveBeenCalledWith('ipc-trace-file-close', 'late')
+  expect(await saveAsc()).toContain('00 AB')
 })

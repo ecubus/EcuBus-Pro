@@ -2359,6 +2359,7 @@
       },
       "messages": {
         "startTrace": "Start Trace",
+        "noAscRecords": "No CAN or LIN records to export. Check the Trace filters before capturing, or save other messages as Excel.",
         "parsingFile": "Parsing file...",
         "parseComplete": "Parsed {{count}} frames from {{channels}} channels",
         "skippedSymbolicFrames": "Skipped {{count}} symbolic frames without a valid numeric CAN ID.",

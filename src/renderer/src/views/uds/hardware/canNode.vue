@@ -206,7 +206,7 @@
       </el-select>
     </el-form-item>
     <el-form-item
-      v-else-if="props.vendor === 'kvaser' || props.vendor === 'etas'"
+      v-else-if="props.vendor === 'kvaser' || props.vendor === 'etas' || props.vendor === 'mycan'"
       :label="i18next.t('uds.hardware.canNode.labels.silentMode')"
       prop="silent"
       :placeholder="i18next.t('uds.hardware.canNode.options.disable')"
@@ -259,7 +259,7 @@
           <el-select
             v-model="data.bitrate.clock"
             size="small"
-            :allow-create="props.vendor !== 'cansub'"
+            :allow-create="props.vendor !== 'cansub' && props.vendor !== 'mycan'"
             filterable
             style="width: 300px"
             @change="clockChange"
@@ -967,6 +967,59 @@ const configInfo: Record<CanVendor, any> = {
         clock: '80'
       }
     }
+  },
+  mycan: {
+    clock: true,
+    timeSeg1: true,
+    timeSeg2: true,
+    sjw: true,
+    preScaler: true,
+    freq: true,
+    zlgSpec: false,
+    can: {
+      clock: [{ clock: '120', name: '120' }],
+      preScaler: { min: 1, max: 512 },
+      tsg1: { min: 2, max: 256 },
+      tsg2: { min: 1, max: 128 },
+      bitrate: {
+        sjw: 1,
+        timeSeg1: 15,
+        timeSeg2: 4,
+        preScaler: 12,
+        freq: 500000,
+        clock: '120'
+      },
+      bitratefd: {
+        sjw: 1,
+        timeSeg1: 11,
+        timeSeg2: 3,
+        preScaler: 4,
+        freq: 2000000,
+        clock: '120'
+      }
+    },
+    canFd: {
+      clock: [{ clock: '120', name: '120' }],
+      preScaler: { min: 1, max: 512 },
+      tsg1: { min: 2, max: 256 },
+      tsg2: { min: 1, max: 128 },
+      bitrate: {
+        sjw: 1,
+        timeSeg1: 15,
+        timeSeg2: 4,
+        preScaler: 12,
+        freq: 500000,
+        clock: '120'
+      },
+      bitratefd: {
+        sjw: 1,
+        timeSeg1: 11,
+        timeSeg2: 3,
+        preScaler: 4,
+        freq: 2000000,
+        clock: '120'
+      }
+    }
   }
 }
 
@@ -1226,7 +1279,8 @@ function getBaudrateSP(speed: CanBitrate, index: number) {
     props.vendor == 'toomoss' ||
     props.vendor == 'vector' ||
     props.vendor == 'candle' ||
-    props.vendor == 'cansub'
+    props.vendor == 'cansub' ||
+    props.vendor == 'mycan'
   ) {
     let f_clock = Number(speed.clock || 80) * 1000000
     if (index == 1) {
@@ -1375,6 +1429,74 @@ watch(
   }
 )
 
+const MYCAN_CLOCK_HZ = 120_000_000
+const MYCAN_NOMINAL_LIMITS = { preScaler: 512, tseg1: 256, tseg2: 128 }
+const MYCAN_DATA_LIMITS = { preScaler: 32, tseg1: 32, tseg2: 16 }
+
+function autoPickMycanTiming(freq: number, isFd: boolean) {
+  if (!Number.isFinite(freq) || freq <= 0) return null
+  const limits = isFd ? MYCAN_DATA_LIMITS : MYCAN_NOMINAL_LIMITS
+  const results: { t1: number; t2: number; sp: number; sjw: number; presc: number }[] = []
+  for (let presc = 1; presc <= limits.preScaler; presc++) {
+    if (MYCAN_CLOCK_HZ % presc !== 0) continue
+    const totalTq = MYCAN_CLOCK_HZ / (presc * freq)
+    if (!Number.isInteger(totalTq)) continue
+    for (let t1 = 2; t1 <= limits.tseg1 && t1 <= totalTq - 2; t1++) {
+      const t2 = totalTq - t1 - 1
+      if (t2 < 1 || t2 > limits.tseg2) continue
+      if (t1 < t2) continue
+      results.push({
+        t1,
+        t2,
+        sp: Math.round(((t1 + 1) / (t1 + t2 + 1)) * 10000) / 100,
+        sjw: 1,
+        presc
+      })
+    }
+  }
+  if (!results.length) return null
+  const inRange = results.filter((r) => r.sp >= 75 && r.sp <= 85)
+  const pool = inRange.length > 0 ? inRange : results
+  let best = pool[0]
+  for (const r of pool) {
+    if (Math.abs(r.sp - 80) < Math.abs(best.sp - 80)) best = r
+  }
+  return best
+}
+
+let mycanAutoSync = false
+function applyMycanTiming(row: CanBitrate, isFd: boolean) {
+  const best = autoPickMycanTiming(Number(row.freq), isFd)
+  if (!best) return
+  row.timeSeg1 = best.t1
+  row.timeSeg2 = best.t2
+  row.sjw = best.sjw
+  row.preScaler = best.presc
+}
+
+watch(
+  () => data.value.bitrate.freq,
+  () => {
+    if (!mycanAutoSync || props.vendor !== 'mycan') return
+    applyMycanTiming(data.value.bitrate, false)
+    nextTick(() => {
+      ruleFormRef.value?.validateField('bitrate')
+      if (data.value.canfd) ruleFormRef.value?.validateField('bitratefd')
+    })
+  }
+)
+
+watch(
+  () => data.value.bitratefd?.freq,
+  () => {
+    if (!mycanAutoSync || props.vendor !== 'mycan' || !data.value.bitratefd) return
+    applyMycanTiming(data.value.bitratefd, true)
+    nextTick(() => {
+      if (data.value.canfd) ruleFormRef.value?.validateField('bitratefd')
+    })
+  }
+)
+
 async function getDevice() {
   if (deviceLoading.value) return
   deviceLoading.value = true
@@ -1449,7 +1571,8 @@ const bitrateCheck = (rule: any, value: any, callback: any) => {
     props.vendor == 'kvaser' ||
     props.vendor == 'toomoss' ||
     props.vendor == 'candle' ||
-    props.vendor == 'cansub'
+    props.vendor == 'cansub' ||
+    props.vendor == 'mycan'
   ) {
     if (data.value.bitrate.clock == undefined) {
       callback(new Error(i18next.t('uds.hardware.canNode.validation.selectClock')))
@@ -1579,7 +1702,8 @@ const bitrateCheck = (rule: any, value: any, callback: any) => {
       props.vendor == 'toomoss' ||
       props.vendor == 'peak' ||
       props.vendor == 'candle' ||
-      props.vendor == 'cansub'
+      props.vendor == 'cansub' ||
+      props.vendor == 'mycan'
     ) {
       const calcFreq =
         (Number(data.value.bitrate.clock || 40) * 1000000) /
@@ -1753,6 +1877,7 @@ onMounted(() => {
       { deep: true }
     )
     nominalSyncHold = false
+    mycanAutoSync = true
   })
 })
 onUnmounted(() => {

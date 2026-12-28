@@ -1,0 +1,153 @@
+import { describe, expect, it, vi } from 'vitest'
+
+vi.mock('../../src/main/docan/build/Release/can_timer.node', () => ({ default: {} }))
+vi.mock('../../src/main/log', () => ({
+  CanLOG: class {
+    canBase(): void {}
+    error(): void {}
+    close(): void {}
+  }
+}))
+
+import type { CanBaseInfo, CanBitrate, CanDevice, CanMsgType } from '../../src/main/share/can'
+import { CAN_ERROR_ID, CAN_ID_TYPE, CanError } from '../../src/main/share/can'
+import { MYCAN_CAN } from '../../src/main/docan/mycan'
+
+const runHardware = process.platform === 'win32' && process.env.MYCAN_HW === '1'
+
+const nominal = (): CanBitrate => ({
+  sjw: 1,
+  timeSeg1: 15,
+  timeSeg2: 4,
+  preScaler: 12,
+  freq: 500000,
+  clock: '120'
+})
+
+const dataPhase = (): CanBitrate => ({
+  sjw: 1,
+  timeSeg1: 11,
+  timeSeg2: 3,
+  preScaler: 4,
+  freq: 2000000,
+  clock: '120'
+})
+
+function makeInfo(name: string, dev: CanDevice, canfd: boolean, silent = false): CanBaseInfo {
+  return {
+    id: name,
+    name,
+    handle: dev.handle,
+    vendor: 'mycan',
+    canfd,
+    silent,
+    bitrate: nominal(),
+    bitratefd: canfd ? dataPhase() : undefined
+  }
+}
+
+const CLASSIC: CanMsgType = {
+  idType: CAN_ID_TYPE.STANDARD,
+  brs: false,
+  canfd: false,
+  remote: false
+}
+
+const FD: CanMsgType = {
+  idType: CAN_ID_TYPE.STANDARD,
+  brs: true,
+  canfd: true,
+  remote: false
+}
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
+describe.skipIf(!runHardware)('MYCAN hardware via native addon', () => {
+  it('exchanges classic and CAN FD frames between CH0 and CH1', async () => {
+    const devices = await MYCAN_CAN.getValidDevices()
+    expect(devices.length).toBeGreaterThanOrEqual(2)
+    const ch0 = devices.find((d) => String(d.handle).endsWith('|0'))
+    const ch1 = devices.find(
+      (d) => String(d.handle).endsWith('|1') && d.serialNumber === ch0?.serialNumber
+    )
+    expect(ch0).toBeTruthy()
+    expect(ch1).toBeTruthy()
+
+    let a: MYCAN_CAN | undefined
+    let b: MYCAN_CAN | undefined
+    try {
+      a = new MYCAN_CAN(makeInfo('MYCAN_CH0', ch0!, false))
+      b = new MYCAN_CAN(makeInfo('MYCAN_CH1', ch1!, false))
+      await Promise.all([a.ready, b.ready])
+      const baseA = await a.getStatus()
+      const baseB = await b.getStatus()
+
+      const classicData = Buffer.from([1, 2, 3, 4, 5, 6, 7, 8])
+      const rxPromise = b.readBase(0x123, CLASSIC, 2000)
+      const txTs = await a.writeBase(0x123, CLASSIC, classicData)
+      const rx = await rxPromise
+      expect(rx.data.equals(classicData)).toBe(true)
+      expect(txTs).toBeGreaterThanOrEqual(0)
+
+      const extType: CanMsgType = { ...CLASSIC, idType: CAN_ID_TYPE.EXTENDED }
+      const rxExtPromise = a.readBase(0x18daf560, extType, 2000)
+      await b.writeBase(0x18daf560, extType, Buffer.from([0xaa, 0xbb]))
+      const rxExt = await rxExtPromise
+      expect(rxExt.data.equals(Buffer.from([0xaa, 0xbb]))).toBe(true)
+
+      const stA = await a.getStatus()
+      const stB = await b.getStatus()
+      expect(stA.txErrs - baseA.txErrs).toBe(0)
+      expect(stA.rxOvfs - baseA.rxOvfs).toBe(0)
+      expect(stB.txErrs - baseB.txErrs).toBe(0)
+      expect(stB.rxOvfs - baseB.rxOvfs).toBe(0)
+      expect(stA.txMsgs).toBeGreaterThan(baseA.txMsgs)
+
+      a.close()
+      b.close()
+      a = undefined
+      b = undefined
+      await sleep(200)
+
+      a = new MYCAN_CAN(makeInfo('MYCAN_CH0_FD', ch0!, true))
+      b = new MYCAN_CAN(makeInfo('MYCAN_CH1_FD', ch1!, true))
+      await Promise.all([a.ready, b.ready])
+      const baseFd = await a.getStatus()
+
+      const fd64 = Buffer.from(Array.from({ length: 64 }, (_, i) => i))
+      const rxFdPromise = b.readBase(0x321, FD, 2000)
+      await a.writeBase(0x321, FD, fd64)
+      const rxFd = await rxFdPromise
+      expect(rxFd.data.equals(fd64)).toBe(true)
+
+      const fd12 = Buffer.from([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12])
+      const rxShortPromise = a.readBase(0x456, FD, 2000)
+      await b.writeBase(0x456, FD, fd12)
+      const rxShort = await rxShortPromise
+      expect(rxShort.data.equals(fd12)).toBe(true)
+
+      const stFd = await a.getStatus()
+      expect(stFd.txErrs - baseFd.txErrs).toBe(0)
+      expect(stFd.rxOvfs - baseFd.rxOvfs).toBe(0)
+
+      a.close()
+      b.close()
+      a = undefined
+      b = undefined
+      await sleep(200)
+
+      // Listen-only channel starts normally but rejects local transmission.
+      a = new MYCAN_CAN(makeInfo('MYCAN_CH0_LISTEN', ch0!, false, true))
+      await a.ready
+      await expect(a.writeBase(0x111, CLASSIC, Buffer.from([1]))).rejects.toBeInstanceOf(CanError)
+      try {
+        await a.writeBase(0x111, CLASSIC, Buffer.from([1]))
+      } catch (err) {
+        expect((err as CanError).errorId).toBe(CAN_ERROR_ID.CAN_DRIVER_SILENT)
+      }
+    } finally {
+      a?.close()
+      b?.close()
+    }
+  }, 25000)
+})

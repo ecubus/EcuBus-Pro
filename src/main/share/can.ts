@@ -214,6 +214,7 @@ export type CanVendor =
   | 'candle'
   | 'renode'
   | 'cansub'
+  | 'mycan'
 
 export const RENODE_DEFAULT_HOST = '127.0.0.1'
 export const RENODE_DEFAULT_PORT = 1234

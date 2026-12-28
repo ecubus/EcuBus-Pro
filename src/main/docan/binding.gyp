@@ -368,5 +368,63 @@
             }]
         ]
     },
+    {
+        'target_name': 'mycan',
+        'conditions': [
+            ['OS=="win"', {
+                'include_dirs': [
+                    './mycan/api',
+                    "<!@(node -p \"require('node-addon-api').include\")"
+                ],
+                'configurations': { },
+                'defines': [
+                    'MYCAN_STATIC',
+                    '_WIN32_WINNT=0x0601',
+                    'WIN32_LEAN_AND_MEAN',
+                    'NOMINMAX'
+                ],
+                'sources': [
+                    './mycan/native/mycan_addon.cxx',
+                    './mycan/api/mycan.c'
+                ],
+                'libraries': [
+                    'winusb.lib',
+                    'setupapi.lib'
+                ],
+                'msvs_settings': {
+                    'VCCLCompilerTool': {
+                        'ExceptionHandling': 1
+                    }
+                },
+                'link_settings': {
+                    'libraries': [
+                        'winusb.lib',
+                        'setupapi.lib'
+                    ]
+                }
+            },'OS=="linux"', {
+                'include_dirs': [
+                    "<!@(node -p \"require('node-addon-api').include\")"
+                ],
+                'dependencies': ["<!(node -p \"require('node-addon-api').gyp\")"],
+                'cflags!': [ '-fno-exceptions' ],
+                'cflags_cc!': [ '-fno-exceptions' ],
+                'sources': [ './fake_linux.cxx' ],
+                'cflags': [ '-fexceptions' ],
+                'cflags_cc': [ '-fexceptions' ]
+            },'OS=="mac"', {
+                'include_dirs': [
+                    "<!@(node -p \"require('node-addon-api').include\")"
+                ],
+                'dependencies': ["<!(node -p \"require('node-addon-api').gyp\")"],
+                'cflags!': [ '-fno-exceptions' ],
+                'cflags_cc!': [ '-fno-exceptions' ],
+                'sources': [ './fake_mac.cxx' ],
+                'xcode_settings': {
+                    'GCC_ENABLE_CPP_EXCEPTIONS': 'YES'
+                }
+            }]
+        ]
+    },
     ]
 }

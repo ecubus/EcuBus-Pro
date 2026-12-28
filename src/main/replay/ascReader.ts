@@ -1,4 +1,6 @@
-import { ReplayCanFrame, ReplayReader } from '.'
+import type { ReplayReader } from '.'
+import type { ReplayCanFrame, ReplayFrame, ReplayLinFrame } from '../share/replay'
+import { LinChecksumType, LinDirection, type LinMsg } from '../share/lin'
 import fs from 'fs'
 import { Transform, TransformCallback } from 'stream'
 import { CAN_ID_TYPE } from '../share/can'
@@ -91,7 +93,7 @@ function errorFrame(channel: number, ts: number, dir: 'IN' | 'OUT'): ReplayCanFr
 }
 
 /**
- * Transform stream: Buffer (file chunks) -> ReplayCanFrame (objectMode).
+ * Transform stream: Buffer (file chunks) -> ReplayFrame (objectMode).
  * Applies time-based backpressure and tracks progress by bytes *parsed per line*,
  * so progress follows actual replay instead of raw file read speed.
  */
@@ -107,7 +109,7 @@ export class AscTransform extends Transform {
   measurementStartTimeMs = 0
   /** Classic CAN records with a symbolic name but no usable numeric ID. */
   skippedSymbolicFrames = 0
-  /** The file base applies to classic CAN identifiers and data bytes only. */
+  /** Classic CAN and LIN use the file base. CAN FD fields have fixed bases. */
   private base: 10 | 16 = 16
   /** `timestamps relative`: each timestamp is relative to the preceding event */
   private relative = false
@@ -139,7 +141,7 @@ export class AscTransform extends Transform {
     this.startTime += ms
   }
 
-  private async applyTimeBackpressure(frame: ReplayCanFrame): Promise<void> {
+  private async applyTimeBackpressure(frame: ReplayFrame): Promise<void> {
     if (this.speedFactor <= 0) return
     if (this.firstFrameTs < 0) {
       this.firstFrameTs = frame.ts
@@ -158,7 +160,7 @@ export class AscTransform extends Transform {
   /**
    * Apply time backpressure, then push frame.
    */
-  private async pushFrame(frame: ReplayCanFrame): Promise<void> {
+  private async pushFrame(frame: ReplayFrame): Promise<void> {
     await this.applyTimeBackpressure(frame)
     this.push(frame)
   }
@@ -206,7 +208,7 @@ export class AscTransform extends Transform {
     return this.lastTs
   }
 
-  private parseLine(line: string): ReplayCanFrame | null {
+  private parseLine(line: string): ReplayFrame | null {
     const trimmed = line.trim()
     if (!trimmed) {
       return null
@@ -234,6 +236,9 @@ export class AscTransform extends Transform {
     if (tokens[1] === 'CANFD') {
       return this.parseCanFdLine(tokens, ts, trimmed)
     }
+    if (/^L(i|\d+)$/i.test(tokens[1] ?? '')) {
+      return this.parseLinLine(tokens, ts, trimmed)
+    }
     if (!/^\d+$/.test(tokens[1] ?? '')) {
       return null
     }
@@ -245,6 +250,59 @@ export class AscTransform extends Transform {
       return this.parseCanLine(tokens, channel, ts, trimmed)
     }
     return null
+  }
+
+  /** Logger uses Li for the first LIN channel and L2, L3, ... for the rest. */
+  private parseLinLine(tokens: string[], ts: number, line: string): ReplayLinFrame | null {
+    const channel = tokens[1].toLowerCase() === 'li' ? 1 : Number(tokens[1].slice(1))
+    if (!Number.isSafeInteger(channel) || channel < 1) return null
+    const frame = { bus: 'lin' as const, ts, channel }
+    // Keep event/error fields verbatim, but use the normalized timestamp on export.
+    const body = line.slice(tokens[0].length).trimStart()
+    if (tokens[2] === 'SleepModeEvent') {
+      const msg = /entering sleep mode/i.test(body)
+        ? 'busSleep'
+        : /waking up/i.test(body)
+          ? 'busWakeUp'
+          : undefined
+      return msg ? { ...frame, method: 'linEvent', msg, body } : null
+    }
+    if (tokens[2] === 'SyncError') {
+      return { ...frame, method: 'linError', msg: 'Sync error', body }
+    }
+    const receiveError = /RcvError:\s*(.*?)\s+StateReason\s*=/i.exec(body)
+    if (tokens[2] === 'RcvError:' && receiveError) {
+      return { ...frame, method: 'linError', msg: receiveError[1], body }
+    }
+
+    const id = this.parseId(tokens[2] ?? '', this.base)
+    if (!id || id.extended || id.id > 0x3f) return null
+    const csm = /\bCSM\s*=\s*(classic|enhanced)\b/i.exec(body)?.[1].toLowerCase()
+    const classic = csm ? csm === 'classic' : id.id === 0x3c || id.id === 0x3d
+    const message: LinMsg = {
+      frameId: id.id,
+      checksumType: classic ? LinChecksumType.CLASSIC : LinChecksumType.ENHANCED,
+      direction: LinDirection.RECV,
+      data: Buffer.alloc(0)
+    }
+    if (tokens[3] === 'TransmErr') {
+      return { ...frame, method: 'linError', msg: 'No response', message, body }
+    }
+    if (tokens[4] === 'RcvError:' && receiveError) {
+      return { ...frame, method: 'linError', msg: receiveError[1], message, body }
+    }
+    const checksumError = tokens[3] === 'CSErr'
+    const dirIndex = checksumError ? 4 : 3
+    if (!isDir(tokens[dirIndex])) return null
+    const dlc = tokens[dirIndex + 1]
+    if (!/^[0-8]$/.test(dlc)) throw new Error(`Invalid ASC line: ${line}`)
+    message.direction = tokens[dirIndex] === 'Tx' ? LinDirection.SEND : LinDirection.RECV
+    message.data = this.parseData(tokens, dirIndex + 2, Number(dlc), this.base, line)
+    const checksum = /\bchecksum\s*=\s*(\S+)/i.exec(body)
+    if (checksum) message.checksum = this.parseByte(checksum[1], this.base, line)
+    return checksumError
+      ? { ...frame, method: 'linError', msg: 'Checksum error', message, body }
+      : { ...frame, method: 'linBase', message }
   }
 
   private parseId(text: string, base: 10 | 16): { id: number; extended: boolean } | null {
@@ -262,6 +320,14 @@ export class AscTransform extends Transform {
     return parseInt(text, 16)
   }
 
+  private parseByte(text: string, base: 10 | 16, line: string): number {
+    const valid = base === 16 ? /^[0-9a-f]{1,2}$/i : /^\d{1,3}$/
+    if (!valid.test(text)) throw new Error(`Invalid ASC line: ${line}`)
+    const value = parseInt(text, base)
+    if (value > 0xff) throw new Error(`Invalid ASC line: ${line}`)
+    return value
+  }
+
   private parseData(
     tokens: string[],
     start: number,
@@ -269,14 +335,9 @@ export class AscTransform extends Transform {
     base: 10 | 16,
     line: string
   ): Buffer {
-    const valid = base === 16 ? /^[0-9a-f]{1,2}$/i : /^\d{1,3}$/
     const data = Buffer.alloc(count)
     for (let i = 0; i < count; i++) {
-      const text = tokens[start + i]
-      if (!valid.test(text)) throw new Error(`Invalid ASC line: ${line}`)
-      const value = parseInt(text, base)
-      if (value > 0xff) throw new Error(`Invalid ASC line: ${line}`)
-      data[i] = value
+      data[i] = this.parseByte(tokens[start + i], base, line)
     }
     return data
   }
@@ -414,7 +475,7 @@ export class AscReader implements ReplayReader {
   private _closed = false
   private readStream: fs.ReadStream | null = null
   private transform: AscTransform | null = null
-  private frameIterator: AsyncIterator<ReplayCanFrame> | null = null
+  private frameIterator: AsyncIterator<ReplayFrame> | null = null
 
   private _paused = false
   private pauseStartTime = 0
@@ -469,12 +530,12 @@ export class AscReader implements ReplayReader {
     }
   }
 
-  async readFrame(): Promise<ReplayCanFrame | null> {
+  async readFrame(): Promise<ReplayFrame | null> {
     if (this._closed || !this.frameIterator) {
       return null
     }
 
-    let result: IteratorResult<ReplayCanFrame>
+    let result: IteratorResult<ReplayFrame>
     try {
       result = await this.frameIterator.next()
     } catch (err) {
@@ -489,7 +550,7 @@ export class AscReader implements ReplayReader {
       }
       return null
     }
-    return result.value as ReplayCanFrame
+    return result.value
   }
 
   getProgress(): { current: number; total: number; percent: number } {

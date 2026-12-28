@@ -355,7 +355,11 @@
             </table>
           </template>
           <div v-else class="detail-no-signals">
-            {{ detailInfo.msgName ? 'No signals' : 'No DBC mapping for this channel' }}
+            {{
+              selectedRowData?.method === 'canBase' && !detailInfo.msgName
+                ? 'No DBC mapping for this channel'
+                : 'No signals'
+            }}
           </div>
         </div>
       </div>
@@ -452,6 +456,7 @@ import ExcelJS from 'exceljs'
 import { ServiceItem, Sequence, getTxPduStr, getTxPdu } from 'nodeCan/uds'
 import { useDataStore } from '@r/stores/data'
 import { LinDirection, LinMsg, LinSignal } from 'nodeCan/lin'
+import type { ReplayFrame } from 'nodeCan/replay'
 import {
   ASC_END,
   ASC_EOL,
@@ -986,33 +991,34 @@ function logDisplay({ values }: { values: LogItem[] }) {
         name: val.message.data.name
       })
     } else if (val.message.method == 'linBase') {
+      const lin = val.message.data
       insertData({
         method: val.message.method,
-        dir: val.message.data.direction == LinDirection.SEND ? 'Tx' : 'Rx',
-        data: data2str(val.message.data.data),
-        ts: val.message.data.ts!,
-        id: '0x' + val.message.data.frameId.toString(16),
-        len: val.message.data.data.length,
+        dir: lin.direction == LinDirection.SEND ? 'Tx' : 'Rx',
+        data: data2str(lin.data),
+        ts: lin.originalTs ?? lin.ts!,
+        absTimeStr: lin.absTimeStr,
+        id: '0x' + lin.frameId.toString(16),
+        len: lin.data.length,
         device: val.label,
         channel: val.instance,
         deviceId: val.message.deviceId,
         raw: {
-          frameId: val.message.data.frameId,
-          data: val.message.data.data,
-          direction: val.message.data.direction,
-          checksumType: val.message.data.checksumType
+          frameId: lin.frameId,
+          data: lin.data,
+          direction: lin.direction,
+          checksumType: lin.checksumType,
+          checksum: lin.checksum
         },
-        msgType: `LIN ${val.message.data.checksumType}`,
-        dlc: val.message.data.data.length,
-        name: val.message.data.name,
-        children: Object.entries(val.message.data.signals || {}).map(
-          ([name, signal]: [string, LinSignal]) => {
-            return {
-              name: name,
-              data: `PHY:${signal.physValueEnum ? signal.physValueEnum : signal.physValue} RAW:${signal.value}`
-            }
+        msgType: `LIN ${lin.checksumType}`,
+        dlc: lin.data.length,
+        name: lin.name,
+        children: Object.entries(lin.signals || {}).map(([name, signal]: [string, LinSignal]) => {
+          return {
+            name: name,
+            data: `PHY:${signal.physValueEnum ? signal.physValueEnum : signal.physValue} RAW:${signal.value}`
           }
-        )
+        })
       })
     } else if (val.message.method == 'serialBase') {
       insertData({
@@ -1384,7 +1390,10 @@ function str2data(hex: string): number[] {
 
 function decodeSelectedRow(row: LogData) {
   selectedRowData.value = row
-  const dataBytes = str2data(row.data)
+  // LIN error/event rows show a description in the data column, not hex bytes.
+  const isLin = row.method.startsWith('lin')
+  const lin = row.raw && 'frameId' in row.raw ? row.raw : undefined
+  const dataBytes = isLin ? Array.from(lin?.data ?? []) : str2data(row.data)
   const fields: { label: string; value: string }[] = [
     { label: '#', value: String(row.seqIndex ?? '') },
     { label: 'Time(s)', value: (row.ts / 1000000).toFixed(6) },
@@ -1396,6 +1405,11 @@ function decodeSelectedRow(row: LogData) {
     { label: 'Length', value: String(row.len ?? dataBytes.length) },
     { label: 'Type', value: row.msgType }
   ]
+  if (lin?.checksumType) fields.push({ label: 'CSM', value: lin.checksumType })
+  if (lin?.checksum != null) {
+    fields.push({ label: 'Checksum', value: '0x' + lin.checksum.toString(16).padStart(2, '0') })
+  }
+  if (isLin && row.method !== 'linBase') fields.push({ label: 'Message', value: row.data })
   if (row.absTimeStr) {
     fields.push({ label: 'UTC Time', value: row.absTimeStr })
   }
@@ -1802,17 +1816,6 @@ function buildChannelDbcMap(): Map<number, { dbKey: string; db: any; deviceName:
   return map
 }
 
-type ParsedFrame = {
-  channel: number
-  ts: number
-  id: number
-  dir: string
-  msgType: { idType: string; brs: boolean; canfd: boolean; remote: boolean; esi?: boolean }
-  dlc?: number
-  data: number[]
-  isError?: boolean
-}
-
 let channelDbcMapCache: Map<number, { dbKey: string; db: any; deviceName: string }> | null = null
 // Pre-built message name lookup: channel -> (msgKey -> messageName)
 let channelMsgNameCache: Map<number, Map<string, string>> | null = null
@@ -1855,7 +1858,7 @@ function formatAbsTime(tsUs: number): string {
 }
 
 function framesToLogData(
-  frames: ParsedFrame[],
+  frames: ReplayFrame[],
   indexOffset: number,
   prevLastTs: number
 ): LogData[] {
@@ -1867,10 +1870,40 @@ function framesToLogData(
 
   for (let i = 0; i < frames.length; i++) {
     const frame = frames[i]
+    const seqIndex = indexOffset + i + 1
+    const deltaTs = prevLastTs >= 0 ? frame.ts - prevLastTs : undefined
+    prevLastTs = frame.ts
+
+    if (frame.bus === 'lin') {
+      // CAN and LIN may share a channel number. DBC mappings apply only to CAN.
+      const channel = `L${frame.channel}`
+      const message = frame.method === 'linEvent' ? undefined : frame.message
+      const id = message ? '0x' + message.frameId.toString(16) : frame.method
+      const warning = frame.method === 'linError' && (message?.isEvent || message?.frameId === 0x3d)
+      result.push({
+        method: warning ? 'linWarning' : frame.method,
+        dir: message ? (message.direction === LinDirection.SEND ? 'Tx' : 'Rx') : '--',
+        data: frame.method === 'linBase' ? data2str(frame.message.data) : frame.msg,
+        ts: frame.ts,
+        id,
+        dlc: message?.data.length,
+        len: message?.data.length ?? 0,
+        device: channel,
+        channel,
+        msgType:
+          frame.method === 'linBase'
+            ? `LIN ${frame.message.checksumType}`
+            : i18next.t(`uds.trace.messageTypes.${frame.method}`),
+        raw: message,
+        seqIndex,
+        deltaTs,
+        absTimeStr: formatAbsTime(frame.ts),
+        key: `${seqIndex}-${channel}-${id}`
+      })
+      addToIdList(id)
+      continue
+    }
     if (frame.isError) {
-      const errorIndex = indexOffset + i + 1
-      const errorDeltaTs = prevLastTs >= 0 ? frame.ts - prevLastTs : undefined
-      prevLastTs = frame.ts
       result.push({
         method: 'canError',
         data: '',
@@ -1880,22 +1913,15 @@ function framesToLogData(
         device: channelDbcMapCache.get(frame.channel)?.deviceName || `CH${frame.channel}`,
         channel: `CH${frame.channel}`,
         msgType: i18next.t('uds.trace.messageTypes.canError'),
-        seqIndex: errorIndex,
-        deltaTs: errorDeltaTs,
+        seqIndex,
+        deltaTs,
         absTimeStr: formatAbsTime(frame.ts),
-        key: `${errorIndex}-CH${frame.channel}-canError`
+        key: `${seqIndex}-CH${frame.channel}-canError`
       })
       continue
     }
 
-    const msgType: CanMsgType = {
-      idType: frame.msgType.idType as CAN_ID_TYPE,
-      brs: frame.msgType.brs,
-      esi: frame.msgType.esi,
-      canfd: frame.msgType.canfd,
-      remote: frame.msgType.remote
-    }
-    const dataArr = new Uint8Array(frame.data)
+    const { msgType, data: dataArr } = frame
     let name: string | undefined
 
     const chDbc = channelDbcMapCache.get(frame.channel)
@@ -1908,9 +1934,6 @@ function framesToLogData(
     const deviceName = chDbc?.deviceName || `CH${frame.channel}`
 
     const idStr = '0x' + frame.id.toString(16)
-    const globalIndex = indexOffset + i + 1
-    const deltaTs = prevLastTs >= 0 ? frame.ts - prevLastTs : undefined
-    prevLastTs = frame.ts
     result.push({
       method: 'canBase',
       dir: frame.dir === 'OUT' ? 'Tx' : 'Rx',
@@ -1923,10 +1946,10 @@ function framesToLogData(
       channel: `CH${frame.channel}`,
       msgType: CanMsgType2Str(msgType),
       name,
-      seqIndex: globalIndex,
+      seqIndex,
       deltaTs,
       absTimeStr: formatAbsTime(frame.ts),
-      key: `${globalIndex}-CH${frame.channel}-${idStr}`
+      key: `${seqIndex}-CH${frame.channel}-${idStr}`
     })
     addToIdList(idStr)
   }
@@ -1962,7 +1985,7 @@ async function loadTraceFilePage(page: number) {
     )
     if (traceFileSessionId.value !== sessionId) return
     const { frames, prevLastTs } = result as {
-      frames: ParsedFrame[]
+      frames: ReplayFrame[]
       totalFrames: number
       prevLastTs: number
     }
@@ -2039,18 +2062,25 @@ async function onDrop(e: DragEvent) {
       await window.electron.ipcRenderer.invoke('ipc-trace-file-close', openResult.sessionId)
       return
     }
-    const { sessionId, totalFrames, channels, measurementStartTimeMs, skippedSymbolicFrames } =
-      openResult as {
-        sessionId: string
-        totalFrames: number
-        channels: number[]
-        measurementStartTimeMs: number
-        skippedSymbolicFrames: number
-      }
+    const {
+      sessionId,
+      totalFrames,
+      channels,
+      linChannels = [],
+      measurementStartTimeMs,
+      skippedSymbolicFrames
+    } = openResult as {
+      sessionId: string
+      totalFrames: number
+      channels: number[]
+      linChannels: number[]
+      measurementStartTimeMs: number
+      skippedSymbolicFrames: number
+    }
 
     traceFileSessionId.value = sessionId
     traceFileTotalFrames.value = totalFrames
-    traceFileChannelCount.value = channels.length
+    traceFileChannelCount.value = channels.length + linChannels.length
     traceFileMeasurementStartMs.value = measurementStartTimeMs
     traceFileCurrentPage.value = 0
     traceFileJumpPage.value = 1
@@ -2078,7 +2108,7 @@ async function onDrop(e: DragEvent) {
       )
       if (traceFileSessionId.value !== sessionId) return
       const { frames: firstFrames, prevLastTs: firstPrevLastTs } = pageResult as {
-        frames: ParsedFrame[]
+        frames: ReplayFrame[]
         totalFrames: number
         prevLastTs: number
       }
@@ -2090,7 +2120,7 @@ async function onDrop(e: DragEvent) {
 
       const summary = i18next.t('uds.trace.messages.parseComplete', {
         count: totalFrames,
-        channels: channels.length
+        channels: traceFileChannelCount.value
       })
       if (skippedSymbolicFrames) {
         const warning = i18next.t('uds.trace.messages.skippedSymbolicFrames', {

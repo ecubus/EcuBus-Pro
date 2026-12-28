@@ -1,7 +1,7 @@
 import fs from 'fs/promises'
 import os from 'os'
 import path from 'path'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, assert, beforeAll, describe, expect, it } from 'vitest'
 import { AscReader, parseAscDate } from '../../src/main/replay/ascReader'
 import type { ReplayCanFrame } from '../../src/main/replay/index'
 import { CAN_ID_TYPE } from '../../src/main/share/can'
@@ -36,6 +36,7 @@ async function readAsc(lines: string[], header = 'base hex timestamps absolute')
   try {
     let frame = await reader.readFrame()
     while (frame) {
+      assert(frame.bus !== 'lin', 'Expected a CAN frame')
       frames.push(frame)
       frame = await reader.readFrame()
     }

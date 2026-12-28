@@ -73,6 +73,22 @@ function createCanMessage(id: number, overrides: Partial<CanMessage> = {}): CanM
   }
 }
 
+async function readAscFrames(filePath: string) {
+  const reader = new AscReader(filePath, 0)
+  reader.init()
+  try {
+    const frames = []
+    let frame = await reader.readFrame()
+    while (frame) {
+      frames.push(frame)
+      frame = await reader.readFrame()
+    }
+    return frames
+  } finally {
+    reader.close()
+  }
+}
+
 describe('NodeClass.logApi (worker ASC/BLF recording)', () => {
   afterEach(() => {
     vi.restoreAllMocks()
@@ -194,17 +210,21 @@ describe('NodeClass.logApi (worker ASC/BLF recording)', () => {
       expect(ascContent).toContain('L3 12 Tx 2 aa bb')
       expect(ascContent).toContain('SleepModeEvent')
 
-      const ascReader = new AscReader(tc2.path, 0)
-      ascReader.init()
-      const ascCanFrames = []
-      let af = await ascReader.readFrame()
-      while (af) {
-        ascCanFrames.push(af)
-        af = await ascReader.readFrame()
-      }
-      ascReader.close()
-      expect(ascCanFrames.map((item) => [item.channel, item.id, item.dir])).toEqual([
-        [2, 0x222, 'OUT']
+      expect(await readAscFrames(tc2.path)).toMatchObject([
+        { channel: 2, id: 0x222, dir: 'OUT', ts: 5000 },
+        {
+          bus: 'lin',
+          channel: 3,
+          ts: 6000,
+          method: 'linBase',
+          message: {
+            frameId: 0x12,
+            direction: LinDirection.SEND,
+            checksumType: LinChecksumType.ENHANCED,
+            data: Buffer.from([0xaa, 0xbb])
+          }
+        },
+        { bus: 'lin', channel: 3, ts: 7000, method: 'linEvent', msg: 'busSleep' }
       ])
 
       // --- Test case 3: ASC with only lin: true excludes CAN frames and keeps all LIN traffic ---
@@ -228,6 +248,21 @@ describe('NodeClass.logApi (worker ASC/BLF recording)', () => {
       expect(linOnlyContent).not.toMatch(/\b555\s/)
       expect(linOnlyContent).toContain('L3 15 Rx 2 11 22')
       expect(linOnlyContent).toContain('SleepModeEvent')
+      expect(await readAscFrames(tc3.path)).toMatchObject([
+        {
+          bus: 'lin',
+          channel: 3,
+          ts: 9000,
+          method: 'linBase',
+          message: {
+            frameId: 0x15,
+            direction: LinDirection.RECV,
+            checksumType: LinChecksumType.CLASSIC,
+            data: Buffer.from([0x11, 0x22])
+          }
+        },
+        { bus: 'lin', channel: 3, ts: 9500, method: 'linEvent', msg: 'busWakeUp' }
+      ])
     } finally {
       node.close()
       can1.close()
@@ -631,24 +666,16 @@ ${testSentinelFooterJs}
         return ids
       }
 
-      const readAscIds = async (filePath: string) => {
-        const reader = new AscReader(filePath, 0)
-        reader.init()
-        const ids: number[] = []
-        let frame = await reader.readFrame()
-        while (frame) {
-          ids.push(frame.id)
-          frame = await reader.readFrame()
-        }
-        reader.close()
-        return ids
-      }
-
       expect(await readBlfIds(path.join(tempDir, 'logs', 'whole_file.blf'))).toEqual([
         0x101, 0x102, 0x201
       ])
-      expect(await readAscIds(path.join(tempDir, 'logs', 'suite_a.asc'))).toEqual([0x101, 0x102])
-      expect(await readAscIds(path.join(tempDir, 'logs', 'tc_a1.asc'))).toEqual([0x101])
+      expect(await readAscFrames(path.join(tempDir, 'logs', 'suite_a.asc'))).toMatchObject([
+        { id: 0x101 },
+        { id: 0x102 }
+      ])
+      expect(await readAscFrames(path.join(tempDir, 'logs', 'tc_a1.asc'))).toMatchObject([
+        { id: 0x101 }
+      ])
       expect(await readBlfIds(path.join(tempDir, 'logs', 'suite_b.blf'))).toEqual([0x201])
     } finally {
       discoveryNode.close()

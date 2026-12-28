@@ -162,6 +162,10 @@ export interface LinMsg<T = any> {
   isEvent?: boolean
   uuid?: string
   ts?: number
+  /** Original log timestamp in microseconds, before applying the replay offset. */
+  originalTs?: number
+  /** Absolute UTC display time when replaying with the original recording time. */
+  absTimeStr?: string
   /**
    * The children signals of the LIN message.
    * internal use

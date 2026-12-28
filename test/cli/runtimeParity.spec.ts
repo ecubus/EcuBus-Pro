@@ -519,6 +519,14 @@ ${testSentinelFooterJs}
           if (name === 'partial' || name === 'mixed') {
             expect(await reader.readFrame()).toMatchObject({ id: 0x123 })
           }
+          if (format === 'asc' && (name === 'events' || name === 'mixed')) {
+            expect(await reader.readFrame()).toMatchObject({
+              bus: 'lin',
+              method: 'linEvent',
+              msg: 'busSleep',
+              ts: 2000
+            })
+          }
           expect(await reader.readFrame()).toBeNull()
         } finally {
           reader.close()

@@ -1,12 +1,9 @@
 import path from 'path'
-import { CAN_ID_TYPE, CanMessage, getTsUs } from '../share/can'
+import { CAN_ID_TYPE, getTsUs } from '../share/can'
+import type { LinMsg } from '../share/lin'
+import type { ReplayCanFrame, ReplayFrame, ReplayLinFrame } from '../share/replay'
 import { ReplayLOG } from '../log'
-import type {
-  ReplayItem,
-  ReplayFileFormat,
-  ReplayChannelMap,
-  ReplayLogChannelScan
-} from 'src/preload/data'
+import type { ReplayItem, ReplayChannelMap, ReplayLogChannelScan } from 'src/preload/data'
 import { AscReader } from './ascReader'
 import { BlfReader } from './blfReader'
 import { DOIP } from '../doip'
@@ -17,25 +14,7 @@ import { PwmBase } from '../pwm'
 import { VSomeIP_Client } from '../vsomeip'
 import i18next from 'i18next'
 
-/**
- * Parsed CAN frame from replay file
- * Extends CanMessage with required ts and additional channel/isError fields
- */
-export type ReplayCanFrame = Omit<CanMessage, 'ts'> & {
-  /** Timestamp in microseconds (required for replay) */
-  ts: number
-  /** Channel number from log file */
-  channel: number
-  /** Is error frame */
-  isError?: boolean
-}
-
-/**
- * Sleep for specified milliseconds
- */
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms))
-}
+export type { ReplayCanFrame, ReplayFrame, ReplayLinFrame } from '../share/replay'
 
 /**
  * Reader interface for replay files
@@ -46,7 +25,7 @@ export interface ReplayReader {
    * Read next frame with time-based backpressure
    * The reader will delay based on frame timestamps to simulate real-time playback
    */
-  readFrame(): Promise<ReplayCanFrame | null>
+  readFrame(): Promise<ReplayFrame | null>
   getProgress(): { current: number; total: number; percent: number }
   /** Set playback speed factor (1.0 = normal, 2.0 = 2x, 0 = as fast as possible) */
   setSpeedFactor(factor: number): void
@@ -142,15 +121,18 @@ export class Replay {
   }
 
   /**
-   * Frames with no channelMap row are ignored. Warn once per missing channel so a
+   * Frames with no matching target are ignored. Warn once per missing channel so a
    * long log does not flood the system log, and count the drops for the summary.
    */
-  private noteUnmappedFrame(logChannel: number): void {
+  private noteUnmappedFrame(
+    logChannel: number,
+    reason: 'unmappedChannel' | 'noLinTarget' = 'unmappedChannel'
+  ): void {
     this.droppedUnmappedFrames++
     if (this.warnedMissingChannels.has(logChannel)) return
     this.warnedMissingChannels.add(logChannel)
     this.emitReplayWarning(
-      i18next.t('uds.network.replayConfig.messages.unmappedChannel', {
+      i18next.t(`uds.network.replayConfig.messages.${reason}`, {
         name: this.config.name,
         channel: logChannel,
         mapped: this.mappedChannelList()
@@ -173,26 +155,33 @@ export class Replay {
   }
 
   /**
-   * Get database info for a frame by CAN id. Uses cache to avoid repeated lookups.
+   * Get DBC or LDF information by frame ID. Uses cache to avoid repeated lookups.
    * Returns undefined if base has no database or frame id not found in database.
    */
   private getFrameDbInfo(
     databaseId: string,
-    frame: ReplayCanFrame
+    frame: ReplayCanFrame | LinMsg
   ): { database: string; name: string } | undefined {
-    const cacheKey = `${databaseId}|${frame.id}|${frame.msgType.idType}`
+    const cacheKey =
+      'frameId' in frame
+        ? `${databaseId}|${frame.frameId}|LIN`
+        : `${databaseId}|${frame.id}|${frame.msgType.idType}`
     const cached = this.frameDbInfoCache.get(cacheKey)
     if (cached !== undefined) {
       return cached ?? undefined
     }
-    const db = global.dataSet?.database?.can?.[databaseId]
-    if (!db) {
-      this.frameDbInfoCache.set(cacheKey, null)
-      return undefined
+    const db = global.dataSet?.database
+    let name: string | undefined
+    if ('frameId' in frame) {
+      const frames = db?.lin?.[databaseId]?.frames
+      name = frames && Object.values(frames).find((f) => f.id === frame.frameId)?.name
+    } else {
+      const isExtended = frame.msgType.idType === CAN_ID_TYPE.EXTENDED
+      name = db?.can?.[databaseId]?.messages.find(
+        (m) => m.id === frame.id && m.is_extended_frame === isExtended
+      )?.name
     }
-    const isExtended = frame.msgType.idType === CAN_ID_TYPE.EXTENDED
-    const msg = db.messages.find((m) => m.id === frame.id && m.is_extended_frame === isExtended)
-    const result = msg ? { database: databaseId, name: msg.name } : null
+    const result = name !== undefined ? { database: databaseId, name } : null
     this.frameDbInfoCache.set(cacheKey, result)
     return result ?? undefined
   }
@@ -255,7 +244,7 @@ export class Replay {
     }
   }
 
-  private processReplayFrame(frame: ReplayCanFrame): void {
+  private processReplayFrame(frame: ReplayFrame): void {
     if (this.reader) {
       const progress = this.reader.getProgress()
       const intPercent = Math.floor(progress.percent)
@@ -272,11 +261,16 @@ export class Replay {
     // Replay is offline only, including projects saved with the old online default.
     const ts = frame.ts + this.tsOffset
     const startMs = this.reader?.measurementStartTimeMs ?? 0
-    const useOriginalTime = !frame.isError && this.config.useOriginalTime !== false && startMs > 0
+    const isMessage = frame.bus === 'lin' ? frame.method === 'linBase' : !frame.isError
+    const useOriginalTime = isMessage && this.config.useOriginalTime !== false && startMs > 0
     const absTimeStr = useOriginalTime
       ? new Date(startMs + frame.ts / 1000).toISOString().slice(0, 23).replace('T', ' ')
       : undefined
 
+    if (frame.bus === 'lin') {
+      this.processLinFrame(frame, channelMap.deviceIds, ts, absTimeStr)
+      return
+    }
     for (const deviceId of channelMap.deviceIds) {
       const base = this.canBaseMap.get(deviceId)
       if (!base) continue
@@ -304,6 +298,41 @@ export class Replay {
       }
       base.log.canBase(message)
     }
+  }
+
+  private processLinFrame(
+    frame: ReplayLinFrame,
+    deviceIds: string[],
+    ts: number,
+    absTimeStr?: string
+  ): void {
+    let delivered = false
+    for (const deviceId of deviceIds) {
+      // A numeric channel can carry both CAN and LIN. Only notify matching LIN listeners.
+      const base = this.linBaseMap.get(deviceId)
+      if (!base) continue
+      delivered = true
+      if (frame.method === 'linEvent') {
+        base.log.sendEvent(frame.msg, ts)
+        continue
+      }
+      const message = frame.message && { ...frame.message, ts, device: base.info.name }
+      if (message && deviceIds.length > 1) message.data = Buffer.from(message.data)
+      if (frame.method === 'linError') {
+        base.log.error(ts, frame.msg, message)
+      } else if (message) {
+        if (absTimeStr) {
+          message.originalTs = frame.ts
+          message.absTimeStr = absTimeStr
+        }
+        if (base.info.database) {
+          const dbInfo = this.getFrameDbInfo(base.info.database, message)
+          if (dbInfo) Object.assign(message, dbInfo)
+        }
+        base.log.linBase(message)
+      }
+    }
+    if (!delivered) this.noteUnmappedFrame(frame.channel, 'noLinTarget')
   }
 
   private async handleStreamEnd(): Promise<void> {
@@ -408,7 +437,7 @@ export default Replay
 export const REPLAY_CHANNEL_SCAN_LIMIT = 4096
 
 /**
- * Collect distinct CAN log channels from the start of a replay file.
+ * Collect distinct CAN and LIN log channels from the start of a replay file.
  * Stops after `limit` frames so picking a large BLF does not read the whole log.
  */
 export async function scanReplayLogChannels(
@@ -419,28 +448,25 @@ export async function scanReplayLogChannels(
   const reader: ReplayReader =
     format === 'asc' ? new AscReader(filePath, 0) : new BlfReader(filePath, 0)
   const channels = new Set<number>()
+  const linChannels = new Set<number>()
   let scanned = 0
-  let truncated = false
   try {
     reader.init()
-    let frame: ReplayCanFrame | null
-    while (scanned < limit && (frame = await reader.readFrame()) !== null) {
+    // Include one extra frame to distinguish an exact-size file from a partial scan.
+    while (scanned <= limit) {
+      const frame = await reader.readFrame()
+      if (!frame) break
       channels.add(frame.channel)
+      if (frame.bus === 'lin') linChannels.add(frame.channel)
       scanned++
     }
-    if (scanned >= limit) {
-      const extra = await reader.readFrame()
-      if (extra) {
-        channels.add(extra.channel)
-        scanned++
-        truncated = true
-      }
-    }
+    const truncated = scanned > limit
     const result: ReplayLogChannelScan = {
       channels: [...channels].sort((a, b) => a - b),
       truncated,
       scanned
     }
+    if (linChannels.size) result.linChannels = [...linChannels].sort((a, b) => a - b)
     // The transform can read ahead. Only a complete scan has an exact count.
     if (!truncated && reader.skippedSymbolicFrames) {
       result.skippedSymbolicFrames = reader.skippedSymbolicFrames

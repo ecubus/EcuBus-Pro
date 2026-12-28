@@ -2,37 +2,32 @@
 
 ## Overview
 
-The **Replay** feature allows you to load previously recorded CAN traffic and play it back as if it were happening in real time.  
+**Replay** plays recorded CAN, CAN FD, and LIN traffic according to the timestamps in the log.
 This is useful for:
 
 - **Debugging** complex issues that are hard to reproduce live.
 - **Analysis** of diagnostic sessions and network behavior.
 - **Demonstrations** and training without needing a real vehicle or bench.
 
-> **Note**: Currently, replay only supports **ASC** and **CAN** log formats.
+> To browse a file without playing it, drop it into [Trace](../trace/trace.md). Viewing a LIN log in Trace requires no hardware.
 
 ![Replay toolbar](../../../media/um/replay/replay.gif)
 
-## Online vs Offline Replay
+## Offline replay
 
-
-- **Offline replay**: You load a previously recorded log file (ASC / CAN) from disk and play it back inside the tool. No real CAN hardware or live vehicle connection is required. The messages are injected into the internal bus of the application for analysis and visualization.
-- **Online replay (live streaming)**: Messages would be captured from a **live** CAN interface or vehicle in real time and immediately displayed/forwarded as they arrive. This type of live streaming / online replay is **not** supported yet.
-
-> Currently, EcuBus-Pro supports **offline replay only**.
+Replay delivers records to the application through the mapped device. It does not transmit the recorded frames on the physical bus. You can use a simulated CAN device. LIN replay requires a LIN device that the project can open.
 
 ## Supported File Formats
 
-- **`.asc`**: Vector ASCII log files (CAN).
-
-
-If you try to open any other format, the application will reject the file or may not show any replay data.
+- **`.asc`** supports CAN, CAN FD and LIN, including mixed logs recorded by Logger.
+- **`.blf`** supports CAN and CAN FD.
 
 ## Opening a Replay
 
 1. Open the **Network** view.
 2. Add **Replay** node.
-3. Select an log file from your filesystem.
+3. Select the log file, assign devices in **Connected**, and configure **Channel Map**.
+4. Enable the Replay node, start the measurement, then click **Play** on the Replay node.
 
 
 ![Network replay view](../../../media/um/replay/net.png)
@@ -43,7 +38,7 @@ If you try to open any other format, the application will reject the file or may
 
 The **Replay Configuration** panel lets you fine‑tune how the replay behaves:
 
-- **File selection**: Choose the ASC file to replay.
+- **File selection**: Choose an ASC or BLF file.
 - **Speed factor (`speedFactor`)**: Controls how fast frames are played relative to the original timestamps.  
   - `1.0`: normal speed (default).  
   - `> 1.0`: faster than real time (e.g. `2.0` = 2×).  
@@ -59,11 +54,7 @@ The **Replay Configuration** panel lets you fine‑tune how the replay behaves:
 
 ### Channel Map
 
-In the context of replay, the **map** refers to the mapping between **ASC log channels** and **Ecubus devices**.
-
-- Each **log channel** (e.g. channel `1`, `2`, …) in the ASC file can be mapped to one or more EcuBus-Pro devices.
-- During replay, frames from a given ASC channel are injected into the corresponding mapped devices.
-- This allows you to control exactly which hardware interface (or virtual device) should receive which part of the recorded traffic.
+Map each log channel to one or more devices of the same bus type. For example, map `Li` or `L1` to channel `1` and `L2` to channel `2`. If both CAN and LIN use channel `1`, select both devices in the same row. Each device receives only records for its bus.
 
 ![Replay channel map](../../../media/um/replay/map.png)
 

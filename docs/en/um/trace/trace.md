@@ -17,13 +17,13 @@ In overwrite mode, the Trace window will overwrite the oldest data when the maxi
 
 ## Drag & Drop BLF/ASC Files
 
-You can directly drag and drop BLF or ASC trace files into the Trace window for offline analysis. The file will be parsed and displayed with pagination support.
+Drop a BLF or ASC file into Trace to browse the records by page. Trace reads CAN and CAN FD frames from both formats. It also reads LIN frames, errors, and sleep and wake-up events from ASC files recorded by Logger. You can inspect a LIN file without a connected device. For timed playback, use [Replay](../replay/replay.md).
 
 ![drag-drop](../../../media/um/trace/drag-drop.png)
 
 ### Channel Mapping
 
-When a file is first loaded, a channel mapping dialog will appear. This allows you to map the log file's channel numbers to your project's configured CAN devices. If a device has a DBC database attached, message names and signals will be automatically decoded.
+If the file contains CAN channels and the project has CAN devices, the mapping dialog lets you assign channels to devices for DBC decoding. Trace displays LIN channels separately as `L1`, `L2`, and so on. A LIN-only file skips the CAN mapping dialog.
 
 ![channel-map](../../../media/um/trace/channel-map.png)
 

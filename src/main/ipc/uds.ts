@@ -32,11 +32,9 @@ import {
   Signal as CanSignal,
   formatError,
   getTsUs,
-  swapAddr,
-  CanMessage
+  swapAddr
 } from '../share/can'
 import { buildCanInterPayload, interactionPayloadLength } from '../share/canIaData'
-import { ASC_END, ASC_EOL, formatAscHeader, formatCanError, formatCanMessage } from '../share/asc'
 import { CAN_SOCKET, CanBase } from '../docan/base'
 import { startPeriodicCan, type PeriodicCanTask } from '../docan/txScheduler'
 import { CAN_TP, TpError } from '../docan/cantp'
@@ -98,9 +96,8 @@ import TraceItem from '../ostrace/item'
 import { startPlugins, stopPlugins } from './plugin'
 import { resetXcpWorkerPresence } from '../xcp/presence'
 import { closeActiveXcpProbes, prepareA2lBindings, clearA2lBindings } from './xcp'
-import Replay, { ReplayReader } from '../replay'
-import { BlfReader } from '../replay/blfReader'
-import { AscReader } from '../replay/ascReader'
+import Replay from '../replay'
+import { exportTraceAsc, readTraceFile, type TraceFile } from '../replay/traceFile'
 import { trackEvent } from '../analytics'
 import { prepareProjectVars, setupProjectTesters, startProjectFileLogs } from '../projectRuntime'
 
@@ -1661,97 +1658,20 @@ ipcMain.on('ipc-stop-someip-period', async (event, ...arg) => {
 })
 
 // Parse BLF/ASC trace file for drag-and-drop viewing (paginated API)
-type TraceFileFrame = {
-  channel: number
-  ts: number
-  id: number
-  dir: string
-  msgType: { idType: string; brs: boolean; canfd: boolean; remote: boolean; esi?: boolean }
-  dlc?: number
-  data: number[]
-  isError?: boolean
-}
-
-const traceFileSessions = new Map<
-  string,
-  { frames: TraceFileFrame[]; channels: number[]; measurementStartTimeMs: number }
->()
+const traceFileSessions = new Map<string, TraceFile>()
 let traceSessionCounter = 0
 
-ipcMain.handle(
-  'ipc-trace-file-open',
-  async (
-    _event,
-    filePath: string
-  ): Promise<{
-    sessionId: string
-    totalFrames: number
-    channels: number[]
-    measurementStartTimeMs: number
-    skippedSymbolicFrames: number
-  }> => {
-    const ext = path.extname(filePath).toLowerCase()
-    let reader: ReplayReader
-    if (ext === '.blf') {
-      reader = new BlfReader(filePath, 0)
-    } else if (ext === '.asc') {
-      reader = new AscReader(filePath, 0)
-    } else {
-      throw new Error(`Unsupported file format: ${ext}`)
-    }
-
-    reader.init()
-    const frames: TraceFileFrame[] = []
-    const channelSet = new Set<number>()
-
-    let frame = await reader.readFrame()
-    while (frame) {
-      channelSet.add(frame.channel)
-      frames.push({
-        channel: frame.channel,
-        ts: frame.ts,
-        id: frame.id,
-        dir: frame.dir,
-        msgType: {
-          idType: frame.msgType.idType,
-          brs: frame.msgType.brs,
-          canfd: frame.msgType.canfd,
-          remote: frame.msgType.remote,
-          esi: frame.msgType.esi
-        },
-        dlc: frame.dlc,
-        data: Array.from(frame.data),
-        isError: frame.isError
-      })
-      frame = await reader.readFrame()
-    }
-
-    const measurementStartTimeMs = reader.measurementStartTimeMs ?? 0
-    const skippedSymbolicFrames = reader.skippedSymbolicFrames ?? 0
-    reader.close()
-
-    const sessionId = `trace-${++traceSessionCounter}`
-    const channels = Array.from(channelSet).sort((a, b) => a - b)
-    traceFileSessions.set(sessionId, { frames, channels, measurementStartTimeMs })
-
-    return {
-      sessionId,
-      totalFrames: frames.length,
-      channels,
-      measurementStartTimeMs,
-      skippedSymbolicFrames
-    }
-  }
-)
+ipcMain.handle('ipc-trace-file-open', async (_event, filePath: string) => {
+  const file = await readTraceFile(filePath)
+  const sessionId = `trace-${++traceSessionCounter}`
+  traceFileSessions.set(sessionId, file)
+  const { frames, ...metadata } = file
+  return { sessionId, totalFrames: frames.length, ...metadata }
+})
 
 ipcMain.handle(
   'ipc-trace-file-page',
-  async (
-    _event,
-    sessionId: string,
-    page: number,
-    pageSize: number
-  ): Promise<{ frames: TraceFileFrame[]; totalFrames: number; prevLastTs: number }> => {
+  async (_event, sessionId: string, page: number, pageSize: number) => {
     const session = traceFileSessions.get(sessionId)
     if (!session) throw new Error('Session not found')
 
@@ -1766,24 +1686,10 @@ ipcMain.handle(
   }
 )
 
-// Export every frame of an opened trace file, keeping its channels and measurement start
 ipcMain.handle('ipc-trace-file-export-asc', async (_event, sessionId: string): Promise<string> => {
   const session = traceFileSessions.get(sessionId)
   if (!session) throw new Error('Session not found')
-
-  const start = session.measurementStartTimeMs > 0 ? session.measurementStartTimeMs : Date.now()
-  const lines = [formatAscHeader(new Date(start))]
-  for (const frame of session.frames) {
-    const seconds = frame.ts / 1000_000
-    if (frame.isError) {
-      lines.push(formatCanError(frame.channel, seconds))
-    } else {
-      const msg = { ...frame, data: Buffer.from(frame.data) } as CanMessage
-      lines.push(formatCanMessage(msg, frame.channel, seconds))
-    }
-  }
-  lines.push(ASC_END, '')
-  return lines.join(ASC_EOL)
+  return exportTraceAsc(session)
 })
 
 ipcMain.handle('ipc-trace-file-close', async (_event, sessionId: string) => {

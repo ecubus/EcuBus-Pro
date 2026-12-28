@@ -439,14 +439,18 @@ const detectedHint = computed(() => {
     return i18next.t('uds.network.replayConfig.channelMap.noFrames')
   }
   const channels = scan.channels.join(', ')
-  if (scan.truncated) {
-    return i18next.t('uds.network.replayConfig.channelMap.detectedPartial', {
-      channels,
-      scanned: scan.scanned
-    })
-  }
-  const detected = i18next.t('uds.network.replayConfig.channelMap.detected', { channels })
-  return warning ? `${detected} ${warning}` : detected
+  const detected = scan.truncated
+    ? i18next.t('uds.network.replayConfig.channelMap.detectedPartial', {
+        channels,
+        scanned: scan.scanned
+      })
+    : i18next.t('uds.network.replayConfig.channelMap.detected', { channels })
+  const linHint = scan.linChannels?.length
+    ? i18next.t('uds.network.replayConfig.channelMap.linChannels', {
+        channels: scan.linChannels.join(', ')
+      })
+    : ''
+  return [detected, linHint, warning].filter(Boolean).join(' ')
 })
 
 function applyDetectedChannels(scan: ReplayLogChannelScan, revisionAtStart: number) {

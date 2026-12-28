@@ -230,6 +230,8 @@ export type ReplayChannelMap = {
 /** Distinct log channels seen while sampling the start of a replay file. */
 export type ReplayLogChannelScan = {
   channels: number[]
+  /** Numbers with LIN records, which can also have CAN frames in a mixed ASC. */
+  linChannels?: number[]
   truncated: boolean
   scanned: number
   skippedSymbolicFrames?: number

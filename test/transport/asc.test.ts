@@ -2,7 +2,7 @@ import fs from 'fs/promises'
 import os from 'os'
 import path from 'path'
 import winston from 'winston'
-import { describe, expect, it, vi } from 'vitest'
+import { assert, describe, expect, it, vi } from 'vitest'
 import { CAN_ID_TYPE, type CanMessage } from '../../src/main/share/can'
 import * as can from '../../src/main/share/can'
 import { LinChecksumType, LinDirection } from '../../src/main/share/lin'
@@ -137,6 +137,7 @@ describe('ASC reader round-trip', () => {
       const frames = []
       let frame = await reader.readFrame()
       while (frame) {
+        assert(frame.bus !== 'lin', 'Expected a CAN frame')
         frames.push(frame)
         frame = await reader.readFrame()
       }
@@ -330,6 +331,7 @@ describe('ASC write-read round trip', () => {
       const frames = []
       let frame = await reader.readFrame()
       while (frame) {
+        assert(frame.bus !== 'lin', 'Expected a CAN frame')
         frames.push(frame)
         frame = await reader.readFrame()
       }

@@ -7,8 +7,11 @@ import translation from '../../resources/locales/en/translation.json'
 import { ReplayLOG } from '../../src/main/log'
 import { Replay, scanReplayLogChannels, type ReplayCanFrame } from '../../src/main/replay'
 import * as can from '../../src/main/share/can'
+import { formatLinError, formatLinEvent, formatLinMessage } from '../../src/main/share/asc'
+import { LinChecksumType, LinDirection, type LinMsg } from '../../src/main/share/lin'
 import { writeBlfCanFrames } from '../../src/main/transport/blf'
 import type { CanBase } from '../../src/main/docan/base'
+import type LinBase from '../../src/main/dolin/base'
 import type { ReplayChannelMap, ReplayItem } from '../../src/preload/data'
 import { mergeReplayChannelMap } from '../../src/renderer/src/views/uds/network/replayChannelMap'
 
@@ -66,12 +69,16 @@ async function replayFile(channelMap: ReplayChannelMap[], filePath = blfPath, re
   return { state, delivered }
 }
 
-function createReplay(config: ReplayItem, canBaseMap: Map<string, CanBase>) {
+function createReplay(
+  config: ReplayItem,
+  canBaseMap: Map<string, CanBase>,
+  linBaseMap = new Map<string, LinBase>()
+) {
   return new Replay(
     config,
     { path: tempDir, name: 'replay-test' },
     canBaseMap,
-    new Map(),
+    linBaseMap,
     [],
     new Map(),
     new Map(),
@@ -79,8 +86,12 @@ function createReplay(config: ReplayItem, canBaseMap: Map<string, CanBase>) {
   )
 }
 
-async function runReplay(config: ReplayItem, canBaseMap: Map<string, CanBase>) {
-  const replay = createReplay(config, canBaseMap)
+async function runReplay(
+  config: ReplayItem,
+  canBaseMap: Map<string, CanBase>,
+  linBaseMap?: Map<string, LinBase>
+) {
+  const replay = createReplay(config, canBaseMap, linBaseMap)
   try {
     replay.start()
     await waitUntilDone(replay)
@@ -342,6 +353,121 @@ describe('offline replay with multiple targets', () => {
     expect(new Set(retained).size).toBe(order.length)
     expect(retained).toEqual(snapshots)
     expect(errors).toEqual(order.map((id) => [id, 170_000]))
+  })
+})
+
+describe('offline LIN replay', () => {
+  const lin: LinMsg = {
+    frameId: 0x12,
+    data: Buffer.from([0x42, 0x7a]),
+    direction: LinDirection.RECV,
+    checksumType: LinChecksumType.ENHANCED
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  it('includes LIN channel numbers in full and partial scans without duplicating CAN channels', async () => {
+    const file = path.join(tempDir, 'scan-lin.asc')
+    fs.writeFileSync(
+      file,
+      ['0.1 1 123 Rx d 0', formatLinMessage(lin, 1, 0.2), formatLinMessage(lin, 12, 0.3)].join('\n')
+    )
+    expect(await scanReplayLogChannels(file, 'asc')).toEqual({
+      channels: [1, 12],
+      linChannels: [1, 12],
+      scanned: 3,
+      truncated: false
+    })
+    expect(await scanReplayLogChannels(file, 'asc', 1)).toEqual({
+      channels: [1],
+      linChannels: [1],
+      scanned: 2,
+      truncated: true
+    })
+  })
+
+  it.each([true, false])(
+    'routes mixed channel 1 offline with original time %s',
+    async (original) => {
+      vi.spyOn(can, 'getTsUs').mockReturnValue(50_000)
+      const ldf = (name: string) => ({ frames: { [name]: { id: lin.frameId, name } } })
+      vi.stubGlobal('dataSet', { database: { lin: { a: ldf('Speed'), b: ldf('RPM') } } })
+      const filePath = path.join(tempDir, 'mixed.asc')
+      fs.writeFileSync(
+        filePath,
+        [
+          'date Wed Apr 16 09:21:13.159 2014',
+          '0.090 1 123 Rx d 1 FF',
+          formatLinMessage(lin, 1, 0.1),
+          formatLinError('checksum error', { ...lin, checksum: 0x55 }, 1, 0.2),
+          formatLinEvent('busSleep', 1, 0.3)
+        ].join('\n')
+      )
+      const canBase = vi.fn()
+      const canDevice = { info: {}, log: { canBase } } as unknown as CanBase
+      const write = vi.fn()
+      const linDevices = new Map<string, LinBase>()
+      for (const id of ['a', 'b']) {
+        const linBase = vi.fn((msg: LinMsg) => {
+          if (id === 'a') msg.data[0] = 0xff
+        })
+        linDevices.set(id, {
+          info: { name: id, database: id },
+          log: { linBase, error: vi.fn(), sendEvent: vi.fn() },
+          write,
+          _write: write
+        } as unknown as LinBase)
+      }
+      const channel = ['can', 'a', 'b']
+      const state = await runReplay(
+        {
+          id: 'mixed',
+          name: 'mixed',
+          filePath,
+          format: 'asc',
+          channel,
+          channelMap: [{ logChannel: 1, deviceIds: channel }],
+          mode: 'online',
+          speedFactor: 0,
+          useOriginalTime: original
+        },
+        new Map([['can', canDevice]]),
+        linDevices
+      )
+      expect(state).toBe('completed')
+      expect(write).not.toHaveBeenCalled()
+      expect(canBase).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: 0x123 }))
+      expect(linDevices.get('a')!.log.linBase).toHaveBeenCalledWith(
+        expect.objectContaining({ database: 'a', name: 'Speed' })
+      )
+      const { linBase, error, sendEvent } = linDevices.get('b')!.log
+      expect(linBase).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ ...lin, ts: 150_000, device: 'b', database: 'b', name: 'RPM' })
+      )
+      const message = vi.mocked(linBase).mock.calls[0][0]
+      const utc = new Date(2014, 3, 16, 9, 21, 13, 259).toISOString().slice(0, 23).replace('T', ' ')
+      expect(message.originalTs).toBe(original ? 100_000 : undefined)
+      expect(message.absTimeStr).toBe(original ? utc : undefined)
+      expect(error).toHaveBeenCalledExactlyOnceWith(
+        250_000,
+        expect.stringMatching(/checksum/i),
+        expect.objectContaining({ frameId: lin.frameId, checksum: 0x55 })
+      )
+      expect(sendEvent).toHaveBeenCalledExactlyOnceWith('busSleep', 350_000)
+      expect(warnText()).toEqual([])
+    }
+  )
+
+  it('warns once about a LIN channel mapped only to CAN across repeats', async () => {
+    const filePath = path.join(tempDir, 'mismatched.asc')
+    fs.writeFileSync(filePath, formatLinMessage(lin, 2, 0.1))
+    const { delivered } = await replayFile([{ logChannel: 2, deviceIds: ['sim'] }], filePath, 2)
+    expect(delivered).toEqual([])
+    expect(warnText().filter((msg) => /channel 2.*LIN device/.test(msg))).toHaveLength(1)
+    expect(warnText().some((msg) => msg.includes('dropped 2'))).toBe(true)
   })
 })
 

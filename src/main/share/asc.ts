@@ -1,5 +1,5 @@
 import { CAN_ID_TYPE, CanMessage } from './can'
-import { getCheckSum, LinChecksumType, LinDirection, LinMsg } from './lin'
+import { getCheckSum, getPID, LinChecksumType, LinDirection, LinMsg } from './lin'
 
 /** ASC files use CR+LF line endings. */
 export const ASC_EOL = '\r\n'
@@ -188,7 +188,7 @@ export function formatLinMessage(msg: LinMsg, channel: number, timestamp: number
   const idHex = msg.frameId.toString(16).toLowerCase()
   const dlc = msg.data.length
   const csm = msg.checksumType === LinChecksumType.ENHANCED ? 'enhanced' : 'classic'
-  const checksum = getCheckSum(msg.data, msg.checksumType, msg.frameId)
+  const checksum = (msg.checksum ?? getCheckSum(msg.data, msg.checksumType, getPID(msg.frameId)))
     .toString(16)
     .padStart(2, '0')
   return `${timestamp.toFixed(6)} ${linChannel(channel)} ${idHex.padStart(2)} ${dir} ${dlc} ${hexBytes(msg.data, false).padEnd(24)} checksum = ${checksum} ${linTimes(dlc)} CSM = ${csm}`

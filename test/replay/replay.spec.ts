@@ -1,5 +1,5 @@
-import { describe, it, expect, beforeAll, afterAll } from 'vitest'
-import { ReplayCanFrame } from '../../src/main/replay/index'
+import { assert, describe, it, expect, beforeAll, afterAll } from 'vitest'
+import type { ReplayCanFrame, ReplayFrame } from '../../src/main/replay/index'
 import path from 'path'
 import { AscReader } from 'src/main/replay/ascReader'
 import { BlfReader } from 'src/main/replay/blfReader'
@@ -25,10 +25,11 @@ describe('Replay', () => {
       reader.init()
 
       const frames: ReplayCanFrame[] = []
-      let frame: ReplayCanFrame | null
+      let frame: ReplayFrame | null
 
       // Read all frames
       while ((frame = await reader.readFrame()) !== null) {
+        assert(frame.bus !== 'lin', 'Expected a CAN frame')
         frames.push(frame)
       }
 
@@ -62,7 +63,7 @@ describe('Replay', () => {
       await reader.init()
 
       let lastTs = -1
-      let frame: ReplayCanFrame | null
+      let frame: ReplayFrame | null
       let count = 0
 
       while ((frame = await reader.readFrame()) !== null) {
@@ -80,7 +81,7 @@ describe('Replay', () => {
       const reader = new AscReader(ascFilePath, 0)
       const { total } = await reader.init()
 
-      let frame: ReplayCanFrame | null
+      let frame: ReplayFrame | null
       let lastProgress = 0
 
       while ((frame = await reader.readFrame()) !== null) {
@@ -105,9 +106,10 @@ describe('Replay', () => {
       await reader.init()
 
       const frames: ReplayCanFrame[] = []
-      let frame: ReplayCanFrame | null
+      let frame: ReplayFrame | null
 
       while ((frame = await reader.readFrame()) !== null) {
+        assert(frame.bus !== 'lin', 'Expected a CAN frame')
         frames.push(frame)
       }
 

@@ -2486,7 +2486,33 @@
       }
     },
     "network": {
+      "card": {
+        "panel": "Open panel",
+        "enable": "Enable",
+        "disable": "Disable",
+        "locked": "Stop measurement to change this setting",
+        "play": "Play",
+        "stop": "Stop",
+        "playing": "Playing",
+        "running": "Running",
+        "noChannel": "No channel matches the selected record types",
+        "noFile": "No replay file selected",
+        "noDevice": "No matching CAN device"
+      },
+      "viewport": {
+        "label": "Network canvas",
+        "arrange": "Arrange by device",
+        "restore": "Restore layout before arrangement",
+        "out": "Zoom out",
+        "reset": "Reset zoom to 100%",
+        "in": "Zoom in",
+        "fit": "Fit to window"
+      },
       "tree": {
+        "search": "Search network",
+        "empty": "No matches",
+        "show": "Show network tree",
+        "hide": "Hide network tree",
         "devices": "Devices",
         "interactive": "Interactive",
         "can": "Can",
@@ -2501,7 +2527,7 @@
         "xcp": "XCP"
       },
       "dialogs": {
-        "deleteNodeMessage": "This will permanently delete the node. Continue?",
+        "deleteNodeMessage": "Permanently delete “{{name}}”?",
         "warning": "Warning",
         "ok": "OK",
         "cancel": "Cancel"

@@ -1,74 +1,167 @@
 <template>
   <div>
     <div id="networkMain" class="w">
-      <div class="left">
-        <el-scrollbar :height="h + 'px'">
-          <el-tree
-            default-expand-all
-            :data="tData"
-            :props="defaultProps"
-            :expand-on-click-node="false"
+      <div v-show="!sidebarHidden" class="left">
+        <div class="tree-search">
+          <el-input
+            v-model="query"
+            size="small"
+            clearable
+            :placeholder="i18next.t('uds.network.tree.search')"
+            :aria-label="i18next.t('uds.network.tree.search')"
+            @keydown.esc.stop="query = ''"
+            @keydown.enter="selectFirst"
           >
-            <template #default="{ node, data }">
-              <span class="tree-node">
-                <span class="tree-label">
-                  <Icon v-if="data.icon" style="margin-right: 5px" :icon="data.icon" />
-
-                  <span
-                    :class="{
-                      isTop: node.level === 1,
-
-                      treeLabel: true
-                    }"
-                    >{{ node.label }}</span
-                  >
-                </span>
-                <el-button
-                  v-if="data.canAdd"
-                  link
-                  type="primary"
-                  @click.stop="addNode(data.type, node.parent?.data)"
-                >
-                  <Icon :icon="circlePlusFilled" />
-                </el-button>
-              </span>
-            </template>
-          </el-tree>
+            <template #prefix><Icon :icon="searchIcon" /></template>
+          </el-input>
+          <el-button
+            text
+            size="small"
+            :title="i18next.t('uds.network.tree.hide')"
+            :aria-label="i18next.t('uds.network.tree.hide')"
+            @click="sidebarHidden = true"
+            ><Icon :icon="closePanel"
+          /></el-button>
+        </div>
+        <el-scrollbar :height="Math.max(0, h - 40)">
+          <div ref="treeList">
+            <div
+              v-for="{ item, depth, parent } in rows"
+              :key="item.key"
+              class="tree-row"
+              :style="{ paddingLeft: depth * 18 + 'px' }"
+              :class="{ selected: item.id && item.id === udsView.selectedElement }"
+            >
+              <button
+                type="button"
+                class="tree-node"
+                :class="{ isTop: depth === 0 }"
+                :data-network-id="item.id"
+                :title="item.label"
+                :aria-expanded="item.id ? undefined : !collapsed.has(item.key)"
+                :aria-pressed="item.id ? item.id === udsView.selectedElement : undefined"
+                @click="activate(item, $event)"
+                @dblclick.stop="item.id && editElement(item.id)"
+              >
+                <Icon
+                  v-if="!item.id"
+                  class="chevron"
+                  :class="{ expanded: !collapsed.has(item.key) }"
+                  :icon="chevron"
+                />
+                <Icon :icon="item.icon" />
+                <span>{{ item.label }}</span>
+              </button>
+              <el-button
+                v-if="item.canAdd"
+                link
+                type="primary"
+                :aria-label="' + ' + item.label"
+                @click="addNode(item.type, parent)"
+              >
+                <Icon :icon="circlePlusFilled" />
+              </el-button>
+            </div>
+            <div v-if="!rows.length" class="tree-empty">
+              {{ i18next.t('uds.network.tree.empty') }}
+            </div>
+          </div>
         </el-scrollbar>
       </div>
-      <div id="networkShift" class="shift" />
+      <div v-show="!sidebarHidden" id="networkShift" class="shift" />
+      <el-button
+        v-if="sidebarHidden"
+        class="open-panel"
+        size="small"
+        :title="i18next.t('uds.network.tree.show')"
+        :aria-label="i18next.t('uds.network.tree.show')"
+        @click="sidebarHidden = false"
+        ><Icon :icon="openPanel"
+      /></el-button>
       <div v-loading="loading" class="right">
-        <div id="networkGraph" @contextmenu.prevent="handleGraphContextMenu" />
+        <div id="networkGraph" tabindex="-1" @contextmenu.prevent="handleGraphContextMenu" />
       </div>
-      <div class="help">
-        <span>
-          <Icon :icon="zoomInRounded" class="helpButton" @click="scalePaper1('in')" />
-        </span>
-        <span>
-          <Icon :icon="zoomOutRounded" class="helpButton" @click="scalePaper1('out')" />
-        </span>
-        <span>
-          <Icon :icon="fullscreenIcon" class="helpButton" @click="fitPater" />
-        </span>
+      <div
+        ref="toolbar"
+        class="viewport-tools"
+        role="group"
+        :aria-label="i18next.t('uds.network.viewport.label')"
+        @mousedown.left.prevent
+      >
+        <el-button
+          text
+          :disabled="zoom <= MIN_ZOOM"
+          :title="i18next.t('uds.network.viewport.out')"
+          :aria-label="i18next.t('uds.network.viewport.out')"
+          @click="viewport?.zoomCenter(1 / 1.2)"
+        >
+          <Icon :icon="zoomOutRounded" />
+        </el-button>
+        <el-button
+          text
+          class="zoom-value"
+          :title="i18next.t('uds.network.viewport.reset')"
+          :aria-label="i18next.t('uds.network.viewport.reset')"
+          @click="viewport?.zoomCenter(1)"
+        >
+          {{ Math.round(zoom * 100) }}%
+        </el-button>
+        <el-button
+          text
+          :disabled="zoom >= MAX_ZOOM"
+          :title="i18next.t('uds.network.viewport.in')"
+          :aria-label="i18next.t('uds.network.viewport.in')"
+          @click="viewport?.zoomCenter(1.2)"
+        >
+          <Icon :icon="zoomInRounded" />
+        </el-button>
+        <el-divider direction="vertical" />
+        <el-button
+          text
+          class="arrange-network"
+          :title="i18next.t('uds.network.viewport.arrange')"
+          :aria-label="i18next.t('uds.network.viewport.arrange')"
+          @click="arrangeNetwork"
+        >
+          <Icon :icon="arrangeIcon" />
+        </el-button>
+        <el-button
+          v-if="previousLayout"
+          text
+          class="restore-network"
+          :title="i18next.t('uds.network.viewport.restore')"
+          :aria-label="i18next.t('uds.network.viewport.restore')"
+          @click="restoreLayout"
+        >
+          <Icon :icon="undoIcon" />
+        </el-button>
+        <el-button
+          text
+          :title="i18next.t('uds.network.viewport.fit')"
+          :aria-label="i18next.t('uds.network.viewport.fit')"
+          @click="fitPaper"
+        >
+          <Icon :icon="fullscreenIcon" />
+        </el-button>
       </div>
       <!-- Context menu -->
       <div
-        v-if="contextMenu.visible"
+        v-if="contextMenu"
         class="context-menu"
         :style="{ left: contextMenu.x + 'px', top: contextMenu.y + 'px' }"
       >
-        <div class="context-menu-item" @click="handleContextEdit">
+        <div class="context-menu-item" @click="handleContextAction('edit')">
           <Icon :icon="editIcon" class="menu-icon" />
           {{ i18next.t('uds.network.contextMenu.edit') }}
         </div>
-        <div class="context-menu-item" @click="handleContextCopy">
+        <div class="context-menu-item" @click="handleContextAction('copy')">
           <Icon :icon="copyIcon" class="menu-icon" />
           {{ i18next.t('uds.network.contextMenu.copy') }}
         </div>
         <div
           v-if="contextMenu.canDelete"
           class="context-menu-item danger"
-          @click="handleContextDelete"
+          @click="handleContextAction('delete')"
         >
           <Icon :icon="deleteIcon" class="menu-icon" />
           {{ i18next.t('uds.network.contextMenu.delete') }}
@@ -78,10 +171,12 @@
   </div>
 </template>
 <script lang="ts" setup>
+import { createViewport, MAX_ZOOM, MIN_ZOOM } from './canvas/viewport'
 import * as joint from '@joint/core'
 import {
   computed,
   onMounted,
+  shallowRef,
   toRef,
   ref,
   nextTick,
@@ -93,28 +188,38 @@ import {
 } from 'vue'
 import {
   UDSView,
-  udsCeil,
+  type udsCeil,
   udsHardware,
   Node as UdsNode,
   Replay as UdsReplay,
   XcpNode,
-  getCeilInstance,
   getCeilInstanceAs
 } from './udsView'
-import { useGlobalStart } from '@r/stores/runtime'
+import {
+  deviceInfo,
+  interactiveInfo,
+  nodeInfo,
+  logInfo,
+  replayInfo,
+  xcpInfo
+} from './shapes/cardInfo'
+import { useRuntimeStore, useGlobalStart } from '@r/stores/runtime'
+import { positionsForCards, type NetworkLayout } from './canvas/layout'
+import arrangeIcon from '@iconify/icons-material-symbols/account-tree-outline'
+import undoIcon from '@iconify/icons-material-symbols/undo-rounded'
 import fullscreenIcon from '@iconify/icons-material-symbols/fullscreen'
-import zoomInRounded from '@iconify/icons-material-symbols/zoom-in-rounded'
-import zoomOutRounded from '@iconify/icons-material-symbols/zoom-out-rounded'
+import zoomInRounded from '@iconify/icons-material-symbols/add-rounded'
+import zoomOutRounded from '@iconify/icons-material-symbols/remove-rounded'
 import { Icon, IconifyIcon } from '@iconify/vue'
-import toolsPliersWireStripperOutline from '@iconify/icons-material-symbols/tools-pliers-wire-stripper-outline'
+import searchIcon from '@iconify/icons-material-symbols/search-rounded'
+import openPanel from '@iconify/icons-material-symbols/left-panel-open-outline-rounded'
+import closePanel from '@iconify/icons-material-symbols/left-panel-close-outline-rounded'
+import chevron from '@iconify/icons-material-symbols/chevron-right-rounded'
+import { visibleRows, findPath, matchesQuery, type Tree } from './canvas/tree'
 import circlePlusFilled from '@iconify/icons-ep/circle-plus-filled'
-import removeFilled from '@iconify/icons-ep/remove-filled'
 import { ElMessageBox } from 'element-plus'
-import computerOutlineRounded from '@iconify/icons-material-symbols/computer-outline-rounded'
-import textFields from '@iconify/icons-material-symbols/text-fields'
-import assistantDeviceRounded from '@iconify/icons-material-symbols/assistant-device-rounded'
+import { ignoreDialogDismissal } from './dialog'
 import editIcon from '@iconify/icons-material-symbols/edit'
-import locationDisabled from '@iconify/icons-material-symbols/location-disabled'
 import fileIcon from '@iconify/icons-material-symbols/file-open-rounded'
 import copyIcon from '@iconify/icons-material-symbols/content-copy'
 import deleteIcon from '@iconify/icons-material-symbols/delete'
@@ -137,375 +242,137 @@ import {
   type XcpConnectionConfig,
   type XcpConnectionStatus
 } from 'nodeCan/xcpConfig'
-import { cloneDeep } from 'lodash'
+import { cloneDeep, isEqual } from 'lodash'
 import { UdsDevice } from 'nodeCan/uds'
-
-interface Tree {
-  id: string
-  type: string
-  label: string
-  canAdd?: boolean
-  contextMenu?: boolean
-  children: Tree[]
-  icon?: IconifyIcon
-}
+import { resolveLogSelection } from 'nodeCan/logFile'
 
 const dataBase = useDataStore()
 const globalStart = useGlobalStart()
-const leftWidth = ref(200)
+const runtime = useRuntimeStore()
+const sidebarWidth = ref(220)
+const sidebarHidden = ref(false)
+const leftWidth = computed(() => (sidebarHidden.value ? 0 : sidebarWidth.value))
+const toolbar = ref<HTMLElement>()
+const treeList = ref<HTMLElement>()
+const query = ref('')
+const folded = ref(new Set<string>())
+const searchFolded = ref(new Set<string>())
+const collapsed = computed(() => (query.value.trim() ? searchFolded.value : folded.value))
+watch(query, () => searchFolded.value.clear())
 const initDone = ref(false)
 
-// When globalStart stops, stop all playing replays and restore to play (idle) state
-watch(globalStart, (val) => {
-  if (val) return
+watch(globalStart, (running) => {
+  if (running) return
   for (const id of Object.keys(dataBase.replays)) {
-    const replay = getCeilInstanceAs<UdsReplay>(id)
-    if (replay?.getIsPlaying()) {
-      replay.setPlaying(false)
-      replay.setProgress(0)
-    }
+    getCeilInstanceAs<UdsReplay>(id)?.setPlaying(false)
   }
 })
 
-function addChild(parent: Tree) {
-  const c: Tree = {
-    type: 'device',
-    label: i18next.t('uds.network.tree.devices'),
-    canAdd: false,
-    children: [],
-    icon: deviceIcon,
-    id: 'device'
+function group(type: string, icon: IconifyIcon, label = type, canAdd = false, parent?: Tree): Tree {
+  const item: Tree = {
+    key: (parent?.key ?? 'group') + ':' + type,
+    type,
+    icon,
+    label: i18next.t('uds.network.tree.' + label),
+    canAdd,
+    children: []
   }
-  if (parent.type == 'can') {
-    for (const key of Object.keys(dataBase.devices)) {
-      const item = dataBase.devices[key]
-      if (item.type == 'can' && item.canDevice) {
-        const cc: Tree = {
-          type: 'device',
-          label: item.canDevice.name,
-          canAdd: false,
-          children: [],
-          icon: deviceIcon,
-          contextMenu: true,
-          id: key
-        }
-        c.children.push(cc)
-      }
-    }
-  } else if (parent.type == 'eth') {
-    for (const key of Object.keys(dataBase.devices)) {
-      const item = dataBase.devices[key]
-      if (item.type == 'eth' && item.ethDevice) {
-        const cc: Tree = {
-          type: 'device',
-          label: item.ethDevice.name,
-          canAdd: false,
-          children: [],
-          icon: deviceIcon,
-          contextMenu: true,
-          id: key
-        }
-        c.children.push(cc)
-      }
-    }
-  } else if (parent.type == 'lin') {
-    for (const key of Object.keys(dataBase.devices)) {
-      const item = dataBase.devices[key]
-      if (item.type == 'lin' && item.linDevice) {
-        const cc: Tree = {
-          type: 'device',
-          label: item.linDevice.name,
-          canAdd: false,
-          children: [],
-          icon: deviceIcon,
-          contextMenu: true,
-          id: key
-        }
-        c.children.push(cc)
-      }
-    }
-  } else if (parent.type == 'pwm') {
-    for (const key of Object.keys(dataBase.devices)) {
-      const item = dataBase.devices[key]
-      if (item.type == 'pwm' && item.pwmDevice) {
-        const cc: Tree = {
-          type: 'device',
-          label: item.pwmDevice.name,
-          canAdd: false,
-          children: [],
-          icon: deviceIcon,
-          contextMenu: true,
-          id: key
-        }
-        c.children.push(cc)
-      }
-    }
-  } else if (parent.type == 'serial') {
-    for (const key of Object.keys(dataBase.devices)) {
-      const item = dataBase.devices[key]
-      if (item.type == 'serial' && item.serialDevice) {
-        const cc: Tree = {
-          type: 'device',
-          label: item.serialDevice.name,
-          canAdd: false,
-          children: [],
-          icon: deviceIcon,
-          contextMenu: true,
-          id: key
-        }
-        c.children.push(cc)
-      }
-    }
-  } else if (parent.type == 'someip') {
-    for (const key of Object.keys(dataBase.devices)) {
-      const item = dataBase.devices[key]
-      if (item.type == 'someip' && item.someipDevice) {
-        const cc: Tree = {
-          type: 'device',
-          label: item.someipDevice.name,
-          canAdd: false,
-          children: [],
-          icon: deviceIcon,
-          contextMenu: true,
-          id: key
-        }
-        c.children.push(cc)
-      }
-    }
-  }
-  parent.children.push(c)
-  //interactive
-  const i: Tree = {
-    type: 'interactive',
-    label: i18next.t('uds.network.tree.interactive'),
-    canAdd: true,
-    children: [],
-    icon: interIcon,
-    id: 'interactive'
-  }
-  if (parent.type == 'can') {
-    for (const key of Object.keys(dataBase.ia)) {
-      const item = dataBase.ia[key]
-      if (item.type == 'can') {
-        const cc: Tree = {
-          type: 'interactive',
-          label: item.name,
-          canAdd: false,
-          children: [],
-          icon: interIcon,
-          contextMenu: true,
-          id: key
-        }
-        i.children.push(cc)
-      }
-    }
-  } else if (parent.type == 'lin') {
-    for (const key of Object.keys(dataBase.ia)) {
-      const item = dataBase.ia[key]
-      if (item.type == 'lin') {
-        const cc: Tree = {
-          type: 'interactive',
-          label: item.name,
-          canAdd: false,
-          children: [],
-          icon: interIcon,
-          contextMenu: true,
-          id: key
-        }
-        i.children.push(cc)
-      }
-    }
-  } else if (parent.type == 'pwm') {
-    for (const key of Object.keys(dataBase.ia)) {
-      const item = dataBase.ia[key]
-      if (item.type == 'pwm') {
-        const cc: Tree = {
-          type: 'interactive',
-          label: item.name,
-          canAdd: false,
-          children: [],
-          icon: interIcon,
-          contextMenu: true,
-          id: key
-        }
-        i.children.push(cc)
-      }
-    }
-  } else if (parent.type == 'someip') {
-    for (const key of Object.keys(dataBase.ia)) {
-      const item = dataBase.ia[key]
-      if (item.type == 'someip') {
-        const cc: Tree = {
-          type: 'interactive',
-          label: item.name,
-          canAdd: false,
-          children: [],
-          icon: interIcon,
-          contextMenu: true,
-          id: key
-        }
-        i.children.push(cc)
-      }
-    }
-  }
-  if (parent.type != 'eth' && parent.type != 'serial') {
-    parent.children.push(i)
-  }
-  if (parent.type === 'can' || parent.type === 'eth') {
-    const xcpTree: Tree = {
-      type: 'xcp',
-      label: i18next.t('uds.network.tree.xcp'),
-      canAdd: true,
-      children: [],
-      icon: xcpIcon,
-      id: `xcp-${parent.type}`
-    }
-    for (const key of Object.keys(dataBase.xcp ?? {})) {
-      const item = dataBase.xcp![key]
-      const shown =
-        (parent.type === 'can' && item.transport === 'can') ||
-        (parent.type === 'eth' && item.transport !== 'can')
-      if (!shown) continue
-      xcpTree.children.push({
-        type: 'xcp',
-        label: item.name,
-        canAdd: false,
-        children: [],
-        icon: xcpIcon,
-        contextMenu: true,
-        id: key
-      })
-    }
-    parent.children.push(xcpTree)
+  parent?.children.push(item)
+  return item
+}
+
+function appendLeaf(parent: Tree, id: string, label: string) {
+  parent.children.push({
+    key: 'item:' + id,
+    id,
+    type: parent.type,
+    label,
+    icon: parent.icon,
+    children: []
+  })
+}
+
+function populate<T extends { name: string }>(
+  parent: Tree,
+  entries: Record<string, T>,
+  matches?: (item: T) => boolean
+) {
+  for (const [id, item] of Object.entries(entries)) {
+    if (!matches || matches(item)) appendLeaf(parent, id, item.name)
   }
 }
-const tData = computed(() => {
-  const can: Tree = {
-    type: 'can',
-    label: i18next.t('uds.network.tree.can'),
-    canAdd: false,
-    children: [],
-    id: 'can',
-    icon: networkNode
-  }
-  const lin: Tree = {
-    type: 'lin',
-    label: i18next.t('uds.network.tree.lin'),
-    canAdd: false,
-    icon: networkNode,
-    children: [],
-    id: 'lin'
-  }
-  const eth: Tree = {
-    type: 'eth',
-    label: i18next.t('uds.network.tree.ethernet'),
-    canAdd: false,
-    icon: networkNode,
-    children: [],
-    id: 'eth'
-  }
-  const node: Tree = {
-    type: 'node',
-    label: i18next.t('uds.network.tree.node'),
-    canAdd: true,
-    icon: nodeIcon,
-    children: [],
-    id: 'node'
-  }
-  const pwm: Tree = {
-    type: 'pwm',
-    label: i18next.t('uds.network.tree.pwm'),
-    canAdd: false,
-    icon: networkNode,
-    children: [],
-    id: 'pwm'
-  }
-  const serial: Tree = {
-    type: 'serial',
-    label: i18next.t('uds.network.tree.serial'),
-    canAdd: false,
-    icon: networkNode,
-    children: [],
-    id: 'serial'
-  }
-  const log: Tree = {
-    type: 'log',
-    label: i18next.t('uds.network.tree.loggers'),
-    canAdd: true,
-    icon: fileIcon,
-    children: [],
-    id: 'log'
-  }
-  const replay: Tree = {
-    type: 'replay',
-    label: i18next.t('uds.network.tree.replays'),
-    canAdd: true,
-    icon: replayIcon,
-    children: [],
-    id: 'replay'
-  }
-  for (const key of Object.keys(dataBase.nodes)) {
-    const item = dataBase.nodes[key]
 
-    const cc: Tree = {
-      type: 'node',
-      label: item.name,
-      canAdd: false,
-      children: [],
-      icon: nodeIcon,
-      contextMenu: true,
-      id: key
+const tree = computed(() => {
+  const protocols = ['can', 'lin', 'eth', 'someip', 'pwm', 'serial'].map((type) => {
+    const root = group(
+      type,
+      type === 'someip' ? soaIcon : networkNode,
+      type === 'eth' ? 'ethernet' : type
+    )
+    const devices = group('device', deviceIcon, 'devices', false, root)
+    for (const [id, device] of Object.entries(dataBase.devices)) {
+      if (device.type === type) appendLeaf(devices, id, getDeviceName(device))
     }
-    node.children.push(cc)
-  }
-  for (const key of Object.keys(dataBase.logs)) {
-    const item = dataBase.logs[key]
-    const cc: Tree = {
-      type: 'log',
-      label: item.name,
-      canAdd: false,
-      children: [],
-      icon: fileIcon,
-      id: key
+    if (type !== 'eth' && type !== 'serial') {
+      const interactive = group('interactive', interIcon, 'interactive', true, root)
+      populate(interactive, dataBase.ia, (item) => item.type === type)
     }
-    log.children.push(cc)
-  }
-  for (const key of Object.keys(dataBase.replays)) {
-    const item = dataBase.replays[key]
-    const cc: Tree = {
-      type: 'replay',
-      label: item.name,
-      canAdd: false,
-      children: [],
-      icon: replayIcon,
-      id: key
+    if (type === 'can' || type === 'eth') {
+      const xcp = group('xcp', xcpIcon, 'xcp', true, root)
+      populate(xcp, dataBase.xcp ?? {}, (item) => (item.transport === 'can') === (type === 'can'))
     }
-    replay.children.push(cc)
-  }
-  const someip: Tree = {
-    type: 'someip',
-    label: i18next.t('uds.network.tree.someip'),
-    canAdd: false,
-    icon: soaIcon,
-    children: [],
-    id: 'someip'
-  }
-
-  addChild(can)
-  addChild(lin)
-  addChild(eth)
-  addChild(pwm)
-  addChild(serial)
-  addChild(someip)
-
-  // addChild(node)
-  return [can, lin, eth, someip, pwm, serial, node, log, replay]
+    return root
+  })
+  const nodes = group('node', nodeIcon, 'node', true)
+  const logs = group('log', fileIcon, 'loggers', true)
+  const replays = group('replay', replayIcon, 'replays', true)
+  populate(nodes, dataBase.nodes)
+  populate(logs, dataBase.logs)
+  populate(replays, dataBase.replays)
+  return [...protocols, nodes, logs, replays]
 })
-
-const defaultProps = {
-  children: 'children',
-  label: 'label'
+const rows = computed(() => visibleRows(tree.value, query.value, collapsed.value))
+function activate(item: Tree, event?: MouseEvent) {
+  hideContextMenu()
+  // Keep keyboard activation on the tree, but let pointer users pan immediately.
+  if (event?.detail) paper.el.focus({ preventScroll: true })
+  if (!item.id) {
+    const set = collapsed.value
+    if (!set.delete(item.key)) set.add(item.key)
+    return
+  }
+  const cell = udsView.ceilMap.get(item.id)
+  if (!cell) return
+  udsView.selectedElement = item.id
+  viewport.value?.reveal(cell.rect.getBBox(), toolbar.value)
 }
+function selectFirst(event: KeyboardEvent) {
+  if (event.isComposing || !query.value.trim()) return
+  const row = rows.value.find(({ item }) => item.id)
+  if (row) {
+    if (row.item.id === udsView.selectedElement) revealSelection()
+    activate(row.item)
+  }
+}
+function editElement(id: string) {
+  const cell = udsView.ceilMap.get(id)
+  if (cell) cell.events.emit('edit', cell)
+}
+
+function revealSelection() {
+  const id = udsView.selectedElement
+  if (!id || sidebarHidden.value) return
+  const path = findPath(tree.value, id)
+  if (!path) return
+  if (!path.some((item) => matchesQuery(item, query.value.trim().toLowerCase()))) query.value = ''
+  for (const item of path) collapsed.value.delete(item.key)
+  nextTick(() =>
+    treeList.value
+      ?.querySelector('.selected')
+      ?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  )
+}
+
 const udsView = inject('udsView') as UDSView
 const props = defineProps<{
   height: number
@@ -514,8 +381,8 @@ const props = defineProps<{
 const h = toRef(props, 'height')
 const w = toRef(props, 'width')
 
-const panning = ref(false)
-const panStartPosition = { x: 0, y: 0 }
+const viewport = shallowRef<ReturnType<typeof createViewport>>()
+const zoom = computed(() => viewport.value?.zoom.value ?? 1)
 let paper: joint.dia.Paper
 
 // Clipboard for copy/paste functionality
@@ -530,16 +397,15 @@ let isUnmounted = false
 const trackedDeviceMeta = new Map<string, { type: string; name: string }>()
 
 // Context menu state
-const contextMenu = ref<{
-  visible: boolean
+const contextMenu = shallowRef<{
   x: number
   y: number
-  targetId: string
-  targetType: string
+  cell: udsCeil
   canDelete: boolean
-}>({ visible: false, x: 0, y: 0, targetId: '', targetType: '', canDelete: false })
+}>()
 
-const treePop = ref<Record<string, any>>({})
+watch(() => udsView.selectedElement, revealSelection)
+watch(sidebarHidden, revealSelection)
 const project = useProjectStore()
 
 watch([w, h, leftWidth], () => {
@@ -550,6 +416,11 @@ const loading = ref(true)
 
 // Handle keyboard events for copy/paste
 function handleKeyboardEvent(event: KeyboardEvent) {
+  if (
+    event.target instanceof HTMLElement &&
+    (event.target.isContentEditable || event.target.closest('input,textarea,select'))
+  )
+    return
   // Ctrl+C or Cmd+C for copy
   if ((event.ctrlKey || event.metaKey) && event.key === 'c') {
     copySelectedNode()
@@ -750,99 +621,59 @@ function pasteNode() {
     if (deviceId) udsView.addLink(id, deviceId)
   }
 
-  fitPater()
+  fitPaper()
 }
 
-// Hide context menu
 function hideContextMenu() {
-  contextMenu.value.visible = false
+  contextMenu.value = undefined
 }
 
-// Handle context menu event on graph
+function canRemove(cell: udsCeil) {
+  return cell.events.listenerCount('remove') > 0 && !dataBase.nodes[cell.getId()]?.isTest
+}
+
 function handleGraphContextMenu(event: MouseEvent) {
-  if (!paper) return
+  hideContextMenu()
+  if (!(event.target instanceof Element)) return
+  // Geometry queries may return an obscured card first when cards overlap.
+  const id = event.target.closest('[data-card="network"]')?.getAttribute('model-id')
+  if (!id) return
+  const cell = udsView.ceilMap.get(id)
+  const container = paper.el.closest('#networkMain')
+  if (!cell || !container) return
 
-  // Find the element at the click position
-  const localPoint = paper.clientToLocalPoint({ x: event.clientX, y: event.clientY })
-  const elementViews = paper.findViewsFromPoint(localPoint)
-  if (elementViews && elementViews.length > 0) {
-    const elementView = elementViews[0]
-    if (elementView && elementView.model) {
-      const id = elementView.model.id as string
-      const ceil = udsView.ceilMap.get(id)
-      if (ceil) {
-        const targetType = ceil.data.type
-        const container = document.getElementById('networkMain')
-        if (container) {
-          const containerRect = container.getBoundingClientRect()
-          showContextMenu(
-            event.clientX - containerRect.left,
-            event.clientY - containerRect.top,
-            id,
-            targetType
-          )
-        }
-      }
-    }
-  }
-}
-
-// Show context menu at position
-function showContextMenu(x: number, y: number, targetId: string, targetType: string) {
-  // Check if the element can be deleted
-  let canDelete = true
-  if (targetType === 'device') {
-    // Devices cannot be deleted from context menu (they are managed elsewhere)
-    canDelete = false
-  } else if (targetType === 'node' && dataBase.nodes[targetId]?.isTest) {
-    // Test nodes cannot be deleted
-    canDelete = false
-  }
-
+  udsView.selectedElement = id
+  const { left, top } = container.getBoundingClientRect()
   contextMenu.value = {
-    visible: true,
-    x,
-    y,
-    targetId,
-    targetType,
-    canDelete
+    x: event.clientX - left,
+    y: event.clientY - top,
+    cell,
+    canDelete: canRemove(cell)
   }
 }
 
-// Handle context menu edit action
-function handleContextEdit() {
-  const targetId = contextMenu.value.targetId
-  const targetType = contextMenu.value.targetType
+function handleContextAction(action: 'edit' | 'copy' | 'delete') {
+  const cell = contextMenu.value?.cell
   hideContextMenu()
-
-  // Trigger edit based on type
-  const ceil = udsView.ceilMap.get(targetId)
-  if (ceil) {
-    ceil.events.emit('edit', ceil)
+  if (!cell || udsView.ceilMap.get(cell.getId()) !== cell) return
+  const id = cell.getId()
+  if (action === 'edit') {
+    editElement(id)
+  } else if (action === 'copy') {
+    udsView.selectedElement = id
+    copySelectedNode()
+  } else {
+    confirmRemove(id)
   }
 }
 
-// Handle context menu copy action
-function handleContextCopy() {
-  const targetId = contextMenu.value.targetId
-  hideContextMenu()
-
-  // Copy to clipboard
-  udsView.selectedElement = targetId
-  copySelectedNode()
-}
-
-// Handle context menu delete action
-function handleContextDelete() {
-  const targetId = contextMenu.value.targetId
-  const targetType = contextMenu.value.targetType
-  hideContextMenu()
-
-  if (!contextMenu.value.canDelete) return
+function confirmRemove(targetId: string) {
+  const cell = udsView.ceilMap.get(targetId)
+  if (!cell || !canRemove(cell)) return
 
   // Confirm deletion
   ElMessageBox.confirm(
-    i18next.t('uds.network.dialogs.deleteNodeMessage'),
+    i18next.t('uds.network.dialogs.deleteNodeMessage', { name: cell.data.name }),
     i18next.t('uds.network.dialogs.warning'),
     {
       confirmButtonText: i18next.t('uds.network.dialogs.ok'),
@@ -853,25 +684,9 @@ function handleContextDelete() {
       closeOnClickModal: false,
       closeOnPressEscape: false
     }
-  )
-    .then(() => {
-      // Remove from data store
-      if (targetType === 'node') {
-        delete dataBase.nodes[targetId]
-      } else if (targetType === 'interactive') {
-        delete dataBase.ia[targetId]
-      } else if (targetType === 'log') {
-        delete dataBase.logs[targetId]
-      } else if (targetType === 'replay') {
-        delete dataBase.replays[targetId]
-      } else if (targetType === 'xcp') {
-        delete dataBase.xcp?.[targetId]
-      }
-      layout.removeWin(targetId)
-    })
-    .catch(() => {
-      // Cancelled
-    })
+  ).then(() => {
+    if (udsView.ceilMap.get(targetId) === cell && canRemove(cell)) cell.events.emit('remove', cell)
+  }, ignoreDialogDismissal)
 }
 
 interface RelayStop {
@@ -898,10 +713,8 @@ interface RelayProgress {
 }
 function replayCallback(val: RelayStop | RelayProgress) {
   if (val.key === 'replayStop') {
-    const replay = getCeilInstanceAs<UdsReplay>(val.values[0].message.replayId)
-
-    if (replay) {
-      replay.setPlaying(false)
+    for (const { message } of val.values) {
+      getCeilInstanceAs<UdsReplay>(message.replayId)?.setPlaying(false)
     }
   } else if (val.key === 'replayProgress') {
     const last = val.values[val.values.length - 1]
@@ -931,7 +744,7 @@ onMounted(() => {
     containment: '#networkMain',
     // resize from all edges and corners
     resize: (e, ui) => {
-      leftWidth.value = ui.size.width
+      sidebarWidth.value = ui.size.width
     },
     maxWidth: 400,
     minWidth: 200
@@ -956,74 +769,35 @@ onMounted(() => {
     linkPinning: true
   })
 
-  paper.el.addEventListener('wheel', function (event) {
-    event.preventDefault() // 防止页面滚动
-    const delta = event.deltaY // 获取滚动方向和距离
+  viewport.value = createViewport(paper, hideContextMenu, () => {
+    // Panning prevents the mousedown normally used to activate the parent window.
+    layout.clickWin('network')
+    paper.el.focus({ preventScroll: true })
+  })
+  paper.on('network:toggle', (_view, event) => event.stopPropagation())
+  paper.on('network:remove', (view, event) => {
+    event.stopPropagation()
+    if (event.button === 0) confirmRemove(String(view.model.id))
+  })
+  paper.el.addEventListener('click', toggleCard)
+  paper.el.addEventListener('keydown', toggleCard)
+  paper.on('element:pointerup', () => {
+    if (!moved) return
+    moved = false
+    saveLayout()
+  })
+  udsView.graph.on('change:position', trackMove)
 
-    if (event.ctrlKey) {
-      // 获取鼠标位置
-      const clientX = event.clientX
-      const clientY = event.clientY
-      // 获取鼠标基于画布的偏移
-      const offset = paper.clientToLocalPoint(clientX, clientY)
-      // 更新缩放比例
-      const currentScale = paper.scale().sx - delta * 0.001
-      // 应用缩放
-      paper.scaleUniformAtPoint(currentScale, { x: offset.x, y: offset.y })
-    } else {
-      if (event.shiftKey) {
-        paper.translate(paper.translate().tx - delta * 0.2, paper.translate().ty) // 滚动时移动画布
-      } else {
-        paper.translate(paper.translate().tx, paper.translate().ty - delta * 0.2) // 滚动时移动画布
+  paper.el.addEventListener(
+    'pointerdown',
+    (event) => {
+      hideContextMenu()
+      if (event.button === 0 && !(event.target as Element).closest('[model-id]')) {
+        udsView.selectedElement = undefined
       }
-    }
-  })
-  udsView.setPaper(paper)
-
-  // Mouse down event to start panning
-  paper.on('blank:pointerdown', function (event, x, y) {
-    panning.value = true
-    panStartPosition.x = x
-    panStartPosition.y = y
-    //add class to body to change the cursor icon
-    document.body.classList.add('is-panning')
-
-    // prevent text selection
-    event.preventDefault()
-  })
-
-  // Mouse move event to handle panning
-  paper.on('cell:pointermove blank:pointermove', function (event: any, x: number, y: number) {
-    if (panning.value && paper) {
-      // Calculate the distance the mouse has moved
-      const dx = x - panStartPosition.x
-      const dy = y - panStartPosition.y
-      // Move the paper by that distance
-      paper.translate(paper.translate().tx + dx, paper.translate().ty + dy)
-    }
-  })
-
-  // Mouse up event to end panning
-  paper.on('cell:pointerup blank:pointerup', function (event: any, x: number, y: number) {
-    if (panning.value && paper) {
-      // Update the paper origin position
-      paper.translate(
-        paper.translate().tx + (x - panStartPosition.x),
-        paper.translate().ty + (y - panStartPosition.y)
-      )
-      panning.value = false
-      //remove class from body to change the cursor icon back
-      document.body.classList.remove('is-panning')
-    }
-  })
-
-  paper.on('element:mouseenter', function (elementView) {
-    elementView.showTools()
-  })
-
-  paper.on('element:mouseleave', function (elementView) {
-    elementView.hideTools()
-  })
+    },
+    true
+  )
 
   // Keyboard events for copy/paste
   document.addEventListener('keydown', handleKeyboardEvent)
@@ -1034,23 +808,13 @@ onMounted(() => {
     const id = model.id as string
     const ceil = udsView.ceilMap.get(id)
     if (ceil) {
-      udsView.selectedElement = id
+      if (udsView.selectedElement === id) revealSelection()
+      else udsView.selectedElement = id
     }
   })
 
-  // Double click to edit
-  paper.on('element:pointerdblclick', function (elementView) {
-    const model = elementView.model
-    const id = model.id as string
-    const ceil = udsView.ceilMap.get(id)
-    if (ceil) {
-      ceil.events.emit('edit', ceil)
-    }
-  })
-
-  // Hide context menu on blank click
-  paper.on('blank:pointerdown', function () {
-    hideContextMenu()
+  paper.on('element:pointerdblclick', function (elementView, event) {
+    if (!event.target.closest('[event]')) editElement(elementView.model.id as string)
   })
 
   nextTick(() => {
@@ -1075,8 +839,6 @@ onMounted(() => {
       initDone.value = true
       loading.value = false
     }
-
-    // fitPater()
   })
 })
 const layout = inject('layout') as Layout
@@ -1125,7 +887,7 @@ watchEffect(() => {
       }
     }
     for (const key of Object.keys(dataBase.devices)) {
-      udsView.addDevice(key, dataBase.devices[key])
+      udsView.addDevice(key, dataBase.devices[key]).setInfo(deviceInfo(dataBase.devices[key]))
       if (dataBase.devices[key].type == 'can' && dataBase.devices[key].canDevice) {
         const newName = dataBase.devices[key].canDevice.name
         updateXcpDeviceOnRename(key, 'can', newName)
@@ -1144,13 +906,15 @@ watchEffect(() => {
         udsView.changeName(key, dataBase.devices[key].serialDevice.name)
       }
     }
-    // test nodes
-    for (const key of Object.keys(dataBase.nodes)) {
-      udsView.addNode(key, dataBase.nodes[key])
-      if (dataBase.nodes[key].isTest) {
-        udsView.changeName(key, dataBase.nodes[key].name)
+    for (const [key, node] of Object.entries(dataBase.nodes)) {
+      const cell = udsView.addNode(key, node)
+      cell.changeName(node.name)
+      cell.setInfo({ ...nodeInfo(node), locked: globalStart.value })
+      if (node.isTest) {
+        cell.setActive(
+          runtime.testStates.isRunning[key] ? i18next.t('uds.network.card.running') : ''
+        )
       }
-      getCeilInstance(key)?.setEnable(!dataBase.nodes[key].disabled)
     }
     //check link
     for (const from of Object.keys(dataBase.ia)) {
@@ -1162,6 +926,7 @@ watchEffect(() => {
     }
     //add new link
     for (const key of Object.keys(dataBase.ia)) {
+      udsView.ceilMap.get(key)?.setInfo(interactiveInfo(dataBase.ia[key]))
       for (const to of dataBase.ia[key].devices) {
         if (dataBase.devices[to]) {
           udsView.addLink(key, to)
@@ -1195,7 +960,13 @@ watchEffect(() => {
     }
     //add new link
     for (const key of Object.keys(dataBase.logs)) {
-      for (const to of dataBase.logs[key].channel ?? []) {
+      const log = dataBase.logs[key]
+      const info = logInfo(log)
+      info.locked = globalStart.value
+      if (!resolveLogSelection(log, dataBase.devices).channels.length)
+        info.issue = i18next.t('uds.network.card.noChannel')
+      udsView.ceilMap.get(key)?.setInfo(info)
+      for (const to of log.channel ?? []) {
         if (dataBase.devices[to]) {
           udsView.addLink(to, key)
         }
@@ -1211,7 +982,11 @@ watchEffect(() => {
     }
     //add new replays
     for (const key of Object.keys(dataBase.replays)) {
-      udsView.addReplay(key, dataBase.replays[key])
+      const replay = dataBase.replays[key]
+      const info = replayInfo(replay)
+      info.locked = globalStart.value
+      if (!replay.filePath) info.issue = i18next.t('uds.network.card.noFile')
+      udsView.addReplay(key, replay).setInfo(info)
     }
     //check replay links
     for (const from of Object.keys(dataBase.replays)) {
@@ -1276,6 +1051,9 @@ function syncXcp() {
     udsView.addXcp(key, cfg)
     udsView.changeName(key, cfg.name)
     const deviceId = xcpLinkedDeviceId(cfg, dataBase.devices)
+    const info = xcpInfo(cfg)
+    if (cfg.transport === 'can' && !deviceId) info.issue = i18next.t('uds.network.card.noDevice')
+    udsView.ceilMap.get(key)?.setInfo(info)
     for (const to of Object.keys(dataBase.devices)) {
       if (to !== deviceId) udsView.removeLink(key, to)
     }
@@ -1284,6 +1062,18 @@ function syncXcp() {
 }
 
 function buildView() {
+  const saved = project.project.networkLayout
+  const { devices, ia, nodes, xcp, logs, replays } = dataBase
+  udsView.setPaper(
+    paper,
+    saved && {
+      grouped: saved.grouped,
+      positions: positionsForCards(
+        saved,
+        [devices, ia, nodes, xcp ?? {}, logs, replays].flatMap(Object.keys)
+      )
+    }
+  )
   trackedDeviceMeta.clear()
   for (const key of Object.keys(dataBase.devices)) {
     udsView.addDevice(key, dataBase.devices[key])
@@ -1356,49 +1146,9 @@ function buildView() {
       }
     })
   }
-  fitPater()
-
-  layout.on(`max:network`, fitPater)
-}
-
-function editNode(data: Tree) {
-  layout.addWin(data.type, data.id, {
-    name: data.label
-  })
-  treePop.value[data.id].hide()
-}
-
-function removeNode(data: Tree) {
-  treePop.value[data.id].hide()
-  ElMessageBox.confirm(
-    i18next.t('uds.network.dialogs.deleteNodeMessage'),
-    i18next.t('uds.network.dialogs.warning'),
-    {
-      confirmButtonText: i18next.t('uds.network.dialogs.ok'),
-      cancelButtonText: i18next.t('uds.network.dialogs.cancel'),
-      type: 'warning',
-      buttonSize: 'small',
-      appendTo: '#networkMain',
-      closeOnClickModal: false,
-      closeOnPressEscape: false
-    }
-  )
-    .then(() => {
-      layout.removeWin(data.id)
-      // if (data.type == 'can') {
-      //   udsView.removeElement(data.id)
-      //   delete udsData.can[data.id]
-      // } else if (data.type == 'tester') {
-      //   udsView.removeElement(data.id)
-      //   delete udsData.tester[data.id]
-      // } else if (data.type == 'canAddr') {
-      //   delete udsData.canAddr[data.id]
-      // }
-      layout.removeWin(data.id)
-    })
-    .catch(() => {
-      //do nothing
-    })
+  udsView.finishLoad()
+  udsView.graph.on('add remove', syncLayout)
+  fitPaper()
 }
 
 function addNode(type: string, parent?: Tree) {
@@ -1577,53 +1327,84 @@ function addNode(type: string, parent?: Tree) {
     }
   }
   //fit
-  fitPater()
+  fitPaper()
 }
 
-function scalePaper1(command: 'in' | 'out') {
-  if (paper) {
-    const step = 0.1 // Scaling step
-    const currentScale = paper.scale().sx // Assuming uniform scaling for simplicity
-
-    // Determine the new scale based on the command
-    let newScale = command === 'in' ? currentScale + step : currentScale - step
-
-    // Limit the scale to a reasonable range to prevent too much scaling
-    newScale = Math.max(0.2, Math.min(5, newScale))
-
-    // Calculate the center of the paper
-    const originalSize = paper.getComputedSize()
-    const centerX = originalSize.width / 2
-    const centerY = originalSize.height / 2
-
-    // Calculate the new origin to keep the center
-    const newOriginX = paper.translate().tx - centerX * (newScale - currentScale)
-    const newOriginY = paper.translate().ty - centerY * (newScale - currentScale)
-
-    // Update the origin and scale
-    paper.translate(newOriginX, newOriginY)
-    paper.scale(newScale, newScale)
-  }
+function toggleCard(event: MouseEvent | KeyboardEvent) {
+  const toggle = (event.target as Element).closest('[event="network:toggle"]')
+  if (!toggle) return
+  if (event instanceof KeyboardEvent) {
+    if (event.key !== ' ' && event.key !== 'Enter') return
+    event.preventDefault()
+    event.stopPropagation()
+    if (event.repeat) return
+  } else if (event.detail > 1) return
+  if (globalStart.value) return
+  const id = toggle.closest('[model-id]')?.getAttribute('model-id')
+  if (!id) return
+  const item = dataBase.nodes[id] ?? dataBase.logs[id] ?? dataBase.replays[id]
+  if (!item || dataBase.nodes[id]?.isTest) return
+  item.disabled = !item.disabled
 }
 
-function fitPater() {
+const previousLayout = shallowRef<NetworkLayout>()
+let moved = false
+
+function trackMove(_cell: joint.dia.Element, _pos: joint.g.Point, options: { ui?: boolean }) {
+  if (options.ui) moved = true
+}
+
+function saveLayout() {
+  project.project.networkLayout = udsView.snapshot()
+  project.projectDirty = true
+}
+
+let layoutPending = false
+function syncLayout(cell: joint.dia.Cell) {
+  if (!cell.isElement() || layoutPending || !project.project.networkLayout) return
+  const owner = project.project
+  layoutPending = true
   nextTick(() => {
-    if (paper) {
-      paper.transformToFitContent({
-        horizontalAlign: 'middle',
-        verticalAlign: 'middle',
-        padding: 50,
-        maxScaleX: 1.5,
-        maxScaleY: 1.5
-      })
-    }
+    layoutPending = false
+    if (!isUnmounted && project.open && project.project === owner) saveLayout()
+  })
+}
+
+function arrangeNetwork() {
+  if (!udsView.ceilMap.size) return
+  const before = udsView.snapshot()
+  udsView.arrange()
+  if (isEqual(before, udsView.snapshot())) {
+    fitPaper()
+    return
+  }
+  previousLayout.value = before
+  saveLayout()
+  fitPaper()
+}
+
+function restoreLayout() {
+  if (!previousLayout.value) return
+  udsView.applyLayout(previousLayout.value)
+  previousLayout.value = undefined
+  saveLayout()
+  fitPaper()
+}
+
+function fitPaper() {
+  nextTick(() => {
+    if (!isUnmounted) viewport.value?.fit()
   })
 }
 
 onUnmounted(() => {
   isUnmounted = true
+  paper.el.removeEventListener('click', toggleCard)
+  paper.el.removeEventListener('keydown', toggleCard)
+  udsView.graph.off('change:position', trackMove)
+  udsView.graph.off('add remove', syncLayout)
   udsView.clear()
-  layout.off(`max:network`, fitPater)
+  viewport.value?.dispose()
   paper.remove()
   window.logBus.off('replayStop', replayCallback)
   window.logBus.off('replayProgress', replayCallback)
@@ -1633,16 +1414,13 @@ onUnmounted(() => {
 })
 </script>
 <style>
-.is-panning {
-  cursor: move;
-}
-
 .tree-popover {
   --el-popover-padding: 0px !important;
   min-width: 75px !important;
   width: 75px !important;
 }
 </style>
+<style src="./shapes/networkCard.css"></style>
 <style scoped>
 .tree-item {
   padding: 2px;
@@ -1711,13 +1489,77 @@ onUnmounted(() => {
   border-right: solid 4px var(--el-color-primary);
 }
 
+.tree-search,
+.tree-row,
 .tree-node {
-  flex: 1;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  font-size: 14px;
-  padding-right: 8px;
+}
+.tree-search {
+  height: 40px;
+  gap: 4px;
+  padding: 0 6px 0 10px;
+}
+.tree-search .el-button,
+.open-panel {
+  padding: 4px;
+  font-size: 17px;
+}
+.open-panel {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  z-index: 2;
+}
+.tree-row {
+  margin: 0 5px;
+  border-radius: 4px;
+  padding-right: 4px;
+  color: var(--el-text-color-regular);
+}
+.tree-row:hover {
+  background: var(--el-fill-color-light);
+}
+.tree-row.selected {
+  background: var(--el-color-primary-light-9);
+  color: var(--el-color-primary);
+}
+.tree-node {
+  flex: 1;
+  min-width: 0;
+  height: 27px;
+  gap: 5px;
+  padding: 0 3px;
+  border: none;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.tree-node[aria-pressed] {
+  padding-left: 23px;
+}
+.tree-node svg {
+  flex: none;
+  font-size: 15px;
+}
+.tree-node span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.chevron {
+  color: var(--el-text-color-secondary);
+}
+.chevron.expanded {
+  transform: rotate(90deg);
+}
+.tree-empty {
+  text-align: center;
+  color: var(--el-text-color-secondary);
+  font-size: 13px;
+  padding: 16px 0;
 }
 
 .right {
@@ -1735,57 +1577,46 @@ onUnmounted(() => {
   position: relative;
 }
 
-.help {
-  bottom: 0px;
-  right: 0px;
-  z-index: 2;
-  position: absolute;
-  margin: 10px;
-  color: #909399;
-  font-size: 20px;
+#networkGraph.pan-ready,
+#networkGraph.pan-ready :deep(*) {
+  cursor: grab !important;
 }
 
-.helpButton {
-  margin: 2px;
+#networkGraph.is-panning,
+#networkGraph.is-panning :deep(*) {
+  cursor: grabbing !important;
 }
 
-.helpButton:hover {
-  cursor: pointer;
-  color: var(--el-color-primary);
-}
-
-.tree-label {
+.viewport-tools {
   display: flex;
   align-items: center;
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  z-index: 2;
+  padding: 4px;
+  background: var(--el-bg-color-overlay);
+  border: 1px solid var(--el-border-color);
+  border-radius: 8px;
+  box-shadow: var(--el-box-shadow-lighter);
 }
 
-.tree-add {
-  color: var(--el-color-primary);
+.viewport-tools .el-button {
+  margin: 0;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  font-size: 18px;
 }
 
-.tree-add:hover {
-  color: var(--el-color-primary-dark-2);
-  cursor: pointer;
+.viewport-tools .zoom-value {
+  width: 52px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
 }
 
-.tree-remove {
-  color: var(--el-color-danger);
-}
-
-.tree-remove:hover {
-  color: var(--el-color-danger-dark-2);
-  cursor: pointer;
-}
-
-.treeLabel {
-  display: inline-block;
-  white-space: nowrap;
-  /* 保证内容不会换行 */
-  overflow: hidden;
-  /* 超出容器部分隐藏 */
-  text-overflow: ellipsis;
-  /* 使用省略号表示超出部分 */
-  width: v-bind(leftWidth - 110 + 'px') !important;
+.viewport-tools .el-divider {
+  margin: 0 4px;
 }
 
 .isTop {

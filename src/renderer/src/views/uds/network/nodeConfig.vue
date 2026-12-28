@@ -122,13 +122,15 @@
               <!-- stop -->
             </el-form-item>
             <el-form-item
+              v-if="!formData.isTest"
               :label="i18next.t('uds.network.nodeConfig.labels.nodeActive')"
               prop="disabled"
             >
               <el-switch
-                v-model="formData.disabled"
-                :active-text="i18next.t('uds.network.nodeConfig.options.disabled')"
-                :inactive-text="i18next.t('uds.network.nodeConfig.options.enabled')"
+                :model-value="!formData.disabled"
+                :active-text="i18next.t('uds.network.nodeConfig.options.enabled')"
+                :inactive-text="i18next.t('uds.network.nodeConfig.options.disabled')"
+                @update:model-value="formData.disabled = !$event"
               />
             </el-form-item>
             <el-form-item v-if="formData.isTest">
@@ -199,6 +201,7 @@ import { ElMessageBox, FormInstance, FormRules, TransferKey } from 'element-plus
 import { cloneDeep } from 'lodash'
 import { TesterInfo } from 'nodeCan/tester'
 import { getCeilInstance } from './udsView'
+import { ignoreDialogDismissal } from './dialog'
 import { useGlobalStart } from '@r/stores/runtime'
 import i18next from 'i18next'
 
@@ -259,7 +262,7 @@ function editScript(action: 'open' | 'edit' | 'build' | 'refresh') {
                 type: 'error',
                 buttonSize: 'small',
                 appendTo: '#tester'
-              })
+              }).catch(ignoreDialogDismissal)
             })
         } else {
           buildStatus.value = ''
@@ -293,7 +296,7 @@ function editScript(action: 'open' | 'edit' | 'build' | 'refresh') {
                 type: 'error',
                 buttonSize: 'small',
                 appendTo: '#tester'
-              })
+              }).catch(ignoreDialogDismissal)
             })
             .finally(() => {
               buildLoading.value = false
@@ -309,7 +312,7 @@ function editScript(action: 'open' | 'edit' | 'build' | 'refresh') {
             buttonSize: 'small',
             appendTo: '#tester'
           }
-        )
+        ).catch(ignoreDialogDismissal)
       }
     } else {
       ElMessageBox.alert(
@@ -321,7 +324,7 @@ function editScript(action: 'open' | 'edit' | 'build' | 'refresh') {
           buttonSize: 'small',
           appendTo: '#tester'
         }
-      )
+      ).catch(ignoreDialogDismissal)
     }
   } else {
     openTs()
@@ -500,8 +503,6 @@ const handleConfirm = async () => {
       const ceil = getCeilInstance(editIndex.value)
       if (ceil) {
         ceil.changeName(dataBase.nodes[editIndex.value].name)
-        ceil.changeNameBottom(dataBase.nodes[editIndex.value].workNode || '')
-        ceil.setEnable(!dataBase.nodes[editIndex.value].disabled)
       }
 
       ElMessageBox.close()

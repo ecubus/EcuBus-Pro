@@ -34,6 +34,8 @@ jobs:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           main_vite_client_id: ${{ secrets.CLIENT_ID }}
           main_vite_client_secret: ${{ secrets.CLIENT_SECRET }}
+          main_vite_posthog_key: ${{ secrets.POSTHOG_KEY }}
+          main_vite_posthog_host: ${{ secrets.POSTHOG_HOST || vars.POSTHOG_HOST }}
       - name: Create Release
         id: create_release
         uses: actions/create-release@v1
@@ -107,6 +109,8 @@ jobs:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           main_vite_client_id: ${{ secrets.CLIENT_ID }}
           main_vite_client_secret: ${{ secrets.CLIENT_SECRET }}
+          main_vite_posthog_key: ${{ secrets.POSTHOG_KEY }}
+          main_vite_posthog_host: ${{ secrets.POSTHOG_HOST || vars.POSTHOG_HOST }}
       - name: Upload CLI
         uses: actions/upload-release-asset@v1
         env:

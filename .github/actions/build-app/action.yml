@@ -13,6 +13,14 @@ inputs:
   main_vite_client_secret:
     description: 'MAIN_VITE_CLIENT_SECRET used by app build'
     required: true
+  main_vite_posthog_key:
+    description: 'MAIN_VITE_POSTHOG_KEY used by app build'
+    required: false
+    default: ''
+  main_vite_posthog_host:
+    description: 'MAIN_VITE_POSTHOG_HOST used by app build'
+    required: false
+    default: ''
   run-docs-build:
     description: 'Run VitePress docs build'
     required: false
@@ -61,3 +69,5 @@ runs:
         GITHUB_TOKEN: ${{ inputs.github_token }}
         MAIN_VITE_CLIENT_ID: ${{ inputs.main_vite_client_id }}
         MAIN_VITE_CLIENT_SECRET: ${{ inputs.main_vite_client_secret }}
+        MAIN_VITE_POSTHOG_KEY: ${{ inputs.main_vite_posthog_key }}
+        MAIN_VITE_POSTHOG_HOST: ${{ inputs.main_vite_posthog_host }}

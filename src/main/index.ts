@@ -53,7 +53,10 @@ function initializeRuntimeInstance(): void {
     instanceSession?.dispose()
   })
 
-  initAnalytics('A-EU-6409047217')
+  const env = import.meta.env as Record<string, string | undefined>
+  const posthogKey = env.MAIN_VITE_POSTHOG_KEY || ''
+  const posthogHost = env.MAIN_VITE_POSTHOG_HOST || 'https://us.i.posthog.com'
+  void initAnalytics(posthogKey, { host: posthogHost })
   log.initialize()
   setupCasdoor(userDataDir)
   log.info(

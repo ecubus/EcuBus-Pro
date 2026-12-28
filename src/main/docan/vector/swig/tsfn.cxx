@@ -1,7 +1,7 @@
 
 #include "napi.h"
 #include <chrono>
-#include "timer.hpp"
+#include "../../nativePeriod.hpp"
 #include <thread>
 #include <windows.h>
 #include <map>
@@ -66,9 +66,12 @@ class VectorBus : public BusABC {
         }
         
         unsigned int messageCount = 1;
-        unsigned int cntSent = 1;
-        xlCanTransmitEx(portHandle_, channelMask_, messageCount, &cntSent, &canTxEvt);
-        
+        unsigned int cntSent = 0;
+        const auto status = xlCanTransmitEx(portHandle_, channelMask_, messageCount, &cntSent, &canTxEvt);
+        if (status != XL_SUCCESS || cntSent != 1) {
+          throw std::runtime_error("xlCanTransmitEx failed: " + std::to_string(status));
+        }
+
       } else {
         // Standard CAN message using xlCanTransmit
         XLevent       xlEvent;
@@ -98,8 +101,11 @@ class VectorBus : public BusABC {
         }
         
         unsigned int cntSent = 1;
-        xlCanTransmit(portHandle_, channelMask_, &cntSent, &xlEvent);
-        
+        const auto status = xlCanTransmit(portHandle_, channelMask_, &cntSent, &xlEvent);
+        if (status != XL_SUCCESS || cntSent != 1) {
+          throw std::runtime_error("xlCanTransmit failed: " + std::to_string(status));
+        }
+
       }
     }
     
@@ -113,6 +119,7 @@ class VectorBus : public BusABC {
 
 // Data structure representing our thread-safe function context
 struct TsfnContext {
+  std::shared_ptr<NativePeriodChannel> periods;
   std::thread nativeThread;  
   bool closed;                // Flag to signal thread termination
   Napi::ThreadSafeFunction tsfn;
@@ -122,15 +129,6 @@ struct TsfnContext {
   XLaccess channelMask;
   bool canfd;
 };
-
-
-// Map to store cyclic send tasks by ID
-std::map<std::string, CyclicSendTask*> cyclicTaskMap;
-std::map<std::string, VectorBus*> busMap;
-
-// Counter for generating unique task IDs
-static std::atomic<uint64_t> taskIdCounter{0};
-
 
 
 // Map to store the tsfn context by name
@@ -161,6 +159,23 @@ void CreateTSFN(const Napi::CallbackInfo &info) {
 
   context->portHandle = portHandle;
   context->stopEvent = CreateEvent(NULL, FALSE, FALSE, NULL);
+  context->channelMask = static_cast<XLaccess>(info[3].As<Napi::Number>().Int64Value());
+  context->canfd = info[4].As<Napi::Boolean>().Value();
+  //create handle
+
+  // Set up Vector notification
+  XLstatus status = xlSetNotification(portHandle, &context->xlHandle, 1);
+  if (status != XL_SUCCESS) {
+    char errorText[256];
+    // Get error string from Vector API
+    XLstringType errorString = xlGetErrorString(status);
+    std::snprintf(errorText, sizeof(errorText), "xlSetNotification failed: %s", errorString);
+    Napi::Error::New(env, errorText).ThrowAsJavaScriptException();
+    CloseHandle(context->stopEvent);
+    delete context;
+    return;
+  }
+  
   // Create a new ThreadSafeFunction
   context->tsfn = Napi::ThreadSafeFunction::New(
       env,                          // Environment
@@ -173,22 +188,11 @@ void CreateTSFN(const Napi::CallbackInfo &info) {
       (void *)nullptr               // Finalizer data
   );
 
-  context->channelMask = info[3].As<Napi::Number>().Uint32Value();
-  context->canfd = info[4].As<Napi::Boolean>().Value();
-  //create handle
-
-  // Set up Vector notification
-  XLstatus status = xlSetNotification(portHandle, &context->xlHandle, 1);
-  if (status != XL_SUCCESS) {
-    char errorText[256];
-    // Get error string from Vector API
-    XLstringType errorString = xlGetErrorString(status);
-    std::snprintf(errorText, sizeof(errorText), "xlSetNotification failed: %s", errorString);
-    Napi::Error::New(env, errorText).ThrowAsJavaScriptException();
-    delete context;
-    return;
-  }
-  
+  // The LIN binding shares this entry point and omits the CAN API object.
+  context->periods = NativePeriodChannel::bind(
+      info, 5, name.Utf8Value(), [context](const CanMessage&) {
+        return std::make_unique<VectorBus>(context->portHandle, context->channelMask, context->canfd);
+      });
   // Start the thread
   context->nativeThread = std::thread(threadEntry, context);
   
@@ -202,7 +206,10 @@ void FreeTSFN(const Napi::CallbackInfo &info) {
   auto it = tsfnContextMap.find(name.Utf8Value());
   if (it != tsfnContextMap.end()) {
     TsfnContext *context = it->second;
+    context->periods.reset();
     SetEvent(context->stopEvent);
+    // The SDK notification handle must remain valid until the reader exits.
+    context->nativeThread.join();
     // Release the thread-safe function. This decrements the internal thread
     // count, and will perform finalization since the count will reach 0.
     context->tsfn.Release();
@@ -212,190 +219,22 @@ void FreeTSFN(const Napi::CallbackInfo &info) {
 
 // The thread entry point
 void threadEntry(TsfnContext *context) {
-  DWORD result;
-  HANDLE handles[2] = {context->xlHandle, context->stopEvent};
-  while (1) {
-    result = WaitForMultipleObjects(2, handles, FALSE, INFINITE);
-    if (result == WAIT_OBJECT_0) {
-      context->tsfn.BlockingCall();
-    }else if(result == WAIT_OBJECT_0 + 1){
-      break;
-    }
+  HANDLE handles[2] = {context->stopEvent, context->xlHandle};
+  while (WaitForMultipleObjects(2, handles, FALSE, INFINITE) == WAIT_OBJECT_0 + 1) {
+    if (context->tsfn.NonBlockingCall() != napi_ok) break;
   }
 }
 
 void FinalizerCallback(Napi::Env env, void *finalizeData,
                        TsfnContext *context) {
   
-  // Join the thread
-  context->nativeThread.join();
+  if (context->nativeThread.joinable()) {
+    SetEvent(context->stopEvent);
+    context->nativeThread.join();
+  }
   // free event
   CloseHandle(context->xlHandle);
   CloseHandle(context->stopEvent);
   // Clean up the context.
   delete context;
-}
-
-// ================================================================
-// API: startPeriodSend
-// Parameters:
-//   name: string - context name to lookup handle
-//   message: object - single message object with {id, channel?, data}
-//   period: number - period in seconds
-// Returns: string - task ID for later modification/stopping
-// ================================================================
-Napi::Value StartPeriodSend(const Napi::CallbackInfo &info) {
-  Napi::Env env = info.Env();
-
-  // Validate arguments
-  if (info.Length() < 3) {
-    Napi::TypeError::New(env, "Expected 3 arguments: name, message, period")
-        .ThrowAsJavaScriptException();
-    return env.Undefined();
-  }
-
-  std::string name = info[0].As<Napi::String>().Utf8Value();
-  Napi::Object msgObj = info[1].As<Napi::Object>();
-  double period = info[2].As<Napi::Number>().DoubleValue();
-
-  // Find context by name
-  auto it = tsfnContextMap.find(name);
-  if (it == tsfnContextMap.end()) {
-    Napi::Error::New(env, "Context not found: " + name).ThrowAsJavaScriptException();
-    return env.Undefined();
-  }
-
-  TsfnContext *context = it->second;
-
-  // Parse single message
-  CanMessage msg;
-  msg.arbitration_id = msgObj.Get("id").As<Napi::Number>().Uint32Value();
-  msg.extendId = msgObj.Has("extendId") ? msgObj.Get("extendId").As<Napi::Boolean>().Value() : false;
-  msg.remoteFrame = msgObj.Has("remoteFrame") ? msgObj.Get("remoteFrame").As<Napi::Boolean>().Value() : false;
-  msg.brs = msgObj.Has("brs") ? msgObj.Get("brs").As<Napi::Boolean>().Value() : false;
-  msg.canfd = msgObj.Has("canfd") ? msgObj.Get("canfd").As<Napi::Boolean>().Value() : false;
-
-  Napi::Array dataArray = msgObj.Get("data").As<Napi::Array>();
-  for (uint32_t j = 0; j < dataArray.Length(); j++) {
-    msg.data.push_back(dataArray.Get(j).As<Napi::Number>().Uint32Value());
-  }
-
-  // Generate unique task ID
-  uint64_t taskNum = taskIdCounter.fetch_add(1);
-  std::string taskId = std::to_string(taskNum);
-
-  VectorBus* bus = nullptr;
-  CyclicSendTask* task = nullptr;
-
-  try {
-    // Create bus for this task
-    bus = new VectorBus(context->portHandle, context->channelMask, context->canfd);
-
-    // Create new cyclic task with single message
-    task = new CyclicSendTask(
-      bus,
-      msg,       // Pass single message directly
-      period,
-      nullptr,   // onError callback
-      true       // autostart
-    );
-
-    // Store in maps only after successful creation
-    busMap[taskId] = bus;
-    cyclicTaskMap[taskId] = task;
-
-    // Return task ID
-    return Napi::String::New(env, taskId);
-
-  } catch (const std::exception& e) {
-    // Clean up resources on failure (correct order: task first, then bus)
-    if (task) {
-      delete task;
-      task = nullptr;
-    }
-    if (bus) {
-      delete bus;
-      bus = nullptr;
-    }
-
-    Napi::Error::New(env, std::string("Failed to start periodic send: ") + e.what())
-        .ThrowAsJavaScriptException();
-    return env.Undefined();
-  }
-}
-
-// ================================================================
-// API: stopPeriodSend
-// Parameters:
-//   taskId: string - task ID returned from StartPeriodSend
-// ================================================================
-void StopPeriodSend(const Napi::CallbackInfo &info) {
-  Napi::Env env = info.Env();
-
-  if (info.Length() < 1) {
-    Napi::TypeError::New(env, "Expected 1 argument: taskId")
-        .ThrowAsJavaScriptException();
-    return;
-  }
-
-  std::string taskId = info[0].As<Napi::String>().Utf8Value();
-
-  // Find all resources first
-  auto taskIt = cyclicTaskMap.find(taskId);
-  auto busIt = busMap.find(taskId);
-
-  // Stop and delete in correct order: stop task first, then delete task (may use bus in destructor), then delete bus
-  if (taskIt != cyclicTaskMap.end()) {
-    taskIt->second->stop(); // 显式调用 stop() 以立刻停止
-    delete taskIt->second;
-    cyclicTaskMap.erase(taskIt);
-  }
-
-  if (busIt != busMap.end()) {
-    delete busIt->second;
-    busMap.erase(busIt);
-  }
-}
-
-// ================================================================
-// API: changeData
-// Parameters:
-//   taskId: string - task ID returned from StartPeriodSend
-//   data: array - new data bytes
-// ================================================================
-void ChangeData(const Napi::CallbackInfo &info) {
-  Napi::Env env = info.Env();
-
-  if (info.Length() < 2) {
-    Napi::TypeError::New(env, "Expected 2 arguments: taskId, data")
-        .ThrowAsJavaScriptException();
-    return;
-  }
-
-  std::string taskId = info[0].As<Napi::String>().Utf8Value();
-
-  auto it = cyclicTaskMap.find(taskId);
-  if (it == cyclicTaskMap.end()) {
-    Napi::Error::New(env, "Cyclic task not found: " + taskId).ThrowAsJavaScriptException();
-    return;
-  }
-
-  CyclicSendTask *task = it->second;
-
-  try {
-    // Parse new data
-    Napi::Array dataArray = info[1].As<Napi::Array>();
-    std::vector<uint8_t> data;
-
-    for (uint32_t j = 0; j < dataArray.Length(); j++) {
-      data.push_back(dataArray.Get(j).As<Napi::Number>().Uint32Value());
-    }
-
-    // Modify the message data
-    task->modifyData(data);
-
-  } catch (const std::exception& e) {
-    Napi::Error::New(env, std::string("Failed to change data: ") + e.what())
-        .ThrowAsJavaScriptException();
-  }
 }

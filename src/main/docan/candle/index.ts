@@ -17,6 +17,7 @@ import { CanLOG } from '../../log'
 import Candle from './../build/Release/candle.node'
 import { platform } from 'os'
 import { CanBase } from '../base'
+import { NativePeriodChannel } from '../nativePeriod'
 
 interface CANFrame {
   canId: number
@@ -45,6 +46,7 @@ export class Candle_CAN extends CanBase {
   private devicePath: string = ''
 
   private readAbort = new AbortController()
+  private readonly periods = new NativePeriodChannel(this)
 
   rejectBaseMap = new Map<
     number,
@@ -351,11 +353,14 @@ export class Candle_CAN extends CanBase {
         this.channel,
         this.id,
         this.callback.bind(this),
-        this.errorCallback.bind(this)
+        this.errorCallback.bind(this),
+        this.periods.api
       )
       if (!Candle.SetContextDevice(this.id, this.target)) {
+        Candle.FreeTSFN(this.id)
         throw new Error('Set context device failed')
       }
+      this.periods.attach()
 
       this.attachCanMessage(this.busloadCb)
     } catch (err) {
@@ -400,6 +405,12 @@ export class Candle_CAN extends CanBase {
 
         const items = this.pendingBaseCmds.get(cmdId)
         if (items && items.length > 0) {
+          if (
+            !msgType.remote &&
+            !data.equals(items[0].data) &&
+            this.periods.emitEcho(canId, msgType, data, msg.TimeStamp, msg.DLC)
+          )
+            return
           const item = items.shift()!
           if (items.length == 0) {
             this.pendingBaseCmds.delete(cmdId)
@@ -418,6 +429,8 @@ export class Candle_CAN extends CanBase {
           this.log.canBase(message)
           this.event.emit(cmdId, message)
           item.resolve(msg.TimeStamp)
+        } else {
+          this.periods.emitEcho(canId, msgType, data, msg.TimeStamp, msg.DLC)
         }
       } else {
         if (isErr) {
@@ -641,6 +654,12 @@ export class Candle_CAN extends CanBase {
   }
 
   close(isReset = false, msg?: string) {
+    if (this.closed) return
+    if (!isReset) {
+      this.closed = true
+      this._close()
+      Candle.FreeTSFN(this.id)
+    }
     this.readAbort.abort()
 
     for (const [key, value] of this.rejectBaseMap) {
@@ -661,9 +680,7 @@ export class Candle_CAN extends CanBase {
       // Reset logic would go here
       return
     } else {
-      this.closed = true
       this.log.close()
-      Candle.FreeTSFN(this.id)
       Candle.candle_channel_stop(this.target, this.channel)
       const deviceEntry = Candle_CAN.openedDevices.get(this.devicePath)
       if (deviceEntry) {
@@ -674,7 +691,6 @@ export class Candle_CAN extends CanBase {
         }
       }
     }
-    this._close()
   }
   writeBase(
     //发送报文

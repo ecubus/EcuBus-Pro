@@ -14,6 +14,7 @@ import {
 } from '../share/can'
 import { queue, QueueObject } from 'async'
 import { CAN_SOCKET, CanBase } from './base'
+import { writeCanFrame } from './txScheduler'
 import { v4 } from 'uuid'
 
 export interface CanTp {
@@ -306,30 +307,39 @@ export class CAN_TP implements CanTp {
   }
   async sendCanFrame(addr: CanAddr, data: Buffer) {
     return new Promise<{ ts: number }>((resolve, reject) => {
+      // Never submit a deferred frame after N_As or a cancelled transfer.
+      const pending = new AbortController()
+      const closed = this.abortAllController.signal
+      const onClose = () => {
+        clearTimeout(timer)
+        pending.abort()
+        reject(new TpError(TP_ERROR_ID.TP_BUS_CLOSED, addr))
+      }
       const timer = setTimeout(() => {
+        closed.removeEventListener('abort', onClose)
+        pending.abort()
         reject(new TpError(TP_ERROR_ID.TP_TIMEOUT_A, addr, data))
       }, addr.nAs)
-      this.base
-        .writeBase(
-          addrToId(addr),
-          {
-            ...addr,
-            uuid: this.uuid
-          },
-          data
-        )
+      if (closed.aborted) return onClose()
+      closed.addEventListener('abort', onClose, { once: true })
+      writeCanFrame(
+        this.base,
+        addrToId(addr),
+        { ...addr, uuid: this.uuid },
+        data,
+        undefined,
+        pending.signal
+      )
         .then((ts) => {
           clearTimeout(timer)
+          closed.removeEventListener('abort', onClose)
           resolve({ ts })
         })
         .catch((err) => {
           clearTimeout(timer)
+          closed.removeEventListener('abort', onClose)
           reject(new TpError(TP_ERROR_ID.TP_BUS_ERROR, addr, data, err.message))
         })
-
-      this.abortAllController.signal.onabort = () => {
-        reject(new TpError(TP_ERROR_ID.TP_BUS_CLOSED, addr))
-      }
     })
   }
   async sendFC(addr: CanAddr, fs: number, listenOnly: boolean) {
@@ -367,8 +377,10 @@ export class CAN_TP implements CanTp {
       const timer = setTimeout(() => {
         reject(new TpError(TP_ERROR_ID.TP_TIMEOUT_A, addr, sendData))
       }, addr.nAr)
-      this.base
-        .writeBase(addrToId(addr), addr, padding ? paddingData : sendData)
+      // Flow control must not wait behind our own outgoing segmented payload.
+      writeCanFrame(this.base, addrToId(addr), addr, padding ? paddingData : sendData, {
+        kind: 'flowControl'
+      })
         .then((ts) => {
           clearTimeout(timer)
           resolve({
@@ -613,9 +625,6 @@ export class CAN_TP implements CanTp {
           sendLen += usedLen
 
           sn++
-          if (sessionStMin > 0) {
-            await this.delay(sessionStMin, addr)
-          }
           if (sn == 0x10) {
             sn = 0
           }
@@ -626,6 +635,11 @@ export class CAN_TP implements CanTp {
               waitFlowControl = true
               sessionCurBs = 0
             }
+          }
+          // At a block boundary the next FC already applies STmin. The
+          // final CF has no successor and must not delay response handling.
+          if (sendLen < data.length && !waitFlowControl && sessionStMin > 0) {
+            await this.delay(sessionStMin, addr)
           }
         }
         socket.close()

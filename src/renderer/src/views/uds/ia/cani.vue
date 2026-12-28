@@ -323,6 +323,8 @@
               style="width: 100%"
               controls-position="right"
               :min="1"
+              :precision="3"
+              :max="2147483647"
               :disabled="
                 dataBase.ia[editIndex].action[popoverIndex].trigger.type != 'periodic' ||
                 periodTimer[popoverIndex]
@@ -497,6 +499,7 @@
 </template>
 <script lang="ts" setup>
 import { ArrowDown } from '@element-plus/icons-vue'
+import { ElMessage } from 'element-plus'
 import { ref, onMounted, onUnmounted, computed, toRef, nextTick, watch } from 'vue'
 import {
   CAN_ID_TYPE,
@@ -1064,7 +1067,12 @@ function sendFrame(index: number) {
         window.electron.ipcRenderer.send('ipc-stop-can-period', key)
       } else {
         runtime.setCanPeriod(key, true)
-        window.electron.ipcRenderer.send('ipc-send-can-period', key, cloneDeep(frame))
+        window.electron.ipcRenderer
+          .invoke('ipc-send-can-period', key, cloneDeep(frame))
+          .catch((err) => {
+            runtime.removeCanPeriod(key)
+            ElMessage.error(err.message)
+          })
       }
     }
   }

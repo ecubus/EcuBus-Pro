@@ -23,6 +23,7 @@ import { v4 } from 'uuid'
 import { TpError, CanTp, TP_ERROR_ID } from '../cantp'
 import { CanLOG } from '../../log'
 import { CanBase } from '../base'
+import { NativePeriodChannel } from '../nativePeriod'
 import {
   isPeakLoopback,
   isPeakReadEmpty,
@@ -392,13 +393,7 @@ export class PEAK_TP extends CanBase implements CanTp {
   // recvTpQueue = new Map<string, ({ data: Buffer, ts: number } | TpError)[]>()
   // recvTpPending = new Map<string, { resolve: (value: { data: Buffer, ts: number }) => void, reject: (reason: TpError) => void }>()
   closed = false
-  periodIds: Record<
-    number,
-    {
-      msg: CanMessage
-      taskId: string[]
-    }
-  > = {}
+  private readonly periods = new NativePeriodChannel(this)
   resetStartTs(): void {
     PEAK_TP.startTime = getTsUs()
   }
@@ -462,7 +457,14 @@ export class PEAK_TP extends CanBase implements CanTp {
       throw new Error('device not found')
     }
     this.log = new CanLOG('PEAK', this.info.name, this.id, this.event)
-    peak.CreateTSFN(this.handle, this.id, this.callback.bind(this), this.info.canfd)
+    peak.CreateTSFN(
+      this.handle,
+      this.id,
+      this.callback.bind(this),
+      this.info.canfd,
+      this.periods.api
+    )
+    this.periods.attach()
 
     const buf = Buffer.alloc(1)
 
@@ -507,44 +509,6 @@ export class PEAK_TP extends CanBase implements CanTp {
     const buf = Buffer.alloc(1)
     buf[0] = 1
     peak.CANTP_SetValue_2016(this.handle, peak.PCANTP_PARAMETER_RESET_HARD, buf)
-  }
-  startPeriodSend(message: CanMessage, period: number, duration?: number): string {
-    const taskId: string = peak.StartPeriodSend(
-      this.id,
-      {
-        id: message.id,
-        extendId: message.msgType.idType == CAN_ID_TYPE.EXTENDED,
-        remoteFrame: message.msgType.remote,
-        brs: message.msgType.brs,
-        canfd: message.msgType.canfd,
-        data: [...message.data]
-      },
-      period / 1000
-    )
-    if (this.periodIds[message.id]) {
-      this.periodIds[message.id].taskId.push(taskId)
-    } else {
-      this.periodIds[message.id] = {
-        msg: message,
-        taskId: [taskId]
-      }
-    }
-
-    return taskId
-  }
-  stopPeriodSend(taskId: string): void {
-    const target = Object.values(this.periodIds).find((item) => item.taskId.includes(taskId))
-    if (target) {
-      peak.StopPeriodSend(taskId)
-      const msgId = target.msg.id
-      this.periodIds[msgId].taskId = this.periodIds[msgId].taskId.filter((item) => item != taskId)
-      if (this.periodIds[msgId].taskId.length == 0) {
-        delete this.periodIds[msgId]
-      }
-    }
-  }
-  changePeriodData(taskId: string, data: Buffer): void {
-    peak.ChangeData(taskId, [...data])
   }
   static getValidDevices() {
     const devices: CanDevice[] = []
@@ -617,6 +581,7 @@ export class PEAK_TP extends CanBase implements CanTp {
     return this._setOption(option, value)
   }
   close(isReset = false, msg?: string) {
+    if (this.closed) return
     try {
       this.readAbort.abort()
       for (const [key, value] of this.pendingCmds) {
@@ -686,18 +651,11 @@ export class PEAK_TP extends CanBase implements CanTp {
 
       if (!isReset) {
         this.closed = true
-        this.log.close()
-        peak.CANTP_Uninitialize_2016(this.handle)
-        peak.FreeTSFN(this.id)
-        this.event.emit('close', msg)
         this._close()
-        // Clean up periodic tasks
-        for (const item of Object.values(this.periodIds)) {
-          for (const taskId of item.taskId) {
-            peak.StopPeriodSend(taskId)
-          }
-        }
-        this.periodIds = {}
+        peak.FreeTSFN(this.id)
+        peak.CANTP_Uninitialize_2016(this.handle)
+        this.log.close()
+        this.event.emit('close', msg)
       } else {
         this.reset()
       }
@@ -706,6 +664,7 @@ export class PEAK_TP extends CanBase implements CanTp {
     }
   }
   callback() {
+    if (this.closed) return
     this._read()
   }
 
@@ -860,85 +819,50 @@ export class PEAK_TP extends CanBase implements CanTp {
 
   _processFrameReadMessage(msg: CAN_MSG, ts: number): void {
     const frame = msg.get() as CAN_MSG_FRAME
-    const flags = frame.flags
-
-    if (isPeakLoopback(flags, peak)) {
-      const canId = msg.canInfo.canId
-      const id = `writeBase-${canId}-${msg.canInfo.canMsgType}`
+    const { canId, canMsgType } = msg.canInfo
+    const msgType: CanMsgType = {
+      canfd: (canMsgType & peak.PCANTP_CAN_MSGTYPE_FD) != 0,
+      brs: (canMsgType & peak.PCANTP_CAN_MSGTYPE_BRS) != 0,
+      remote: (canMsgType & peak.PCANTP_CAN_MSGTYPE_RTR) != 0,
+      idType:
+        canMsgType & peak.PCANTP_CAN_MSGTYPE_EXTENDED ? CAN_ID_TYPE.EXTENDED : CAN_ID_TYPE.STANDARD
+    }
+    const data = frame.data
+    if (isPeakLoopback(frame.flags, peak)) {
+      const id = `writeBase-${canId}-${canMsgType}`
       const items = this.pendingBaseCmds.get(id)
-
-      if (items) {
-        const item = items.shift()!
-        peak.CANTP_MsgDataFree_2016(item.msg)
-        if (items.length == 0) {
-          this.pendingBaseCmds.delete(id)
-        }
-        const message: CanMessage = {
-          dir: 'OUT',
-          id: msg.canInfo.canId,
-          data: frame.data,
-          ts: ts,
-          database: item.extra?.database,
-          name: item.extra?.name,
-          msgType: {
-            canfd: (msg.canInfo.canMsgType & peak.PCANTP_CAN_MSGTYPE_FD) != 0,
-            brs: (msg.canInfo.canMsgType & peak.PCANTP_CAN_MSGTYPE_BRS) != 0,
-            remote: (msg.canInfo.canMsgType & peak.PCANTP_CAN_MSGTYPE_RTR) != 0,
-            idType:
-              msg.canInfo.canMsgType & peak.PCANTP_CAN_MSGTYPE_EXTENDED
-                ? CAN_ID_TYPE.EXTENDED
-                : CAN_ID_TYPE.STANDARD,
-            uuid: item.msgType.uuid
-          },
-          device: this.info.name
-        }
-        this.log.canBase(message)
-        this.event.emit(this.getReadBaseId(msg.canInfo.canId, message.msgType), message)
-        item.resolve(ts)
-        return
+      // A periodic echo can race a one-shot write of the same CAN ID.
+      if (!items?.length || (!msgType.remote && !data.equals(items[0].data))) {
+        if (this.periods.emitEcho(canId, msgType, data, ts)) return
       }
-
-      const period = this.periodIds[canId]
-      if (period) {
-        const message: CanMessage = {
-          dir: 'OUT',
-          id: canId,
-          data: frame.data,
-          ts: ts,
-          msgType: {
-            canfd: (msg.canInfo.canMsgType & peak.PCANTP_CAN_MSGTYPE_FD) != 0,
-            brs: (msg.canInfo.canMsgType & peak.PCANTP_CAN_MSGTYPE_BRS) != 0,
-            remote: (msg.canInfo.canMsgType & peak.PCANTP_CAN_MSGTYPE_RTR) != 0,
-            idType:
-              msg.canInfo.canMsgType & peak.PCANTP_CAN_MSGTYPE_EXTENDED
-                ? CAN_ID_TYPE.EXTENDED
-                : CAN_ID_TYPE.STANDARD
-          },
-          device: this.info.name,
-          database: period.msg.database,
-          name: period.msg.name
-        }
-        this.log.canBase(message)
-        this.event.emit(this.getReadBaseId(message.id, message.msgType), message)
+      if (!items?.length) return
+      const item = items.shift()!
+      peak.CANTP_MsgDataFree_2016(item.msg)
+      if (items.length == 0) this.pendingBaseCmds.delete(id)
+      msgType.uuid = item.msgType.uuid
+      const message: CanMessage = {
+        dir: 'OUT',
+        id: canId,
+        data,
+        ts,
+        database: item.extra?.database,
+        name: item.extra?.name,
+        msgType,
+        device: this.info.name
       }
+      this.log.canBase(message)
+      this.event.emit(this.getReadBaseId(canId, msgType), message)
+      item.resolve(ts)
       return
     }
 
-    const id = `readBase-${msg.canInfo.canId}-${msg.canInfo.canMsgType}`
+    const id = `readBase-${canId}-${canMsgType}`
     const message: CanMessage = {
       dir: 'IN',
-      id: msg.canInfo.canId,
-      data: frame.data,
-      ts: ts,
-      msgType: {
-        canfd: (msg.canInfo.canMsgType & peak.PCANTP_CAN_MSGTYPE_FD) != 0,
-        brs: (msg.canInfo.canMsgType & peak.PCANTP_CAN_MSGTYPE_BRS) != 0,
-        remote: (msg.canInfo.canMsgType & peak.PCANTP_CAN_MSGTYPE_RTR) != 0,
-        idType:
-          msg.canInfo.canMsgType & peak.PCANTP_CAN_MSGTYPE_EXTENDED
-            ? CAN_ID_TYPE.EXTENDED
-            : CAN_ID_TYPE.STANDARD
-      },
+      id: canId,
+      data,
+      ts,
+      msgType,
       device: this.info.name,
       database: this.info.database
     }

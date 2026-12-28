@@ -1,6 +1,6 @@
 import path from 'path'
 import fs from 'fs'
-import { CanAddr, CanMessage, formatError, getTsUs, swapAddr } from './share/can'
+import { CAN_ID_TYPE, CanAddr, CanMessage, formatError, getTsUs, swapAddr } from './share/can'
 import { shouldDeliverCanFrameToNode } from './share/canScriptNotify'
 import { CAN_LOG_METHODS, LIN_LOG_METHODS } from './share/logFile'
 import { TesterInfo } from './share/tester'
@@ -45,6 +45,7 @@ import { LinDirection, LinMode, LinMsg } from './share/lin'
 
 import { DOIP, DoipError } from './doip'
 import { CanBase } from './docan/base'
+import { startPeriodicCan, writeCanFrame } from './docan/txScheduler'
 import Transport from 'winston-transport'
 import logo from './logo.html?raw'
 import fsP from 'fs/promises'
@@ -150,11 +151,27 @@ const XCP_ALLOWED_METHODS = new Set<string>([
   'programVerify'
 ])
 
+// Worker postMessage turns Buffers into Uint8Arrays. Check numeric arrays before
+// conversion because Buffer.from() silently truncates out-of-range values.
+function periodicCanPayload(data: unknown): Buffer {
+  if (data instanceof Uint8Array) return Buffer.from(data)
+  if (!Array.isArray(data)) throw new TypeError('Periodic CAN data must be a byte array')
+  for (const byte of data) {
+    if (!Number.isInteger(byte) || byte < 0 || byte > 255) {
+      throw new RangeError('Periodic CAN data must contain integer bytes from 0 to 255')
+    }
+  }
+  return Buffer.from(data)
+}
+
 export class NodeClass {
   pool?: UdsTester
   private cantp: CAN_TP[] = []
   private lintp: LIN_TP[] = []
   private cantpSocketMap: Map<string, { tp: CAN_TP; socket: CAN_TP_SOCKET }> = new Map()
+  private periodicCanTasks = new Map<number, ReturnType<typeof startPeriodicCan>>()
+  private nextPeriodicCanHandle = 1
+  private periodicCanClosed = false
   private xcpMasterMap: Map<
     string,
     {
@@ -251,7 +268,10 @@ export class NodeClass {
         this.testers,
         this.testOptions
       )
-      this.pool.onExit = () => this.closeAllXcp()
+      this.pool.onExit = () => {
+        this.closePeriodicCanTasks()
+        this.closeAllXcp()
+      }
       if (this.testOptions) {
         this.log?.systemMsg(`START  Test Config ${this.nodeItem.name} starting`, getTsUs(), 'info')
       }
@@ -1061,6 +1081,18 @@ export class NodeClass {
       }
     }
   }
+  private closePeriodicCanTasks() {
+    this.periodicCanClosed = true
+    for (const task of this.periodicCanTasks.values()) {
+      try {
+        task.stop()
+      } catch (error) {
+        sysLog.warn(`Failed to stop periodic CAN task: ${formatError(error)}`)
+      }
+    }
+    this.periodicCanTasks.clear()
+  }
+
   async canApi(data: any): Promise<any> {
     const { op } = data
 
@@ -1077,6 +1109,56 @@ export class NodeClass {
         if (item) return item
       }
       throw new Error('no CAN device attached to this node')
+    }
+
+    if (op === 'startPeriodicCan') {
+      if (this.periodicCanClosed) throw new Error('node is closing')
+      if (data.device == null && this.canBaseId.length > 1) {
+        throw new Error('Specify a device when multiple CAN channels are attached')
+      }
+      const base = findCanBase(data.device)
+      const flags = data.msgType ?? {}
+      if (typeof flags !== 'object' || Array.isArray(flags)) {
+        throw new TypeError('Periodic CAN msgType must be an object')
+      }
+      for (const flag of ['canfd', 'brs', 'remote', 'esi']) {
+        if (flags[flag] !== undefined && typeof flags[flag] !== 'boolean') {
+          throw new TypeError(`Periodic CAN ${flag} must be a boolean`)
+        }
+      }
+      const message: CanMessage = {
+        id: data.id,
+        device: base.info.name,
+        dir: 'OUT',
+        name: data.name,
+        database: data.database ?? base.info.database,
+        data: periodicCanPayload(data.data),
+        msgType: {
+          idType: flags.idType ?? CAN_ID_TYPE.STANDARD,
+          canfd: flags.canfd ?? false,
+          brs: flags.brs ?? false,
+          remote: flags.remote ?? false,
+          esi: flags.esi,
+          uuid: this.nodeItem.id
+        }
+      }
+      const task = startPeriodicCan(base, message, data.periodUs)
+      const handle = this.nextPeriodicCanHandle++
+      this.periodicCanTasks.set(handle, task)
+      return handle
+    }
+
+    if (op === 'updatePeriodicCan') {
+      const task = this.periodicCanTasks.get(data.handle)
+      if (!task) throw new Error('Periodic CAN task has stopped')
+      task.update(periodicCanPayload(data.data))
+      return
+    }
+
+    if (op === 'stopPeriodicCan') {
+      this.periodicCanTasks.get(data.handle)?.stop()
+      this.periodicCanTasks.delete(data.handle)
+      return
     }
 
     if (op === 'createConnection') {
@@ -1566,7 +1648,7 @@ export class NodeClass {
       if (this.canBaseId.length == 1) {
         const baseItem = this.canBaseMap.get(this.canBaseId[0])
         if (baseItem) {
-          return await baseItem.writeBase(frame.id, frame.msgType, frame.data, {
+          return await writeCanFrame(baseItem, frame.id, frame.msgType, frame.data, {
             database: baseItem.info.database
           })
         }
@@ -1574,7 +1656,7 @@ export class NodeClass {
       for (const c of this.canBaseId) {
         const baseItem = this.canBaseMap.get(c)
         if (baseItem && baseItem.info.name == frame.device) {
-          return await baseItem.writeBase(frame.id, frame.msgType, frame.data, {
+          return await writeCanFrame(baseItem, frame.id, frame.msgType, frame.data, {
             database: baseItem.info.database
           })
         }
@@ -1950,6 +2032,7 @@ export class NodeClass {
     this.close()
   }
   close() {
+    this.closePeriodicCanTasks()
     if (this.pool) {
       //remove can
       this.canBaseMap.forEach((base) => {

@@ -12,16 +12,17 @@ import {
   getDlcByLen
 } from '../../share/can'
 import { EventEmitter } from 'events'
-import { queue, QueueObject } from 'async'
+import { priorityQueue, type AsyncPriorityQueue } from 'async'
 import { v4 } from 'uuid'
 import { TpError, CanTp, TP_ERROR_ID } from '../cantp'
 import { CanLOG } from '../../log'
-import { CanBase } from '../base'
+import { CanBase, type CanTxOptions } from '../base'
 
 // SLCAN Protocol Constants
 const SLCAN_MTU = 40
 const SLCAN_STD_ID_LEN = 3
 const SLCAN_EXT_ID_LEN = 8
+const SLCAN_BAUD_RATE = 1000000
 
 // SLCAN Bitrate Commands
 const SLCAN_BITRATE_COMMANDS: Record<number, string> = {
@@ -102,12 +103,22 @@ interface WriteOperation {
   id: number
   msgType: CanMsgType
   data: Buffer
-  extra?: { database?: string; name?: string }
+  extra?: CanTxOptions
   resolve: (value: number) => void
   reject: (reason: CanError) => void
 }
 
 export class SLCAN_CAN extends CanBase {
+  override get txConfirmation(): 'queued' {
+    // Serial drain is not a CAN controller TX acknowledgement.
+    return 'queued'
+  }
+  override transportTimeUs(type: CanMsgType, payloadLength: number) {
+    // Command, identifier, DLC, hexadecimal payload and CR, at 8N1.
+    const idChars = type.idType === CAN_ID_TYPE.EXTENDED ? SLCAN_EXT_ID_LEN : SLCAN_STD_ID_LEN
+    const chars = 3 + idChars + (type.remote ? 0 : 2 * payloadLength)
+    return Math.ceil((chars * 10 * 1e6) / SLCAN_BAUD_RATE) + (this.info.slcanDelay ?? 0) * 1000
+  }
   id: string
   info: CanBaseInfo
   log: CanLOG
@@ -131,7 +142,7 @@ export class SLCAN_CAN extends CanBase {
   private msgQueue: string[] = []
 
   // Write queue to serialize write operations
-  private writeQueue: QueueObject<WriteOperation>
+  private writeQueue: AsyncPriorityQueue<WriteOperation>
   private isWriting = false
 
   // Device kind by serial port path, filled by getValidDevices()
@@ -148,14 +159,14 @@ export class SLCAN_CAN extends CanBase {
     this.attachCanMessage(this.busloadCb)
 
     // Initialize write queue
-    this.writeQueue = queue(async (operation: WriteOperation) => {
+    this.writeQueue = priorityQueue(async (operation: WriteOperation) => {
       await this.processWriteOperation(operation)
     }, 1) // Concurrency of 1 ensures serialized writes
 
     // Create and open serial port directly
     this.serialPort = new SerialPort({
       path: this.info.handle,
-      baudRate: 1000000,
+      baudRate: SLCAN_BAUD_RATE,
       dataBits: 8,
       parity: 'none',
       stopBits: 1,
@@ -581,10 +592,26 @@ export class SLCAN_CAN extends CanBase {
   }
 
   close(isReset = false, msg?: string) {
+    if (this.closed) return
+    if (!isReset) {
+      this.closed = true
+      this._close()
+    }
     try {
       this.readAbort.abort()
 
-      // Clear write queue
+      // Reject queued writes before clearing them so no task stays busy forever.
+      this.writeQueue.remove(({ data: item }) => {
+        item.reject(
+          new CanError(
+            isReset ? CAN_ERROR_ID.CAN_BUS_ERROR : CAN_ERROR_ID.CAN_BUS_CLOSED,
+            item.msgType,
+            item.data,
+            msg
+          )
+        )
+        return true
+      })
       this.writeQueue.kill()
 
       for (const [key, value] of this.rejectBaseMap) {
@@ -600,14 +627,12 @@ export class SLCAN_CAN extends CanBase {
       this.rejectBaseMap.clear()
 
       if (!isReset) {
-        this.closed = true
         this.log.close()
 
         this.serialPort.write('C\r') // Close CAN port
         this.serialPort.flush()
         this.serialPort.close()
 
-        this._close()
         this.event.emit('close', msg)
       }
     } catch (e) {
@@ -669,12 +694,7 @@ export class SLCAN_CAN extends CanBase {
     )
   }
 
-  writeBase(
-    id: number,
-    msgType: CanMsgType,
-    data: Buffer,
-    extra?: { database?: string; name?: string }
-  ): Promise<number> {
+  writeBase(id: number, msgType: CanMsgType, data: Buffer, extra?: CanTxOptions): Promise<number> {
     const cmdId = `writeBase-${id}-${this.msgTypeToNumber(msgType)}`
 
     if (msgType.canfd && data.length > 64) {
@@ -693,19 +713,23 @@ export class SLCAN_CAN extends CanBase {
     msgType: CanMsgType,
     cmdId: string,
     data: Buffer,
-    extra?: { database?: string; name?: string }
+    extra?: CanTxOptions
   ): Promise<number> {
     return new Promise<number>(
       (resolve: (value: number) => void, reject: (reason: CanError) => void) => {
-        // Add write operation to queue for serialized execution
-        this.writeQueue.push({
-          id,
-          msgType,
-          data,
-          extra,
-          resolve,
-          reject
-        })
+        // Leave the current serial write intact and prioritize the next one.
+        const rank = extra?.kind === 'flowControl' ? 0 : extra?.kind === 'periodic' ? 1 : 2
+        this.writeQueue.push(
+          {
+            id,
+            msgType,
+            data,
+            extra,
+            resolve,
+            reject
+          },
+          rank
+        )
       }
     )
   }

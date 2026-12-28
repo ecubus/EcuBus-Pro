@@ -42,17 +42,38 @@ Util.Init(() => {
 定时器是node.js的内置功能，您可以使用它来执行一些周期性工作。有关定时器的更多详细信息，请参阅[Timer](https://nodejs.org/api/timers.html)
 
 ```typescript
-// periodical output can message
-let timer = setInterval(() => {
-  outputCan(canMsg)
-}, 1000)
-
-// stop the timer
-clearInterval(timer)
-
-//refresh the timer
-timer.refresh()
+const timer = setInterval(() => console.log('已过去一秒'), 1000)
+Util.End(() => clearInterval(timer))
 ```
+
+#### 周期发送 CAN 报文
+
+在脚本或测试节点中调用一次 `startPeriodicCan`，通道就会按周期发送最新数据。下面的示例每 100 ms 发送一帧网络管理报文。按 **u** 键可修改第二个字节，发送周期保持不变。
+
+```typescript
+import { startPeriodicCan, type PeriodicCanTask, Util } from 'ECB'
+
+let nm: PeriodicCanTask | undefined
+Util.Init(async () => {
+  nm = await startPeriodicCan({
+    id: 0x510,
+    periodUs: 100_000,
+    data: [1, 0, 0, 0, 0, 0, 0, 0]
+  })
+})
+Util.OnKey('u', async () => {
+  await nm?.update([1, 1, 0, 0, 0, 0, 0, 0])
+})
+Util.End(async () => {
+  await nm?.stop()
+})
+```
+
+- `periodUs` 的单位是微秒，最小值为 1,000，须填写整数。节点连接了多条 CAN 通道时，请用 `device` 指定通道名称。
+- 默认发送经典 CAN 标准数据帧。在支持 CAN FD 的通道上，可以设置 `msgType: { canfd: true, brs: true }`。如需复用传给 `output` 的报文，可调用 `await startPeriodicCan({ ...frame, periodUs: 100_000 })`。
+- 同一通道的所有周期报文都参与[发送调度](../can/can.md)，无需设置优先级。调度器根据最近的周期发送时刻和在途帧预计占用总线的时间，决定何时提交下一帧下载数据。
+- 支持板载定时的 Kvaser 通道只要有可用缓冲区，就可以将任一周期任务交给设备执行。由主机定时时，支持原生周期发送的适配器由 C++ 线程直接发送，其他适配器由原生定时器唤醒主进程发送。若注册了 `setTxPending`，每帧发送前都会等待脚本回调，可能增加抖动。
+- `update` 接受 `Buffer`、`Uint8Array` 或字节数组。`stop` 停止后续调度，已经提交给驱动的帧仍可能发出。节点退出时会自动清理剩余任务。
 
 #### 按键事件
 
@@ -61,7 +82,7 @@ timer.refresh()
 ```typescript
 // listen to the key event
 Util.OnKey('s', () => {
-  outputCan(canMsg)
+  output(canMsg)
 })
 ```
 

@@ -38,6 +38,7 @@ import {
 import { buildCanInterPayload, interactionPayloadLength } from '../share/canIaData'
 import { ASC_END, ASC_EOL, formatAscHeader, formatCanError, formatCanMessage } from '../share/asc'
 import { CAN_SOCKET, CanBase } from '../docan/base'
+import { startPeriodicCan, type PeriodicCanTask } from '../docan/txScheduler'
 import { CAN_TP, TpError } from '../docan/cantp'
 import { getParamBuffer, getTxPdu, UdsAddress, UdsDevice } from '../share/uds'
 import { TesterInfo } from '../share/tester'
@@ -1021,12 +1022,9 @@ ipcMain.handle('ipc-replay-get-state', async (event, ...arg) => {
 })
 
 interface timerType {
-  socket: CAN_SOCKET
-  period: number
+  task: PeriodicCanTask
   ia: CanInterAction
-  timer?: NodeJS.Timeout
-  taskId?: string
-  data: Buffer | null
+  data: Buffer
 }
 const timerMap = new Map<string, timerType>()
 const someipPeriodMap = new Map<string, { clientKey: string }>()
@@ -1055,15 +1053,7 @@ export function globalStop(emit = false): Promise<void> {
     })
     udsTesterMap.clear()
 
-    timerMap.forEach((value) => {
-      if (value.timer) {
-        clearTimeout(value.timer)
-      }
-      if (value.taskId) {
-        value.socket.stopPeriodSend?.(value.taskId)
-      }
-      value.socket.close()
-    })
+    timerMap.forEach(({ task }) => task.stop())
     timerMap.clear()
     someipPeriodMap.forEach((value, key) => {
       const client = someipMap.get(value.clientKey)
@@ -1322,14 +1312,6 @@ ipcMain.on('ipc-send-can', (event, ...arg) => {
   }
 })
 
-// ipcMain.handle('ipc-get-can-period', (event, ...arg) => {
-//     const info: Record<string, number> = {}
-//     timerMap.forEach((value, key) => {
-//         info[key] = value.period
-//     })
-//     return info
-// })
-
 function runWithoutPeriodRefresh(fn: () => void) {
   deferPeriodRefresh++
   try {
@@ -1362,13 +1344,6 @@ function linkedPayload(ia: CanInterAction): Buffer {
   return buildCanInterPayload(ia)
 }
 
-function send(id: string) {
-  const item = timerMap.get(id)
-  if (!item) return
-  item.socket.write(buildCanInterPayload(item.ia)).catch(() => {
-    null
-  })
-}
 ipcMain.on('ipc-update-can-signal', (event, ...arg) => {
   const dbName = arg[0] as string
   const id = arg[1] as number
@@ -1388,10 +1363,12 @@ ipcMain.on('ipc-update-can-signal', (event, ...arg) => {
   }
 })
 function pushPeriodPayload(item: timerType, data: Buffer) {
-  const changed = !item.data || data.compare(item.data) != 0
-  item.data = data
-  if (changed && item.taskId && item.socket.changePeriodData) {
-    item.socket.changePeriodData(item.taskId, data)
+  if (data.equals(item.data)) return
+  try {
+    item.task.update(data)
+    item.data = data
+  } catch (err) {
+    sysLog.error(`Failed to update periodic CAN 0x${item.ia.id}: ${err}`)
   }
 }
 
@@ -1449,97 +1426,48 @@ ipcMain.on('ipc-update-can-period', (event, ...arg) => {
     pushPeriodPayload(item, linkedPayload(item.ia))
   }
 })
-ipcMain.on('ipc-send-can-period', (event, ...arg) => {
-  const id = arg[0] as string
-  const ia = arg[1] as CanInterAction
-
-  const canBase = canBaseMap.get(ia.channel)
-  if (canBase) {
-    const fd = ia.type.includes('fd')
-    if (fd) {
-      if (canBase.info.canfd == false) {
-        sysLog.error(`can device ${canBase.info.vendor}-${canBase.info.handle} not enable canfd`)
-        return
-      }
-    }
-    const socket = new CAN_SOCKET(
-      canBase,
-      parseInt(ia.id, 16),
-      {
+function startPanelCanPeriod(id: string, ia: CanInterAction) {
+  const base = canBaseMap.get(ia.channel)
+  if (!base) throw new Error('CAN device not found')
+  timerMap.get(id)?.task.stop()
+  timerMap.delete(id)
+  const fd = ia.type.includes('fd')
+  const data = linkedPayload(ia)
+  const task = startPeriodicCan(
+    base,
+    {
+      id: parseInt(ia.id, 16),
+      name: ia.name,
+      database: ia.database,
+      msgType: {
         idType: ia.type.includes('e') ? CAN_ID_TYPE.EXTENDED : CAN_ID_TYPE.STANDARD,
-        brs: ia.brs || false,
+        brs: fd && !!ia.brs,
         canfd: fd,
-        remote: ia.remote || false
+        remote: !!ia.remote
       },
-      {
-        database: ia.database,
-        name: ia.name
-      }
-    )
-    //if timer exist, clear it
-    const timer = timerMap.get(id)
-    if (timer) {
-      if (timer.timer) {
-        clearTimeout(timer.timer)
-      }
-      if (timer.taskId) {
-        timer.socket.stopPeriodSend?.(timer.taskId)
-      }
-      timer.socket.close()
-      timerMap.delete(id)
-    }
-    let taskId: string | undefined
-    let newTimer: NodeJS.Timeout | undefined
-    // Link raw bytes to signals before the first tick so interval and hardware periods match.
-    const dataSent: Buffer | null = linkedPayload(ia)
-    if (socket.startPeriodSend) {
-      const initMsg: CanMessage = {
-        id: parseInt(ia.id, 16),
-        name: ia.name,
-        database: ia.database,
-        msgType: {
-          idType: ia.type.includes('e') ? CAN_ID_TYPE.EXTENDED : CAN_ID_TYPE.STANDARD,
-          brs: ia.brs || false,
-          canfd: fd,
-          remote: ia.remote || false
-        },
-        data: dataSent,
-        dir: 'OUT'
-      }
-      taskId = socket.startPeriodSend(initMsg, ia.trigger.period || 10)
-    } else {
-      newTimer = setInterval(() => {
-        send(id)
-      }, ia.trigger.period || 10)
-    }
+      data,
+      dir: 'OUT'
+    },
+    Math.round((ia.trigger.period ?? 10) * 1000)
+  )
+  timerMap.set(id, { task, ia, data })
+}
 
-    //create new timer
-
-    timerMap.set(id, {
-      socket: socket,
-      period: ia.trigger.period || 10,
-      timer: newTimer,
-      taskId: taskId,
-      ia: ia,
-      data: dataSent
-    })
-  } else {
-    sysLog.error(`can device not found`)
+ipcMain.handle('ipc-send-can-period', (_event, id: string, ia: CanInterAction) =>
+  startPanelCanPeriod(id, ia)
+)
+// Existing panels also start periods using fire-and-forget IPC.
+ipcMain.on('ipc-send-can-period', (_event, id: string, ia: CanInterAction) => {
+  try {
+    startPanelCanPeriod(id, ia)
+  } catch (err) {
+    sysLog.error(`Failed to start periodic CAN (${id}): ${err}`)
   }
 })
-ipcMain.on('ipc-stop-can-period', (event, ...arg) => {
-  const id = arg[0] as string
-  const timer = timerMap.get(id)
-  if (timer) {
-    if (timer.timer) {
-      clearTimeout(timer.timer)
-    }
-    if (timer.taskId) {
-      timer.socket.stopPeriodSend?.(timer.taskId)
-    }
-    timer.socket.close()
-    timerMap.delete(id)
-  }
+
+ipcMain.on('ipc-stop-can-period', (_event, id: string) => {
+  timerMap.get(id)?.task.stop()
+  timerMap.delete(id)
 })
 
 ipcMain.on('ipc-update-lin-signals', (event, ...arg) => {

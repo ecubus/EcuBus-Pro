@@ -16,6 +16,7 @@ import { CanLOG } from '../../log'
 import ZLG from './../build/Release/zlg.node'
 import { platform } from 'os'
 import { CanBase } from '../base'
+import { NativePeriodChannel } from '../nativePeriod'
 
 interface CANFrame {
   canId: number
@@ -42,6 +43,10 @@ export class ZLG_CAN extends CanBase {
   startTime = getTsUs()
   tsOffset: number | undefined
   private readAbort = new AbortController()
+  private readonly periods = new NativePeriodChannel(this, (ts) => ts)
+  override get txConfirmation(): 'queued' | 'echo' {
+    return this.canMiniBug ? 'queued' : 'echo'
+  }
   pendingBaseCmds = new Map<
     string,
     {
@@ -181,11 +186,16 @@ export class ZLG_CAN extends CanBase {
       this.callback.bind(this),
       this.callbackFd.bind(this),
       this.id + 'error',
-      this.callbackError.bind(this)
+      this.callbackError.bind(this),
+      this.periods.api,
+      this.canMiniBug,
+      getTsUs() - this.startTime
     )
+    this.periods.attach()
     this.attachCanMessage(this.busloadCb)
   }
   callbackError() {
+    if (this.closed) return
     this.log.error(getTsUs() - this.startTime, 'bus error')
     this.close(true)
   }
@@ -208,7 +218,13 @@ export class ZLG_CAN extends CanBase {
     if (frame.isEcho) {
       //tx confirm
       const items = this.pendingBaseCmds.get(cmdId)
-      if (items) {
+      if (items?.length) {
+        if (
+          !frame.msgType.remote &&
+          !frame.data.equals(items[0].data) &&
+          this.periods.emitEcho(frame.canId, frame.msgType, frame.data, ts)
+        )
+          return
         const item = items.shift()!
         frame.msgType.uuid = item.msgType.uuid
         if (items.length == 0) {
@@ -228,6 +244,8 @@ export class ZLG_CAN extends CanBase {
         this.log.canBase(message)
         this.event.emit(this.getReadBaseId(frame.canId, message.msgType), message)
         item.resolve(ts)
+      } else {
+        this.periods.emitEcho(frame.canId, frame.msgType, frame.data, ts)
       }
     } else {
       //rx
@@ -246,7 +264,7 @@ export class ZLG_CAN extends CanBase {
     // console.log('read',id.value(),dlc.value(),flag.value(),time.value())
   }
   async callback(num: number) {
-    if (num == 0) {
+    if (num == 0 || this.closed) {
       return
     }
     const frames = new ZLG.ReceiveDataArray(num)
@@ -287,7 +305,7 @@ export class ZLG_CAN extends CanBase {
     }
   }
   async callbackFd(num: number) {
-    if (num == 0) {
+    if (num == 0 || this.closed) {
       return
     }
     const frames = new ZLG.ReceiveFDDataArray(num)
@@ -481,7 +499,12 @@ export class ZLG_CAN extends CanBase {
   }
 
   close(isReset = false, msg?: string) {
-    // clearInterval(this.timer)
+    if (this.closed) return
+    if (!isReset) {
+      this.closed = true
+      this._close()
+      ZLG.FreeTSFN(this.id)
+    }
 
     this.readAbort.abort()
 
@@ -504,7 +527,6 @@ export class ZLG_CAN extends CanBase {
       ZLG.ZCAN_StartCAN(this.channel)
       //this._close(CAN_ERROR_ID.CAN_BUS_CLOSED, msg)
     } else {
-      this.closed = true
       this.log.close()
 
       const target = deviceMap.get(`${this.deviceType}_${this.index}`)
@@ -518,8 +540,6 @@ export class ZLG_CAN extends CanBase {
           deviceMap.delete(`${this.deviceType}_${this.index}`)
         }
       }
-      ZLG.FreeTSFN(this.id)
-      this._close()
     }
   }
 

@@ -21,6 +21,7 @@ import VECTOR from './../build/Release/vector.node'
 import { isVectorCanChannel, isVectorVirtualChannel, XL_BUS_TYPE_CAN } from './channel'
 import { platform } from 'os'
 import { CanBase } from '../base'
+import { NativePeriodChannel } from '../nativePeriod'
 
 interface CANFrame {
   canId: number
@@ -58,13 +59,7 @@ export class VECTOR_CAN extends CanBase {
   private channelMask = 0
   private PermissionMask = new VECTOR.XLACCESS()
   private PortHandle = new VECTOR.XLPORTHANDLE()
-  periodIds: Record<
-    number,
-    {
-      msg: CanMessage
-      taskId: string[]
-    }
-  > = {}
+  private readonly periods = new NativePeriodChannel(this)
   startTime = getTsUs() //启动时间
   tsOffset: number | undefined //偏移时间
   private readAbort = new AbortController() //创建一个控制器对象，用来中止一个或多个Web请求
@@ -269,49 +264,11 @@ export class VECTOR_CAN extends CanBase {
       this.id,
       this.callback.bind(this), //标准CAN帧回调函数
       this.channelMask,
-      this.info.canfd
+      this.info.canfd,
+      this.periods.api
     )
+    this.periods.attach()
     this.attachCanMessage(this.busloadCb)
-  }
-  startPeriodSend(message: CanMessage, period: number, duration?: number): string {
-    const taskId: string = VECTOR.StartPeriodSend(
-      this.id,
-      {
-        id: message.id,
-        extendId: message.msgType.idType == CAN_ID_TYPE.EXTENDED,
-        remoteFrame: message.msgType.remote,
-        brs: message.msgType.brs,
-        canfd: message.msgType.canfd,
-        data: [...message.data]
-      },
-      period / 1000,
-      duration || 0
-    )
-    if (this.periodIds[message.id]) {
-      this.periodIds[message.id].taskId.push(taskId)
-    } else {
-      this.periodIds[message.id] = {
-        msg: message,
-        taskId: [taskId]
-      }
-    }
-
-    return taskId
-  }
-  stopPeriodSend(taskId: string): void {
-    const target = Object.values(this.periodIds).find((item) => item.taskId.includes(taskId))
-    if (target) {
-      VECTOR.StopPeriodSend(taskId)
-      this.periodIds[target.msg.id].taskId = this.periodIds[target.msg.id].taskId.filter(
-        (item) => item != taskId
-      )
-      if (this.periodIds[target.msg.id].taskId.length == 0) {
-        delete this.periodIds[target.msg.id]
-      }
-    }
-  }
-  changePeriodData(taskId: string, data: Buffer): void {
-    VECTOR.ChangeData(taskId, [...data])
   }
   static dllLoaded = false
   static driverLoad = false
@@ -346,7 +303,14 @@ export class VECTOR_CAN extends CanBase {
       //回传
       //tx confirm
       const items = this.pendingBaseCmds.get(cmdId)
-      if (items) {
+      if (items?.length) {
+        // A periodic echo can race a one-shot write of the same CAN ID.
+        if (
+          !frame.msgType.remote &&
+          !frame.data.equals(items[0].data) &&
+          this.periods.emitEcho(frame.canId, frame.msgType, frame.data, ts, frame.dlc)
+        )
+          return
         const item = items.shift()!
         frame.msgType.uuid = item.msgType.uuid
         if (items.length == 0) {
@@ -368,22 +332,7 @@ export class VECTOR_CAN extends CanBase {
         this.event.emit(this.getReadBaseId(frame.canId, message.msgType), message)
         item.resolve(ts)
       } else {
-        const period = this.periodIds[frame.canId]
-        if (period) {
-          const message: CanMessage = {
-            dir: 'OUT',
-            id: frame.canId,
-            dlc: frame.dlc,
-            data: frame.data,
-            ts: ts,
-            msgType: frame.msgType,
-            device: this.info.name,
-            database: period.msg.database,
-            name: period.msg.name
-          }
-          this.log.canBase(message)
-          this.event.emit(this.getReadBaseId(message.id, message.msgType), message)
-        }
+        this.periods.emitEcho(frame.canId, frame.msgType, frame.data, ts, frame.dlc)
       }
     } else {
       //非回传帧
@@ -404,6 +353,7 @@ export class VECTOR_CAN extends CanBase {
   }
 
   async callback() {
+    if (this.closed) return
     let num = 1
     if (!this.info.canfd) {
       // 普通CAN接收
@@ -462,6 +412,7 @@ export class VECTOR_CAN extends CanBase {
   }
 
   async callbackFd() {
+    if (this.closed) return
     let xlStatus = 0
     const frames = new VECTOR.XLCANRXEVENT(1)
 
@@ -605,6 +556,7 @@ export class VECTOR_CAN extends CanBase {
   }
 
   close(isReset = false, msg?: string) {
+    if (this.closed) return
     //关闭设备
     // clearInterval(this.timer)
 
@@ -635,13 +587,13 @@ export class VECTOR_CAN extends CanBase {
     } else {
       //不复位
       this.closed = true
+      this._close()
+      VECTOR.FreeTSFN(this.id)
       this.log.close()
 
       VECTOR.xlDeactivateChannel(this.PortHandle.value(), this.channelMask) //所选的通道退出总线。如果没有其他情况，通道将被禁用激活通道的端口。
       VECTOR.xlClosePort(this.PortHandle.value()) //这个函数关闭一个端口并禁用它的通道
 
-      VECTOR.FreeTSFN(this.id) //释放
-      this._close()
       this.event.emit('close', msg)
     }
   }

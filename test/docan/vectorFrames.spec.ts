@@ -1,6 +1,7 @@
 import { EventEmitter } from 'events'
 import { describe, expect, it, vi } from 'vitest'
 import { VECTOR_CAN } from '../../src/main/docan/vector'
+import { NativePeriodChannel } from '../../src/main/docan/nativePeriod'
 import { CAN_ID_TYPE, type CanMessage } from '../../src/main/share/can'
 
 const nextEvent = vi.hoisted(() => vi.fn())
@@ -64,7 +65,6 @@ async function receive(
     tsOffset: 0,
     log: { canBase },
     event: new EventEmitter(),
-    periodIds: kind === 'periodic' ? { [id]: { msg: { name: 'periodic' } } } : {},
     pendingBaseCmds: pending,
     callback: vi.fn(),
     callbackFd: vi.fn()
@@ -77,7 +77,27 @@ async function receive(
   }
   const key = device.getReadBaseId(id, msgType)
   const confirm = vi.fn()
-  if (kind === 'tx') pending.set(key, [{ msgType, resolve: confirm, extra: { name: 'tx' } }])
+  if (kind === 'tx') {
+    pending.set(key, [
+      { msgType, data: payload.subarray(0, dlc), resolve: confirm, extra: { name: 'tx' } }
+    ])
+  }
+  if (kind === 'periodic') {
+    if (!msgType.remote) pending.set(key, [{ msgType, data: Buffer.of(0), resolve: confirm }])
+    const periods = new NativePeriodChannel(device)
+    Object.assign(device, { periods })
+    Object.assign(periods.api, {
+      start: () => 'task',
+      change: vi.fn(),
+      stop: vi.fn(),
+      delayUs: vi.fn()
+    })
+    periods.attach()
+    device.startPeriodSend!(
+      { id, dir: 'OUT', name: kind, data: payload, msgType: { ...msgType, uuid: 'script' } },
+      20
+    )
+  }
   const onFrame = vi.fn()
   device.event.on(key, onFrame)
   const callback = fdPort ? VECTOR_CAN.prototype.callbackFd : VECTOR_CAN.prototype.callback
@@ -86,6 +106,10 @@ async function receive(
   const message = canBase.mock.calls[0][0]
   expect(onFrame).toHaveBeenCalledWith(message)
   if (kind === 'tx') expect(confirm).toHaveBeenCalledWith(123)
+  if (kind === 'periodic') {
+    expect(message.msgType.uuid).toBe('script')
+    expect(confirm).not.toHaveBeenCalled()
+  }
   expect(message).toMatchObject({ id, dir: tx ? 'OUT' : 'IN', ts: 123 })
   return message
 }

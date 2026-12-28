@@ -42,17 +42,38 @@ Util.Init(() => {
 Timer is node.js built-in feature, you can use it to do some periodical work. more details about the timer, please refer to [Timer](https://nodejs.org/api/timers.html)
 
 ```typescript
-// periodical output can message
-let timer = setInterval(() => {
-  outputCan(canMsg)
-}, 1000)
-
-// stop the timer
-clearInterval(timer)
-
-//refresh the timer
-timer.refresh()
+const timer = setInterval(() => console.log('One second elapsed'), 1000)
+Util.End(() => clearInterval(timer))
 ```
+
+#### Periodic CAN frames
+
+Use `startPeriodicCan` in a script or test node to schedule a frame once. The channel then sends the latest payload on each cycle. This example schedules a network management frame every 100 ms. Press **u** to change the second byte without restarting the cycle.
+
+```typescript
+import { startPeriodicCan, type PeriodicCanTask, Util } from 'ECB'
+
+let nm: PeriodicCanTask | undefined
+Util.Init(async () => {
+  nm = await startPeriodicCan({
+    id: 0x510,
+    periodUs: 100_000,
+    data: [1, 0, 0, 0, 0, 0, 0, 0]
+  })
+})
+Util.OnKey('u', async () => {
+  await nm?.update([1, 1, 0, 0, 0, 0, 0, 0])
+})
+Util.End(async () => {
+  await nm?.stop()
+})
+```
+
+- `periodUs` is in whole microseconds, with a minimum of 1,000. Set `device` to the channel name when the node has multiple CAN channels.
+- The default is a standard classic CAN data frame. For CAN FD, set `msgType: { canfd: true, brs: true }` on a compatible channel. To reuse a frame passed to `output`, use `await startPeriodicCan({ ...frame, periodUs: 100_000 })`.
+- All periodic frames share the same [channel scheduler](../can/can.md). It checks the nearest periodic deadline and estimates how long frames already in flight will occupy the bus before submitting more download data. No priority setting is needed.
+- On supported Kvaser channels, any periodic task can run on the device when a buffer is available. For host scheduling, supported adapters send directly from a native thread. Other adapters use a native timer to wake the main process. If you register `setTxPending`, each frame waits for that script callback, which can add jitter.
+- `update` accepts a `Buffer`, `Uint8Array` or byte array. `stop` prevents future scheduling. Frames already submitted to the driver may still be sent. The node releases all remaining tasks on exit.
 
 #### OnKey
 
@@ -61,7 +82,7 @@ listen to the key event, you can use it to do some work when the key is pressed.
 ```typescript
 // listen to the key event
 Util.OnKey('s', () => {
-  outputCan(canMsg)
+  output(canMsg)
 })
 ```
 

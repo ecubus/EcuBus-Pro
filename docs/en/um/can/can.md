@@ -125,7 +125,7 @@ Click the `Bit Timing` button to open the bit timing configuration window.
 
 EcuBus-Pro offers two primary methods for CAN communication:
 
-- Interactive Mode: For manual frame transmission
+- Interactive Mode supports manual and periodic transmission.
 - Node Scripts: For automated communication using custom scripts
 
 ![alt text](../../../media/um/can/image-1.png)
@@ -134,6 +134,18 @@ EcuBus-Pro offers two primary methods for CAN communication:
 
 Each frame can be configured for periodic transmission or manual triggering (single-shot or key-bound).
 ![alt text](../../../media/um/can/image-2.png)
+
+Select **Periodic** in the trigger settings, enter the period in milliseconds (minimum 1 ms, up to three decimal places), and start transmission. Editing data or DBC signals updates subsequent frames without restarting the schedule.
+
+All periodic frames on a channel share the same scheduling rule. No priority setting is needed. Before submitting the next download frame, EcuBus-Pro checks the nearest periodic deadline and estimates the bus time needed for frames already in flight and the next frame. If the next frame would overlap that deadline, the scheduler checks again after the periodic transmission. The driver controls frames already queued. CAN arbitration IDs stay unchanged.
+
+If several consecutive gaps are too short for a download frame, the scheduler limits the wait so the transfer can progress. Periodic frames can then arrive late. Reducing their frequency leaves more bandwidth for downloads.
+
+On Windows, PEAK, Vector, Kvaser, ZLG, Toomoss and GS_USB can transmit directly on a C++ thread. SLCAN, CANsub, Renode, simulated channels and Kvaser channels without local TX acknowledgements use a native timer to wake the main process. While `setTxPending` is active, the main process schedules each frame and waits for the script callback before sending. Bus arbitration and device latency affect the observed period. Use hardware timestamps from a second channel to measure it.
+
+On supported Kvaser channels, every periodic task can use an onboard object buffer. If the device cannot accept a task or runs out of buffers, the host schedules that task. Onboard transmissions [produce no local TX_ACK](https://kvaser.com/knowledge-base/will-messages-transmitted-using-the-object-buffers-canobjbuf-show-up-in-my-receive-buffer-if-i-have-tx_ack-turned-on/). Observe them on another physical channel on the same bus.
+
+Scripts can use [startPeriodicCan](../script/script.md#periodic-can-frames) to create and update periodic transmissions.
 
 You can add frames in two ways:
 

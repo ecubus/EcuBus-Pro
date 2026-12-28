@@ -14,6 +14,7 @@
 #include "concurrentqueue.h"
 #include "blockconcurrentqueue.h"
 #include "candle_defs.h"
+#include "../../nativePeriod.hpp"
 
 // 发送消息结构
 struct TxMessage {
@@ -33,9 +34,9 @@ struct TxResult {
 // 简化的上下文结构 - 只保留接收和发送
 struct TsfnContext {
     // 基本配置
-    bool closed;
+    std::atomic<bool> closed{false};
    
-    candle_device_t* hdev;
+    std::atomic<candle_device_t*> hdev{nullptr};
     uint8_t channel;
     
     // 接收相关
@@ -45,9 +46,37 @@ struct TsfnContext {
     // 发送相关
     std::thread txThread;
     moodycamel::BlockingConcurrentQueue<TxMessage> txQueue{10000};
+    std::mutex txMutex;
+    std::shared_ptr<NativePeriodChannel> periods;
     
     // 错误回调
     Napi::ThreadSafeFunction errorTsfn;
+};
+
+class CandleBus final : public BusABC {
+    TsfnContext& context_;
+public:
+    explicit CandleBus(TsfnContext& context) : context_(context) {}
+
+    void send(const CanMessage& msg) override {
+        candle_frame_t frame{};
+        frame.can_id = msg.arbitration_id | (msg.extendId ? CANDLE_ID_EXTENDED : 0) |
+                       (msg.remoteFrame ? CANDLE_ID_RTR : 0);
+        const auto size = static_cast<uint8_t>(msg.data.size());
+        if (msg.canfd) {
+            frame.flags = CANDLE_FLAG_FD | (msg.brs ? CANDLE_FLAG_BRS : 0);
+            constexpr uint8_t lengths[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 12, 16, 20, 24, 32, 48, 64};
+            while (frame.can_dlc < 15 && lengths[frame.can_dlc] < size) ++frame.can_dlc;
+            if (size) std::memcpy(frame.msg.canfd.data, msg.data.data(), size);
+        } else {
+            frame.can_dlc = size;
+            if (size) std::memcpy(frame.msg.classic_can.data, msg.data.data(), size);
+        }
+        std::lock_guard<std::mutex> lock(context_.txMutex);
+        auto* device = context_.hdev.load();
+        if (!device || !candle_frame_send(device, context_.channel, &frame))
+            throw std::runtime_error("candle_frame_send failed");
+    }
 };
 
 // 全局上下文映射
@@ -148,7 +177,7 @@ auto errorCallback = [](Napi::Env env, Napi::Function jsCallback, void* value) {
 
     // 获取设备错误信息
     candle_err_t lastError = candle_dev_last_error(context->hdev);
-    DWORD winError = context->hdev->error;
+    DWORD winError = context->hdev.load()->error;
     
     errorObj.Set("lastError", Napi::Number::New(env, lastError));
     errorObj.Set("winError", Napi::Number::New(env, winError));
@@ -236,6 +265,10 @@ void CreateTSFN(const Napi::CallbackInfo& info) {
     auto context = new TsfnContext();
     context->closed = false;
     context->channel = channel;
+    context->periods = NativePeriodChannel::bind(
+        info, 4, name.Utf8Value(), [context](const CanMessage&) {
+            return std::make_unique<CandleBus>(*context);
+        });
 
 
     // 创建接收ThreadSafeFunction
@@ -293,6 +326,7 @@ void FreeTSFN(const Napi::CallbackInfo& info) {
     }
     
     if (context) {
+        context->periods.reset();
         // 标记关闭
         context->closed = true;
         
@@ -381,7 +415,7 @@ void txThreadEntry(TsfnContext* context) {
     while (!context->closed) {
         // 使用带超时的等待，每50ms检查一次closed标志
         if (context->txQueue.wait_dequeue_timed(msg, std::chrono::milliseconds(50))) {
-            
+            std::lock_guard<std::mutex> lock(context->txMutex);
             if(!candle_frame_send(msg.hdev, msg.channel, &msg.frame)){
                 // 发送失败时调用错误回调
                 context->errorTsfn.NonBlockingCall(context, errorCallback);

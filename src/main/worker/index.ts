@@ -14,6 +14,7 @@
  * |--------|------|
  * | {@link Util} / `UtilClass` | Lifecycle, variables, CAN/LIN/SOME/IP **listeners**, diagnostics hooks |
  * | `output`, `setSignal`, `setVar`, … | Send frames / signals / variables to the main side |
+ * | {@link startPeriodicCan} | Schedule a CAN frame and update or stop it from the script |
  * | {@link someipRequest}, {@link someipNotify}, {@link someipSubscribe} | SOME/IP operations (RPC to vSomeIP client) |
  * | {@link startLog}, {@link stopLog}, {@link stopAllLogs} | Main-process ASC / BLF bus log recording |
  * | {@link XcpCreateConnection}, {@link XcpConnect}, … | XCP master over CAN / UDP / TCP |
@@ -39,6 +40,7 @@
 export * from './uds'
 export * from './someip'
 export * from './cantp'
+export * from './periodicCan'
 export * from './log'
 export * from './xcp'
 export * from './secureAccess'

@@ -16,6 +16,7 @@ import { CanLOG } from '../../log'
 import TOOMOSS from './../build/Release/toomoss.node'
 import { platform } from 'os'
 import { CanBase } from '../base'
+import { NativePeriodChannel } from '../nativePeriod'
 
 interface CANFrame {
   canId: number
@@ -53,6 +54,7 @@ export class TOOMOSS_CAN extends CanBase {
   tsOffset: number | undefined
 
   private readAbort = new AbortController()
+  private readonly periods = new NativePeriodChannel(this, (ts) => this.txTime(ts))
 
   rejectBaseMap = new Map<
     number,
@@ -231,24 +233,37 @@ export class TOOMOSS_CAN extends CanBase {
       'error-' + this.id,
       this.callbackError.bind(this),
       'tx-' + this.id,
-      this.txCallback.bind(this)
+      this.txCallback.bind(this),
+      this.periods.api
     )
+    this.periods.attach()
   }
-  txCallback(obj: any) {
-    const { id, timestamp, result } = obj
-
-    // 更新时间戳偏移
+  private txTime(timestamp: number) {
     if (this.tsOffset == undefined) {
       this.tsOffset = timestamp * 10 - (getTsUs() - this.startTime)
     }
-    const ts = timestamp * 10 - this.tsOffset
-
-    // 从待发送队列中找到对应的消息
+    return timestamp * 10 - this.tsOffset
+  }
+  txCallback(obj: any) {
+    const { id, timestamp, result } = obj
     const cmdId = Number(id)
 
     const pendingCmds = pendingBaseCmds.get(cmdId)
 
     if (pendingCmds) {
+      pendingBaseCmds.delete(cmdId)
+      if (result !== 1) {
+        pendingCmds.reject(
+          new CanError(
+            CAN_ERROR_ID.CAN_INTERNAL_ERROR,
+            pendingCmds.msgType,
+            pendingCmds.data,
+            `Toomoss send failed (${result})`
+          )
+        )
+        return
+      }
+      const ts = this.txTime(timestamp)
       const message: CanMessage = {
         device: this.info.name,
         dir: 'OUT',
@@ -262,7 +277,6 @@ export class TOOMOSS_CAN extends CanBase {
       this.log.canBase(message)
       this.event.emit(this.getReadBaseId(message.id, message.msgType), message)
       pendingCmds.resolve(ts)
-      pendingBaseCmds.delete(cmdId)
     }
   }
   callback(msg: any) {
@@ -368,6 +382,12 @@ export class TOOMOSS_CAN extends CanBase {
   }
 
   close(isReset = false, msg?: string) {
+    if (this.closed) return
+    if (!isReset) {
+      this.closed = true
+      this._close()
+      TOOMOSS.FreeTSFN(this.id)
+    }
     this.readAbort.abort()
 
     for (const [key, value] of this.rejectBaseMap) {
@@ -395,9 +415,7 @@ export class TOOMOSS_CAN extends CanBase {
       }
       return
     } else {
-      this.closed = true
       this.log.close()
-      TOOMOSS.FreeTSFN(this.id)
       if (this.info.canfd) {
         TOOMOSS.CANFD_ClearMsg(this.handle, this.deviceIndex)
         TOOMOSS.CANFD_Stop(this.handle, this.deviceIndex)
@@ -419,7 +437,6 @@ export class TOOMOSS_CAN extends CanBase {
         global.toomossDeviceHandles?.delete(this.handle)
       }
     }
-    this._close()
   }
 
   writeBase(

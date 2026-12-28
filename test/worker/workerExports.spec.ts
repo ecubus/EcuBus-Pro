@@ -6,6 +6,19 @@ const bundlePath = path.resolve(__dirname, '../../resources/lib/js/index.js')
 const typingsPath = path.resolve(__dirname, '../../src/main/share/index.d.ts.html')
 
 describe('worker bundle exports', () => {
+  it('includes periodic CAN tasks in the runtime bundle and script typings', () => {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const worker = require(bundlePath) as Record<string, unknown>
+    expect(typeof worker.startPeriodicCan).toBe('function')
+    const typings = fs.readFileSync(typingsPath, 'utf-8')
+    expect(typings).toContain('declare function startPeriodicCan')
+    const options = typings.match(/interface PeriodicCanOptions\s*\{([^}]*)\}/)?.[1]
+    expect(options).toContain('periodUs: number')
+    expect(options).not.toContain('priority')
+    expect(typings).toContain('interface PeriodicCanTask')
+    expect(typings).toMatch(/export \{[^}]*startPeriodicCan[^}]*\}/)
+  })
+
   it('includes LIN scheduler APIs in the runtime bundle', () => {
     expect(fs.existsSync(bundlePath)).toBe(true)
     // eslint-disable-next-line @typescript-eslint/no-var-requires

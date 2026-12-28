@@ -317,7 +317,7 @@ describe('UDS client P2 on CAN_TP_SOCKET', () => {
     dispose()
   })
 
-  it('accepts a block-size flow control delivered with each consecutive-frame confirmation', async () => {
+  it.each([0, 3])('uses each block-size flow control once, with STmin=%i', async (stMin) => {
     const base = new ManualConfirmCan()
     const addr = { ...testerAddr, nBs: 200 }
     const rxId = addrToId(swapAddr(addr))
@@ -330,16 +330,21 @@ describe('UDS client P2 on CAN_TP_SOCKET', () => {
         resolve(ts)
         if (writes < 3) {
           base.event.emit(base.getReadBaseId(rxId, addr), {
-            data: Buffer.from([0x30, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]),
+            data: Buffer.from([0x30, 0x01, stMin, 0x00, 0x00, 0x00, 0x00, 0x00]),
             ts: ts + 100
           })
         }
       })
     }
     const tp = new CAN_TP(base as any)
+    const delays: number[] = []
+    tp.delay = async (ms) => {
+      delays.push(ms)
+    }
     await expect(
       tp.writeTp(addr, Buffer.from([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]))
     ).resolves.toBeTypeOf('number')
+    expect(delays).toEqual(stMin ? [stMin, stMin] : [])
     expect(base.sent.length).toBe(3)
     tp.close(false)
   })

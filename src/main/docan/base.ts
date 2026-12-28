@@ -17,6 +17,14 @@ import { CanLOG } from '../log'
 import { cloneDeep } from 'lodash'
 import { TesterInfo } from 'nodeCan/tester'
 import { NodeClass } from '../nodeItem'
+import { closeCanScheduler, refreshCanTxHook, writeCanFrame } from './txScheduler'
+
+export interface CanTxOptions {
+  database?: string
+  name?: string
+  /** Used by serialized transports to distinguish due frames from queued data. */
+  kind?: 'periodic' | 'flowControl'
+}
 
 type TesterPresentRuntime = {
   enable: boolean
@@ -34,7 +42,14 @@ type TesterPresentRuntime = {
 
 export abstract class CanBase {
   enableTesterPresent: Record<string, TesterPresentRuntime> = {}
-  txPendingNode?: NodeClass
+  private pendingNode?: NodeClass
+  get txPendingNode() {
+    return this.pendingNode
+  }
+  set txPendingNode(node: NodeClass | undefined) {
+    this.pendingNode = node
+    refreshCanTxHook(this)
+  }
   // Bus loading statistics
   private busLoadingStats = {
     startTime: 0,
@@ -63,7 +78,7 @@ export abstract class CanBase {
     id: number,
     msgType: CanMsgType,
     data: Buffer,
-    extra?: { database?: string; name?: string }
+    extra?: CanTxOptions
   ): Promise<number>
   abstract getReadBaseId(id: number, msgType: CanMsgType): string
   abstract setOption(cmd: string, val: any): any
@@ -87,6 +102,7 @@ export abstract class CanBase {
     this.event.off('can-frame', cb)
   }
   protected _close() {
+    closeCanScheduler(this)
     Object.values(this.enableTesterPresent).forEach((e) => {
       clearTimeout(e.timer)
     })
@@ -376,8 +392,15 @@ export abstract class CanBase {
     }
   }
 
-  startPeriodSend?(message: CanMessage, period: number, duration?: number): string
-  stopPeriodSend?(taskId: string): void
+  /** Queued transports can complete writeBase before a frame has left the adapter. */
+  get txConfirmation(): 'queued' | 'echo' {
+    return 'echo'
+  }
+  /** Minimum time before this transport can submit another frame, in microseconds. */
+  transportTimeUs?(type: CanMsgType, payloadLength: number): number
+  startPeriodSend?(message: CanMessage, periodMs: number): string
+  getPeriodDelayUs?(taskId: string): number
+  stopPeriodSend?(taskId: string): boolean | void
   changePeriodData?(taskId: string, data: Buffer): void
   resetStartTs?(): void
 }
@@ -391,9 +414,6 @@ export class CAN_SOCKET {
   recvBuffer: ({ data: Buffer; ts: number } | CanError)[] = []
   recvTimer: NodeJS.Timeout | null = null
   cb: any
-  startPeriodSend?: (message: CanMessage, period: number, duration?: number) => string
-  stopPeriodSend?: (taskId: string) => void
-  changePeriodData?: (taskId: string, data: Buffer) => void
   pendingRecv: {
     resolve: (value: { data: Buffer; ts: number }) => void
     reject: (reason: CanError) => void
@@ -410,9 +430,6 @@ export class CAN_SOCKET {
     this.recvId = this.inst.getReadBaseId(id, msgType)
     this.cb = this.recvHandle.bind(this)
     this.inst.event.on(this.recvId, this.cb)
-    this.startPeriodSend = inst.startPeriodSend?.bind(inst)
-    this.stopPeriodSend = inst.stopPeriodSend?.bind(inst)
-    this.changePeriodData = inst.changePeriodData?.bind(inst)
   }
   getSystemTs() {
     const hrTime = process.hrtime()
@@ -487,7 +504,7 @@ export class CAN_SOCKET {
         return getTsUs() - global.startTs
       }
     }
-    const ts = await this.inst.writeBase(this.id, this.msgType, data, this.extra)
+    const ts = await writeCanFrame(this.inst, this.id, this.msgType, data, this.extra)
 
     return ts
   }

@@ -19,6 +19,7 @@ import { CanLOG } from '../../log'
 import KV from './../build/Release/kvaser.node'
 import { v4 } from 'uuid'
 import { CanBase } from '../base'
+import { NativePeriodChannel } from '../nativePeriod'
 import { LinDevice } from 'nodeCan/lin'
 
 function buf2str(buf: Buffer) {
@@ -43,13 +44,7 @@ export class KVASER_CAN extends CanBase {
   id: string
   log: CanLOG
   timeOffset = 0
-  periodIds: Record<
-    number,
-    {
-      msg: CanMessage
-      taskId: string[]
-    }
-  > = {}
+  private readonly periods = new NativePeriodChannel(this)
   private readAbort = new AbortController()
   pendingBaseCmds = new Map<
     string,
@@ -71,46 +66,6 @@ export class KVASER_CAN extends CanBase {
   >()
 
   rejectMap = new Map<number, Function>()
-  startPeriodSend(message: CanMessage, period: number, duration?: number): string {
-    const taskId: string = KV.StartPeriodSend(
-      this.id,
-      {
-        id: message.id,
-        extendId: message.msgType.idType == CAN_ID_TYPE.EXTENDED,
-        remoteFrame: message.msgType.remote,
-        brs: message.msgType.brs,
-        canfd: message.msgType.canfd,
-        data: [...message.data]
-      },
-      period / 1000,
-      duration || 0
-    )
-    if (this.periodIds[message.id]) {
-      this.periodIds[message.id].taskId.push(taskId)
-    } else {
-      this.periodIds[message.id] = {
-        msg: message,
-        taskId: [taskId]
-      }
-    }
-
-    return taskId
-  }
-  stopPeriodSend(taskId: string): void {
-    const target = Object.values(this.periodIds).find((item) => item.taskId.includes(taskId))
-    if (target) {
-      KV.StopPeriodSend(taskId)
-      this.periodIds[target.msg.id].taskId = this.periodIds[target.msg.id].taskId.filter(
-        (item) => item != taskId
-      )
-      if (this.periodIds[target.msg.id].taskId.length == 0) {
-        delete this.periodIds[target.msg.id]
-      }
-    }
-  }
-  changePeriodData(taskId: string, data: Buffer): void {
-    KV.ChangeData(taskId, [...data])
-  }
   constructor(info: CanBaseInfo) {
     super()
     this.info = info
@@ -211,11 +166,21 @@ export class KVASER_CAN extends CanBase {
       if (ret != 0) {
         throw new Error(err2str(ret))
       }
-      KV.CreateTSFN(this.handle, this.id, this.callback.bind(this))
+      // Periodic frames are sent by a separate CANlib handle on the native thread.
+      // Without local TXACK they look like received traffic, so use the fallback.
+      const localTxAck = KV.canIoCtl(this.handle, KV.canIOCTL_SET_LOCAL_TXACK, buf) === 0
+      KV.CreateTSFN(
+        this.handle,
+        this.id,
+        this.callback.bind(this),
+        info.handle,
+        info.canfd,
+        localTxAck ? this.periods.api : undefined
+      )
       tsfn = true
+      if (localTxAck) this.periods.attach()
       this.attachCanMessage(this.busloadCb)
     } catch (err) {
-      this.releaseOpenHandle()
       if (tsfn) {
         try {
           KV.FreeTSFN(this.id)
@@ -223,6 +188,7 @@ export class KVASER_CAN extends CanBase {
           // The read thread is already gone.
         }
       }
+      this.releaseOpenHandle()
       log?.close()
       throw err
     }
@@ -308,10 +274,15 @@ export class KVASER_CAN extends CanBase {
         }
         const canid = id.value()
         const cmdId = this.getReadBaseId(canid, msgType)
-        if (flagVal & KV.canMSG_TXACK) {
+        // A local acknowledgement belongs to another handle. It must never
+        // resolve a pending one-shot write on the main handle, even for the same ID.
+        if (flagVal & KV.canMSG_LOCAL_TXACK && this.periods.emitEcho(canid, msgType, buf, ts)) {
+          continue
+        }
+        if (flagVal & KV.canMSG_TXACK && !(flagVal & KV.canMSG_LOCAL_TXACK)) {
           //tx confirm
           const items = this.pendingBaseCmds.get(cmdId)
-          if (items) {
+          if (items?.length) {
             const item = items.shift()!
             msgType.uuid = item.msgType.uuid
             if (items.length == 0) {
@@ -330,22 +301,6 @@ export class KVASER_CAN extends CanBase {
             this.log.canBase(message)
             this.event.emit(this.getReadBaseId(message.id, message.msgType), message)
             item.resolve(ts)
-          } else {
-            const period = this.periodIds[canid]
-            if (period) {
-              const message: CanMessage = {
-                dir: 'OUT',
-                id: canid,
-                data: buf,
-                ts: ts,
-                msgType: msgType,
-                device: this.info.name,
-                database: period.msg.database,
-                name: period.msg.name
-              }
-              this.log.canBase(message)
-              this.event.emit(this.getReadBaseId(message.id, message.msgType), message)
-            }
           }
         } else if (flagVal & KV.canMSG_ERROR_FRAME) {
           //error frame
@@ -477,6 +432,7 @@ export class KVASER_CAN extends CanBase {
   }
 
   close(isReset = false, msg?: string) {
+    if (this.closed) return
     this.readAbort.abort()
 
     for (const [key, value] of this.rejectBaseMap) {
@@ -496,17 +452,11 @@ export class KVASER_CAN extends CanBase {
       KV.canBusOn(this.handle)
     } else {
       this.closed = true
-      this.log.close()
-      KV.canClose(this.handle)
-      KV.FreeTSFN(this.id)
-      this.event.emit('close', msg)
       this._close()
-      for (const item of Object.values(this.periodIds)) {
-        for (const taskId of item.taskId) {
-          KV.StopPeriodSend(taskId)
-        }
-      }
-      this.periodIds = {}
+      KV.FreeTSFN(this.id)
+      this.releaseOpenHandle()
+      this.log.close()
+      this.event.emit('close', msg)
     }
   }
   writeBase(

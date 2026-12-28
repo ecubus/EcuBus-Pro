@@ -1,55 +1,142 @@
 #include "canlib.h"
 #include "napi.h"
-#include "timer.hpp"
+#include "../../nativePeriod.hpp"
 #include <chrono>
 #include <thread>
 #include <windows.h>
 #include <map>
 #include <cstring>
 
+struct KvaserTxChannel {
+  int channel = -1;
+  bool canfd = false;
+  CanHandle handle = -1;
+  unsigned int users = 0;
+};
+
 // Kvaser CAN Bus implementation
 class KvaserBus : public BusABC {
 public:
-  KvaserBus(CanHandle handle) : handle_(handle) {}
-  
-  void send(const CanMessage& msg) override {
-    // Build flags based on message properties
-    unsigned int flag = 0;
-    
-    if (msg.extendId) {
-      flag |= canMSG_EXT;  // 0x0004 - Extended (29-bit) identifier
-    } else {
-      flag |= canMSG_STD;  // 0x0002 - Standard (11-bit) identifier
-    }
-    
-    if (msg.canfd) {
-      flag |= canFDMSG_FDF;  // 0x010000 - CAN FD message
-      if (msg.brs) {
-        flag |= canFDMSG_BRS;  // 0x020000 - Bit rate switch
+  explicit KvaserBus(KvaserTxChannel& tx) : tx_(tx) {}
+
+  // CANlib handles are thread-affine. All tasks on this channel use the
+  // same scheduler thread, so one extra handle suffices irrespective of count.
+  void onStart() override {
+    if (tx_.users == 0) {
+      const int flags = canOPEN_ACCEPT_VIRTUAL | canOPEN_NO_INIT_ACCESS |
+                        (tx_.canfd ? canOPEN_CAN_FD : 0);
+      const CanHandle handle = canOpenChannel(tx_.channel, flags);
+      if (handle < 0) {
+        throw std::runtime_error("canOpenChannel failed: " + std::to_string(handle));
       }
+      const canStatus status = canBusOn(handle);
+      if (status != canOK) {
+        canClose(handle);
+        throw std::runtime_error("canBusOn failed: " + std::to_string(status));
+      }
+      tx_.handle = handle;
     }
-    
-    if (msg.remoteFrame) {
-      flag |= canMSG_RTR;  // 0x0001 - Remote request
+    ++tx_.users;
+    active_ = true;
+  }
+
+  bool startHardware(const CanMessage& msg, uint64_t periodUs) override {
+    // CANlib takes an unsigned microsecond interval. Unsupported models and
+    // exhausted object buffers keep using the channel's software scheduler.
+    if (!periodUs || periodUs > (std::numeric_limits<unsigned int>::max)() ||
+        !validLength(msg)) return false;
+
+    buffer_ = canObjBufAllocate(tx_.handle, canOBJBUF_TYPE_PERIODIC_TX);
+    if (buffer_ < 0) return false;
+
+    if (writeBuffer(msg) != canOK ||
+        canObjBufSetPeriod(tx_.handle, buffer_, static_cast<unsigned int>(periodUs)) != canOK) {
+      canObjBufFree(tx_.handle, buffer_);
+      buffer_ = -1;
+      return false;
     }
-    
-    canWrite(
-      handle_,
+    if (canObjBufEnable(tx_.handle, buffer_) != canOK) {
+      // Never start a second sender if an enable request may have reached
+      // the device and neither cancellation nor deallocation succeeded.
+      if (!releaseBuffer()) {
+        throw std::runtime_error("Cannot confirm Kvaser object buffer shutdown");
+      }
+      return false;
+    }
+    // CANlib does not generate a local TXACK for board-generated messages.
+    return true;
+  }
+
+  void updateHardware(const CanMessage& msg) override {
+    if (buffer_ < 0 || !validLength(msg)) {
+      throw std::runtime_error("Invalid Kvaser object buffer update");
+    }
+    const auto status = writeBuffer(msg);
+    if (status != canOK) {
+      throw std::runtime_error("canObjBufWrite failed: " + std::to_string(status));
+    }
+  }
+
+  void onStop() override {
+    if (!active_) return;
+    active_ = false;
+    const bool stopped = buffer_ < 0 || releaseBuffer();
+    if (--tx_.users == 0) {
+      canBusOff(tx_.handle);
+      canClose(tx_.handle);
+      tx_.handle = -1;
+    }
+    if (!stopped) throw std::runtime_error("Cannot confirm Kvaser object buffer shutdown");
+  }
+
+  void send(const CanMessage& msg) override {
+    const canStatus status = canWrite(
+      tx_.handle,
       msg.arbitration_id,
       const_cast<uint8_t*>(msg.data.data()),
-      msg.data.size(),
-      flag
+      static_cast<unsigned int>(msg.data.size()),
+      flags(msg)
     );
-    
-   
+    if (status != canOK) {
+      throw std::runtime_error("canWrite failed: " + std::to_string(status));
+    }
   }
-  
+
 private:
-  CanHandle handle_;
+  static unsigned int flags(const CanMessage& msg) {
+    unsigned int flag = msg.extendId ? canMSG_EXT : canMSG_STD;
+    if (msg.remoteFrame) flag |= canMSG_RTR;
+    if (msg.canfd) flag |= canFDMSG_FDF | (msg.brs ? canFDMSG_BRS : 0);
+    return flag;
+  }
+
+  static bool validLength(const CanMessage& msg) {
+    const auto n = msg.data.size();
+    return n <= 8 || (msg.canfd && (n == 12 || n == 16 || n == 20 || n == 24 ||
+                                    n == 32 || n == 48 || n == 64));
+  }
+
+  canStatus writeBuffer(const CanMessage& msg) const {
+    return canObjBufWrite(tx_.handle, buffer_, static_cast<int>(msg.arbitration_id),
+                          const_cast<uint8_t*>(msg.data.data()),
+                          static_cast<unsigned int>(msg.data.size()), flags(msg));
+  }
+
+  bool releaseBuffer() {
+    const auto disabled = canObjBufDisable(tx_.handle, buffer_);
+    const auto freed = canObjBufFree(tx_.handle, buffer_);
+    if (freed == canOK) buffer_ = -1;
+    return disabled == canOK || freed == canOK;
+  }
+
+  int buffer_ = -1;
+  KvaserTxChannel& tx_;
+  bool active_ = false;
 };
 
 // Data structure representing our thread-safe function context.
 struct TsfnContext {
+  std::shared_ptr<NativePeriodChannel> periods;
   // Native thread
   std::thread nativeThread;
   HANDLE rEvent;
@@ -58,19 +145,11 @@ struct TsfnContext {
   // CANlib will not signal rEvent again until that drain has happened.
   HANDLE drainedEvent;
   Napi::ThreadSafeFunction tsfn;
-  CanHandle handle;
-  
+  KvaserTxChannel tx;
 };
 
 //a std::map store the tsfn context
 std::map<std::string, TsfnContext *> tsfnContextMap;
-
-// Map to store cyclic send tasks by ID
-std::map<std::string, CyclicSendTask*> cyclicTaskMap;
-std::map<std::string, KvaserBus*> busMap;
-
-// Counter for generating unique task IDs
-static std::atomic<uint64_t> taskIdCounter{0};
 
 // The thread entry point. This takes as its arguments the specific
 // threadsafe-function context created inside the main thread.
@@ -89,7 +168,6 @@ void CreateTSFN(const Napi::CallbackInfo &info) {
   Napi::String name = info[1].As<Napi::String>();
   // Construct context data
   auto testData = new TsfnContext();
-  testData->handle = handle;  // Store the handle
   canStatus status= canIoCtl(handle,canIOCTL_GET_EVENTHANDLE,&testData->rEvent,sizeof(testData->rEvent));
    if (canOK != status) {
     char errorText[256];
@@ -98,9 +176,17 @@ void CreateTSFN(const Napi::CallbackInfo &info) {
     Napi::Error::New(env, errorText).ThrowAsJavaScriptException();
     return;
   }
-  testData->stopEvent = CreateEvent(NULL, FALSE, FALSE, NULL);
+  testData->stopEvent = CreateEvent(NULL, TRUE, FALSE, NULL);
   testData->drainedEvent = CreateEvent(NULL, TRUE, FALSE, NULL);
  
+  if (info.Length() > 5 && info[5].IsObject()) {
+    testData->tx.channel = info[3].As<Napi::Number>().Int32Value();
+    testData->tx.canfd = info[4].As<Napi::Boolean>().Value();
+    testData->periods = NativePeriodChannel::bind(
+        info, 5, name.Utf8Value(), [testData](const CanMessage&) {
+          return std::make_unique<KvaserBus>(testData->tx);
+        });
+  }
   // Create a new ThreadSafeFunction.
   testData->tsfn = Napi::ThreadSafeFunction::New(
       env,                          // Environment
@@ -126,8 +212,10 @@ void FreeTSFN(const Napi::CallbackInfo &info) {
   auto it = tsfnContextMap.find(nameStr);
   if (it != tsfnContextMap.end()) {
     TsfnContext *context = it->second;
+    context->periods.reset();
     SetEvent(context->stopEvent);
-    SetEvent(context->drainedEvent);
+    // The SDK notification handle must remain valid until the reader exits.
+    context->nativeThread.join();
     // Release the thread-safe function. This decrements the internal thread
     // count, and will perform finalization since the count will reach 0.
     context->tsfn.Release();
@@ -139,21 +227,18 @@ void FreeTSFN(const Napi::CallbackInfo &info) {
 // threadsafe-function context created inside the main thread.
 void threadEntry(TsfnContext *context) {
   DWORD result;
-  HANDLE handles[2] = {context->rEvent, context->stopEvent};
-  HANDLE drainedHandles[2] = {context->drainedEvent, context->stopEvent};
+  HANDLE handles[2] = {context->stopEvent, context->rEvent};
+  HANDLE drainedHandles[2] = {context->stopEvent, context->drainedEvent};
   while (1) {
     result = WaitForMultipleObjects(2, handles, FALSE, INFINITE);
-    if (result == WAIT_OBJECT_0 + 1 || result == WAIT_FAILED) {
+    if (result != WAIT_OBJECT_0 + 1) {
       break;
-    }
-    if (result != WAIT_OBJECT_0) {
-      continue;
     }
     // Do not wait for the next driver event until JavaScript has drained canRead().
     ResetEvent(context->drainedEvent);
     context->tsfn.BlockingCall();
     result = WaitForMultipleObjects(2, drainedHandles, FALSE, INFINITE);
-    if (result == WAIT_OBJECT_0 + 1 || result == WAIT_FAILED) {
+    if (result != WAIT_OBJECT_0 + 1) {
       break;
     }
   }
@@ -175,176 +260,14 @@ void SignalReadDrained(const Napi::CallbackInfo &info) {
 void FinalizerCallback(Napi::Env env, void *finalizeData,
                        TsfnContext *context) {
   
-  // Join the thread
-  context->nativeThread.join();
+  if (context->nativeThread.joinable()) {
+    SetEvent(context->stopEvent);
+    context->nativeThread.join();
+  }
   // free event
   // CloseHandle(context->rEvent);
   CloseHandle(context->stopEvent);
   CloseHandle(context->drainedEvent);
   // Clean up the context.
   delete context;
-}
-
-// ================================================================
-// API: startPeriodSend
-// Parameters:
-//   name: string - context name to lookup handle
-//   message: object - single message object with {id, extendId?, remoteFrame?, brs?, canfd?, data}
-//   period: number - period in seconds
-// Returns: string - task ID for later modification/stopping
-// ================================================================
-Napi::Value StartPeriodSend(const Napi::CallbackInfo &info) {
-  Napi::Env env = info.Env();
-  
-  // Validate arguments
-  if (info.Length() < 3) {
-    Napi::TypeError::New(env, "Expected at least 3 arguments: name, message, period")
-        .ThrowAsJavaScriptException();
-    return env.Undefined();
-  }
-  
-  std::string name = info[0].As<Napi::String>().Utf8Value();
-  Napi::Object msgObj = info[1].As<Napi::Object>();
-  double period = info[2].As<Napi::Number>().DoubleValue();
-  
-  // Find context by name
-  auto it = tsfnContextMap.find(name);
-  if (it == tsfnContextMap.end()) {
-    Napi::Error::New(env, "Context not found: " + name).ThrowAsJavaScriptException();
-    return env.Undefined();
-  }
-  
-  TsfnContext *context = it->second;
-  
-  // Parse single message
-  CanMessage msg;
-  msg.arbitration_id = msgObj.Get("id").As<Napi::Number>().Uint32Value();
-  msg.extendId = msgObj.Has("extendId") ? msgObj.Get("extendId").As<Napi::Boolean>().Value() : false;
-  msg.remoteFrame = msgObj.Has("remoteFrame") ? msgObj.Get("remoteFrame").As<Napi::Boolean>().Value() : false;
-  msg.brs = msgObj.Has("brs") ? msgObj.Get("brs").As<Napi::Boolean>().Value() : false;
-  msg.canfd = msgObj.Has("canfd") ? msgObj.Get("canfd").As<Napi::Boolean>().Value() : false;
-  
-  Napi::Array dataArray = msgObj.Get("data").As<Napi::Array>();
-  for (uint32_t j = 0; j < dataArray.Length(); j++) {
-    msg.data.push_back(dataArray.Get(j).As<Napi::Number>().Uint32Value());
-  }
-  
-  // Generate unique task ID
-  uint64_t taskNum = taskIdCounter.fetch_add(1);
-  std::string taskId = std::to_string(taskNum);
-  
-  KvaserBus* bus = nullptr;
-  CyclicSendTask* task = nullptr;
-  
-  try {
-    // Create bus for this task
-    bus = new KvaserBus(context->handle);
-    
-    // Create new cyclic task with single message
-    task = new CyclicSendTask(
-      bus,
-      msg,  // Pass single message directly
-      period,
-      nullptr,  // onError callback
-      true      // autostart
-    );
-    
-    // Store in maps only after successful creation
-    busMap[taskId] = bus;
-    cyclicTaskMap[taskId] = task;
-    
-    // Return task ID
-    return Napi::String::New(env, taskId);
-    
-  } catch (const std::exception& e) {
-    // Clean up resources on failure (correct order: task first, then bus)
-    if (task) {
-      delete task;
-      task = nullptr;
-    }
-    if (bus) {
-      delete bus;
-      bus = nullptr;
-    }
-    
-    Napi::Error::New(env, std::string("Failed to start periodic send: ") + e.what())
-        .ThrowAsJavaScriptException();
-    return env.Undefined();
-  }
-}
-
-// ================================================================
-// API: stopPeriodSend
-// Parameters:
-//   taskId: string - task ID returned from StartPeriodSend
-// ================================================================
-void StopPeriodSend(const Napi::CallbackInfo &info) {
-  Napi::Env env = info.Env();
-  
-  if (info.Length() < 1) {
-    Napi::TypeError::New(env, "Expected 1 argument: taskId")
-        .ThrowAsJavaScriptException();
-    return;
-  }
-  
-  std::string taskId = info[0].As<Napi::String>().Utf8Value();
-  
-  // Find all resources first
-  auto taskIt = cyclicTaskMap.find(taskId);
-  auto busIt = busMap.find(taskId);
-  
-  // Stop and delete in correct order: stop task first, then delete task (may use bus in destructor), then delete bus
-  if (taskIt != cyclicTaskMap.end()) {
-    taskIt->second->stop(); // 显式调用 stop() 以立刻停止
-    delete taskIt->second;
-    cyclicTaskMap.erase(taskIt);
-  }
-  
-  if (busIt != busMap.end()) {
-    delete busIt->second;
-    busMap.erase(busIt);
-  }
-}
-
-// ================================================================
-// API: changeData
-// Parameters:
-//   taskId: string - task ID returned from StartPeriodSend
-//   data: array - new data bytes
-// ================================================================
-void ChangeData(const Napi::CallbackInfo &info) {
-  Napi::Env env = info.Env();
-  
-  if (info.Length() < 2) {
-    Napi::TypeError::New(env, "Expected 2 arguments: taskId, data")
-        .ThrowAsJavaScriptException();
-    return;
-  }
-  
-  std::string taskId = info[0].As<Napi::String>().Utf8Value();
-  
-  auto it = cyclicTaskMap.find(taskId);
-  if (it == cyclicTaskMap.end()) {
-    Napi::Error::New(env, "Cyclic task not found: " + taskId).ThrowAsJavaScriptException();
-    return;
-  }
-  
-  CyclicSendTask *task = it->second;
-  
-  try {
-    // Parse new data
-    Napi::Array dataArray = info[1].As<Napi::Array>();
-    std::vector<uint8_t> data;
-    
-    for (uint32_t j = 0; j < dataArray.Length(); j++) {
-      data.push_back(dataArray.Get(j).As<Napi::Number>().Uint32Value());
-    }
-    
-    // Modify the message data
-    task->modifyData(data);
-    
-  } catch (const std::exception& e) {
-    Napi::Error::New(env, std::string("Failed to change data: ") + e.what())
-        .ThrowAsJavaScriptException();
-  }
 }

@@ -1,4 +1,5 @@
 import { KVASER_CAN } from '../../src/main/docan/kvaser'
+import { startPeriodicCan } from '../../src/main/docan/txScheduler'
 import { equal, deepEqual } from 'assert'
 import { describe, it, beforeAll, afterAll, test } from 'vitest'
 import * as path from 'path'
@@ -60,14 +61,15 @@ describe('kvaser test', () => {
     console.log(r)
   })
   test('period send', async () => {
-    const taskId = client.startPeriodSend(
+    const task = startPeriodicCan(
+      client,
       {
         id: 0x100,
         msgType: { idType: CAN_ID_TYPE.STANDARD, brs: false, canfd: false, remote: false },
         data: Buffer.alloc(8, 0),
         dir: 'OUT'
       },
-      100
+      100_000
     )
     const delay = (ms: number) =>
       new Promise((resolve) => {
@@ -76,10 +78,10 @@ describe('kvaser test', () => {
         }, ms)
       })
     await delay(1000)
-    client.changePeriodData(taskId, Buffer.from([1, 2, 3, 4, 5, 6, 7, 8]))
+    task.update(Buffer.from([1, 2, 3, 4, 5, 6, 7, 8]))
     await delay(1000)
 
-    client.stopPeriodSend(taskId)
+    task.stop()
   })
   afterAll(() => {
     client.close()

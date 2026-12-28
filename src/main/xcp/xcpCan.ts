@@ -11,6 +11,7 @@
  */
 
 import { CanBase } from '../docan/base'
+import { writeCanFrame } from '../docan/txScheduler'
 import { CAN_ERROR_ID, CAN_ID_TYPE, CanError, CanMsgType } from '../share/can'
 import { isCtoResponse } from './xcpProtocol'
 import { XcpTraceHook } from './xcpTrace'
@@ -171,7 +172,7 @@ export class XcpCanTransport implements XcpTransport {
       throw new CanError(CAN_ERROR_ID.CAN_PARAM_ERROR, this.msgType)
     }
     this.trace?.tx(packet)
-    await this.base.writeBase(this.addr.canIdCmd, this.msgType, framed, this.extra)
+    await writeCanFrame(this.base, this.addr.canIdCmd, this.msgType, framed, this.extra)
   }
 
   private async takeResponse(deadline: number): Promise<Buffer> {

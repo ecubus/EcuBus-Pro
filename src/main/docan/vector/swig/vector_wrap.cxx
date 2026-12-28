@@ -135410,9 +135410,6 @@ Napi::Object Init(Napi::Env env, Napi::Object exports) {
 extern void CreateTSFN(const Napi::CallbackInfo &info);
 extern void FreeTSFN(const Napi::CallbackInfo &info);
 extern Napi::String JSxlGetErrorString(const Napi::CallbackInfo &info);
-extern Napi::Value StartPeriodSend(const Napi::CallbackInfo &info);
-extern void StopPeriodSend(const Napi::CallbackInfo &info);
-extern void ChangeData(const Napi::CallbackInfo &info);
 
 do {
   Napi::PropertyDescriptor pd = Napi::PropertyDescriptor::Function("CreateTSFN", CreateTSFN);
@@ -135434,29 +135431,6 @@ do {
 	pd
   }));
 } while (0);
-
-
-do {
-  Napi::PropertyDescriptor pd = Napi::PropertyDescriptor::Function("StartPeriodSend", StartPeriodSend);
-  NAPI_CHECK_MAYBE(exports.DefineProperties({
-	pd
-  }));
-} while (0);
-
-do {
-  Napi::PropertyDescriptor pd = Napi::PropertyDescriptor::Function("StopPeriodSend", StopPeriodSend);
-  NAPI_CHECK_MAYBE(exports.DefineProperties({
-	pd
-  }));
-} while (0);
-
-do {
-  Napi::PropertyDescriptor pd = Napi::PropertyDescriptor::Function("ChangeData", ChangeData);
-  NAPI_CHECK_MAYBE(exports.DefineProperties({
-	pd
-  }));
-} while (0);
-
 
 
   Napi::Function SWIG_NAPI_ObjectWrap_ctor = SWIG_NAPI_ObjectWrap_inst::GetClass(env);

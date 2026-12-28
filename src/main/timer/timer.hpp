@@ -1,32 +1,27 @@
-#ifndef CYCLIC_SEND_TASK_HPP
-#define CYCLIC_SEND_TASK_HPP
+#pragma once
 
-#include <thread>
 #include <atomic>
-#include <mutex>
-#include <functional>
-#include <vector>
 #include <chrono>
+#include <cmath>
+#include <condition_variable>
+#include <cstdint>
+#include <deque>
+#include <functional>
+#include <exception>
+#include <memory>
+#include <mutex>
+#include <set>
 #include <stdexcept>
-#include <cstdio>
-
+#include <string>
+#include <thread>
+#include <unordered_map>
+#include <vector>
 #ifdef _WIN32
 #include <windows.h>
-#include <timeapi.h>
-#pragma comment(lib, "winmm.lib")
-#else
-#include <sys/timerfd.h>
-#include <sys/select.h>
-#include <unistd.h>
-#include <cstring>
-#include <cerrno>
-#include <pthread.h>
-#include <sched.h>
 #endif
 
-// CAN 消息结构
 struct CanMessage {
-    uint32_t arbitration_id;
+    uint32_t arbitration_id = 0;
     std::vector<uint8_t> data;
     bool extendId = false;
     bool remoteFrame = false;
@@ -36,386 +31,304 @@ struct CanMessage {
 
 class BusABC {
 public:
+    // Called on the TX thread, including for SDKs with thread-affine handles.
+    virtual void onStart() {}
+    // A successful adapter-owned schedule replaces the software tick entirely.
+    virtual bool startHardware(const CanMessage&, uint64_t) { return false; }
+    virtual void updateHardware(const CanMessage&) {}
     virtual void send(const CanMessage& msg) = 0;
+    virtual void onStop() {}
     virtual ~BusABC() = default;
 };
+
+namespace can_timer {
+using Clock = std::chrono::steady_clock;
+using Us = std::chrono::microseconds;
+using Time = Clock::time_point;
+
+// Interruptible one-shot wait. The same monotonic deadline is used for the
+// first tick, rescheduling, and the ISO-TP guard, even after a missed tick.
+class Wake {
+#ifdef _WIN32
+    HANDLE changed_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    HANDLE timer_ = CreateWaitableTimerExW(nullptr, nullptr,
+        CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+#else
+    std::condition_variable changed_;
+#endif
+public:
+    Wake() {
+#ifdef _WIN32
+        if (!timer_) timer_ = CreateWaitableTimerW(nullptr, FALSE, nullptr);
+        if (!changed_ || !timer_) {
+            if (timer_) CloseHandle(timer_);
+            if (changed_) CloseHandle(changed_);
+            throw std::runtime_error("CAN timer initialization failed");
+        }
+#endif
+    }
+    ~Wake() {
+#ifdef _WIN32
+        CloseHandle(timer_);
+        CloseHandle(changed_);
+#endif
+    }
+    void signal() {
+#ifdef _WIN32
+        SetEvent(changed_);
+#else
+        changed_.notify_one();
+#endif
+    }
+    void wait(std::unique_lock<std::mutex>& lock, Time deadline) {
+#ifdef _WIN32
+        lock.unlock();
+        if (deadline == (Time::max)()) {
+            WaitForSingleObject(changed_, INFINITE);
+        } else {
+            auto left = deadline - Clock::now();
+            if (left > Clock::duration::zero()) {
+                LARGE_INTEGER due;
+                due.QuadPart = -1 - std::chrono::duration_cast<std::chrono::nanoseconds>(left).count() / 100;
+                HANDLE handles[] = {changed_, timer_};
+                if (SetWaitableTimer(timer_, &due, 0, nullptr, nullptr, FALSE)) {
+                    WaitForMultipleObjects(2, handles, FALSE, INFINITE);
+                } else {
+                    WaitForSingleObject(changed_, 1);
+                }
+            }
+        }
+        lock.lock();
+#else
+        if (deadline == (Time::max)()) changed_.wait(lock);
+        else changed_.wait_until(lock, deadline);
+#endif
+    }
+};
+
+struct Entry {
+    Time due;
+    Us period;
+    bool hardware = false;
+    std::function<void()> fire;
+    std::atomic<uint64_t> skipped{0};
+};
+struct Earlier {
+    bool operator()(const Entry* a, const Entry* b) const {
+        return a->due != b->due ? a->due < b->due : std::less<const Entry*>()(a, b);
+    }
+};
+
+class Channel {
+    std::set<Entry*, Earlier> deadlines_;
+    struct Command {
+        std::function<void()> fn;
+        std::exception_ptr error;
+        bool done = false;
+        std::condition_variable completed;
+    };
+    std::deque<Command*> commands_;
+    std::mutex mutex_;
+    Wake wake_;
+    bool closing_ = false;
+    std::thread thread_;
+
+    // All queue mutations and bus access run here. A control command completes
+    // synchronously, so stop() is a fence before the driver can free its handle.
+    void run() {
+#ifdef _WIN32
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+#endif
+        std::unique_lock<std::mutex> lock(mutex_);
+        while (!closing_) {
+            if (!commands_.empty()) {
+                auto* cmd = commands_.front();
+                commands_.pop_front();
+                lock.unlock();
+                try { cmd->fn(); }
+                catch (...) { cmd->error = std::current_exception(); }
+                lock.lock();
+                cmd->done = true;
+                cmd->completed.notify_one();
+                continue;
+            }
+            const auto due = deadlines_.empty() ? (Time::max)() : (*deadlines_.begin())->due;
+            if (due > Clock::now()) {
+                wake_.wait(lock, due);
+                continue;
+            }
+            auto slot = deadlines_.extract(deadlines_.begin());
+            auto* entry = slot.value();
+            lock.unlock();
+            entry->fire();
+            lock.lock();
+            entry->due += entry->period;
+            const auto now = Clock::now();
+            if (entry->due <= now) {
+                auto missed = (now - entry->due) / entry->period + 1;
+                entry->skipped += missed;
+                entry->due += missed * entry->period;
+            }
+            deadlines_.insert(std::move(slot));
+        }
+    }
+    void invoke(std::function<void()> fn) {
+        // Do not pass SDK exceptions through std::packaged_task. Node builds
+        // MSVC's STL with _HAS_EXCEPTIONS=0 even with /EHsc enabled.
+        Command job;
+        job.fn = std::move(fn);
+        std::unique_lock<std::mutex> lock(mutex_);
+        commands_.push_back(&job);
+        wake_.signal();
+        job.completed.wait(lock, [&] { return job.done; });
+        if (job.error) std::rethrow_exception(job.error);
+    }
+public:
+    Channel() : thread_(&Channel::run, this) {}
+    ~Channel() {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            closing_ = true;
+            wake_.signal();
+        }
+        thread_.join();
+    }
+    static std::shared_ptr<Channel> acquire(const std::string& key) {
+        static std::mutex guard;
+        static std::unordered_map<std::string, std::weak_ptr<Channel>> channels;
+        std::lock_guard<std::mutex> lock(guard);
+        auto existing = channels[key].lock();
+        if (existing) return existing;
+        for (auto it = channels.begin(); it != channels.end();) {
+            if (it->second.expired()) it = channels.erase(it);
+            else ++it;
+        }
+        auto channel = std::make_shared<Channel>();
+        channels[key] = channel;
+        return channel;
+    }
+    void add(Entry& entry, BusABC& bus, const CanMessage& message = {}) {
+        invoke([&] {
+            bus.onStart();
+            try {
+                entry.hardware = bus.startHardware(message, entry.period.count());
+                entry.due = Clock::now() + entry.period;
+                if (!entry.hardware) deadlines_.insert(&entry);
+            } catch (...) {
+                bus.onStop();
+                throw;
+            }
+        });
+    }
+    void updateHardware(BusABC& bus, const CanMessage& message) {
+        invoke([&] { bus.updateHardware(message); });
+    }
+    void remove(Entry& entry, BusABC& bus) {
+        invoke([&] {
+            if (!entry.hardware) deadlines_.erase(&entry);
+            bus.onStop();
+        });
+    }
+    int64_t delayUs(const Entry& entry) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        auto remaining = std::chrono::duration_cast<Us>(entry.due - Clock::now());
+        // A device-owned timer has no software tick. Project its initial
+        // phase onto the host clock for the download guard.
+        if (entry.hardware && remaining < Us::zero())
+            remaining += ((-remaining) / entry.period + 1) * entry.period;
+        return remaining.count();
+    }
+};
+} // namespace can_timer
 
 class CyclicSendTask {
 public:
     using OnErrorCallback = std::function<bool(const std::exception&)>;
-
-    CyclicSendTask(
-        BusABC* bus,
-        const CanMessage& message,
-        double periodSec,
-        OnErrorCallback onError = nullptr,
-        bool autostart = true)
-        : bus_(bus),
-          message_(message),
-          periodSec_(periodSec),
-          onError_(onError)
-#ifdef _WIN32
-          , hTimer_(NULL)
-          , hStopEvent_(NULL)
-#else
-          , timerfd_(-1)
-#endif
-    {
-        if (periodSec < 0.001)
-            throw std::invalid_argument("period cannot be smaller than 1 ms");
-
-#ifdef _WIN32
-        // 设置系统定时器精度为最高（0.5ms）
-        // 注意：这会增加功耗，但提高精度
-        TIMECAPS tc;
-        if (timeGetDevCaps(&tc, sizeof(TIMECAPS)) == TIMERR_NOERROR) {
-            // 使用系统支持的最小分辨率
-            timeBeginPeriod(tc.wPeriodMin);
-        } else {
-            // 回退到 1ms
-            timeBeginPeriod(1);
-        }
-        
-        // 创建停止事件
-        hStopEvent_ = CreateEventW(NULL, TRUE, FALSE, NULL);
-        if (hStopEvent_ == NULL) {
-            throw std::runtime_error("Failed to create stop event");
-        }
-        
-        // 创建高精度 Waitable Timer
-        hTimer_ = CreateWaitableTimerExW(
-            NULL, 
-            NULL,
-            CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
-            TIMER_ALL_ACCESS
-        );
-        
-        if (hTimer_ == NULL) {
-            // 如果高精度失败，尝试普通版本
-            hTimer_ = CreateWaitableTimerW(NULL, FALSE, NULL);
-            if (hTimer_ == NULL) {
-                CloseHandle(hStopEvent_);
-                throw std::runtime_error("Failed to create waitable timer");
-            }
-        }
-#else
-        // 创建 Linux timerfd (阻塞模式)
-        timerfd_ = timerfd_create(CLOCK_MONOTONIC, 0);
-        if (timerfd_ < 0) {
-            throw std::runtime_error("Failed to create timerfd");
-        }
-#endif
-
-        if (autostart)
-            start();
+    CyclicSendTask(BusABC* bus, const CanMessage& message, double periodSec,
+                   OnErrorCallback onError = nullptr, bool autostart = true,
+                   std::string channelKey = {})
+        : bus_(bus), message_(message), onError_(std::move(onError)), key_(std::move(channelKey)) {
+        if (!bus || !std::isfinite(periodSec) || periodSec < 0.001 || periodSec > 2147483.647)
+            throw std::invalid_argument("Invalid CAN period (minimum 1 ms)");
+        entry_.period = can_timer::Us(std::llround(periodSec * 1000000.0));
+        entry_.fire = [this] { send(); };
+        snapshot_.data.reserve(64);
+        if (autostart) start();
     }
+    ~CyclicSendTask() { stop(); }
+    CyclicSendTask(const CyclicSendTask&) = delete;
+    CyclicSendTask& operator=(const CyclicSendTask&) = delete;
 
-    ~CyclicSendTask() {
-        stop();
-        
-#ifdef _WIN32
-        if (hTimer_ != NULL) {
-            CloseHandle(hTimer_);
-            hTimer_ = NULL;
-        }
-        if (hStopEvent_ != NULL) {
-            CloseHandle(hStopEvent_);
-            hStopEvent_ = NULL;
-        }
-        
-        // 恢复系统定时器精度
-        TIMECAPS tc;
-        if (timeGetDevCaps(&tc, sizeof(TIMECAPS)) == TIMERR_NOERROR) {
-            timeEndPeriod(tc.wPeriodMin);
-        } else {
-            timeEndPeriod(1);
-        }
-#else
-        if (timerfd_ >= 0) {
-            close(timerfd_);
-            timerfd_ = -1;
-        }
-#endif
-    }
-
-    // 启动周期任务
     void start() {
-        if (!stopped_.exchange(false)) {
-            return; // 已经在运行
-        }
-
-        if (thread_.joinable())
-            thread_.join();
-
-#ifdef _WIN32
-        // 重置停止事件
-        ResetEvent(hStopEvent_);
-        
-        // 配置 Windows Waitable Timer
-        // 使用单次触发模式（period=0），在 run() 中手动重设，以补偿发送耗时
-        LARGE_INTEGER dueTime;
-        // 负值表示相对时间，单位是100纳秒
-        dueTime.QuadPart = -static_cast<LONGLONG>(periodSec_ * 10000000.0);
-        
-        // period=0 表示单次触发，不自动重复
-        if (!SetWaitableTimer(hTimer_, &dueTime, 0, NULL, NULL, FALSE)) {
-            stopped_ = true;
-            throw std::runtime_error("Failed to set waitable timer");
-        }
-#else
-        // 配置 Linux timerfd
-        // 使用单次触发模式（interval=0），在 run() 中手动重设，以补偿发送耗时
-        struct itimerspec spec;
-        memset(&spec, 0, sizeof(spec));
-        
-        long long period_ns = static_cast<long long>(periodSec_ * 1000000000.0);
-        spec.it_value.tv_sec = period_ns / 1000000000;
-        spec.it_value.tv_nsec = period_ns % 1000000000;
-        // interval=0 表示单次触发，不自动重复
-        spec.it_interval.tv_sec = 0;
-        spec.it_interval.tv_nsec = 0;
-        
-        if (timerfd_settime(timerfd_, 0, &spec, NULL) < 0) {
-            stopped_ = true;
-            throw std::runtime_error("Failed to set timerfd");
-        }
-#endif
-
-        thread_ = std::thread(&CyclicSendTask::run, this);
-
-#ifdef _WIN32
-        // 设置高优先级，在高系统负载下仍能保持精度
-        // TIME_CRITICAL 确保在系统忙碌时不被普通进程抢占
-        SetThreadPriority(thread_.native_handle(), THREAD_PRIORITY_TIME_CRITICAL);
-        
-        // 可选：设置 CPU 亲和性，避免线程在不同 CPU 间迁移
-        // DWORD_PTR affinityMask = 1;  // 绑定到 CPU 0
-        // SetThreadAffinityMask(thread_.native_handle(), affinityMask);
-#else
-        // Linux 下设置实时优先级，提高在高负载下的稳定性
-        // 需要适当的权限（CAP_SYS_NICE）
-        struct sched_param sch_params;
-        sch_params.sched_priority = sched_get_priority_max(SCHED_FIFO);
-        if (pthread_setschedparam(thread_.native_handle(), SCHED_FIFO, &sch_params) != 0) {
-            // 如果设置失败（权限不足），继续运行但精度可能降低
-            // 可以选择记录警告日志
-        }
-#endif
+        std::lock_guard<std::mutex> lifecycle(lifecycleLock_);
+        std::lock_guard<std::mutex> lock(dataLock_);
+        if (channel_) return;
+        auto channel = can_timer::Channel::acquire(key_);
+        channel->add(entry_, *bus_, message_);
+        channel_ = std::move(channel);
+        enabled_ = true;
     }
-
-    // 停止周期任务
-    void stop() {
-        if (stopped_) {
-            return; // 已经停止
+    bool stop() noexcept {
+        std::lock_guard<std::mutex> lifecycle(lifecycleLock_);
+        std::shared_ptr<can_timer::Channel> channel;
+        {
+            std::lock_guard<std::mutex> lock(dataLock_);
+            if (!channel_) return true;
+            enabled_ = false;
+            channel = std::move(channel_);
         }
-        
-        stopped_ = true;
-        
-#ifdef _WIN32
-        // 设置停止事件，唤醒等待的线程
-        if (hStopEvent_ != NULL) {
-            SetEvent(hStopEvent_);
+        // A software tick may be waiting to take its payload snapshot.
+        // Never hold dataLock_ while waiting for that tick to finish.
+        try { channel->remove(entry_, *bus_); }
+        catch (...) { ++errors_; return false; }
+        return true;
+    }
+    void modifyData(const std::vector<uint8_t>& data) {
+        std::lock_guard<std::mutex> lock(dataLock_);
+        if (channel_ && entry_.hardware) {
+            auto updated = message_;
+            updated.data = data;
+            channel_->updateHardware(*bus_, updated);
         }
-#else
-        // Linux: 向 timerfd 写入数据来唤醒（实际上我们用 stopped_ 标志）
-        // 为了立即停止，可以关闭并重新创建 timerfd，但这里用标志更简单
-#endif
-        
-        if (thread_.joinable()) {
-            thread_.join();
-        }
-        
-#ifdef _WIN32
-        // 取消定时器
-        if (hTimer_ != NULL) {
-            CancelWaitableTimer(hTimer_);
-        }
-#else
-        // Linux: 停止 timerfd
-        if (timerfd_ >= 0) {
-            struct itimerspec spec;
-            memset(&spec, 0, sizeof(spec));
-            timerfd_settime(timerfd_, 0, &spec, NULL);
-        }
-#endif
+        message_.data = data;
     }
-
-    // 动态修改 CAN 数据（线程安全）
-    void modifyData(const std::vector<uint8_t>& newData) {
-        std::lock_guard<std::mutex> guard(dataLock_);
-        message_.data = newData;
+    void modifyMessage(const CanMessage& msg) {
+        std::lock_guard<std::mutex> lock(dataLock_);
+        if (channel_ && entry_.hardware) channel_->updateHardware(*bus_, msg);
+        message_ = msg;
     }
-
-    // 修改整个消息
-    void modifyMessage(const CanMessage& newMessage) {
-        std::lock_guard<std::mutex> guard(dataLock_);
-        message_ = newMessage;
+    double getPeriod() const { return entry_.period.count() / 1000000.0; }
+    bool isRunning() const { return enabled_; }
+    int64_t delayUs() const {
+        std::lock_guard<std::mutex> lock(dataLock_);
+        return channel_ ? channel_->delayUs(entry_) : 0;
     }
-
-    // 获取当前周期（秒）
-    double getPeriod() const {
-        return periodSec_;
-    }
-
-    // 是否正在运行
-    bool isRunning() const {
-        return !stopped_;
-    }
-
+    uint64_t errors() const { return errors_; }
+    uint64_t missed() const { return entry_.skipped; }
 private:
-    void run() {
-        using namespace std::chrono;
-        
-        // 记录期望的下次触发时间
-        auto nextTriggerTime = high_resolution_clock::now() + 
-                               duration_cast<high_resolution_clock::duration>(
-                                   duration<double>(periodSec_));
-        
-        while (!stopped_) {
-#ifdef _WIN32
-            // Windows: 同时等待定时器和停止事件
-            HANDLE handles[2] = {hTimer_, hStopEvent_};
-            DWORD result = WaitForMultipleObjects(2, handles, FALSE, INFINITE);
-            
-            if (result == WAIT_OBJECT_0) {
-                // 定时器触发
-                if (stopped_) break;
-            } else if (result == WAIT_OBJECT_0 + 1) {
-                // 停止事件触发
-                break;
-            } else {
-                // 等待失败
-                break;
+    void send() noexcept {
+        if (!enabled_) return;
+        try {
+            {
+                std::lock_guard<std::mutex> lock(dataLock_);
+                snapshot_ = message_;
             }
-#else
-            // Linux: 使用 select 实现超时等待，便于响应 stopped_ 标志
-            fd_set readfds;
-            FD_ZERO(&readfds);
-            FD_SET(timerfd_, &readfds);
-            
-            struct timeval timeout;
-            timeout.tv_sec = 0;
-            timeout.tv_usec = 100000;  // 100ms 超时，用于检查 stopped_
-            
-            int ret = select(timerfd_ + 1, &readfds, NULL, NULL, &timeout);
-            
-            if (stopped_) {
-                break;
-            }
-            
-            if (ret > 0 && FD_ISSET(timerfd_, &readfds)) {
-                // 定时器触发，读取数据
-                uint64_t expirations;
-                ssize_t bytesRead = read(timerfd_, &expirations, sizeof(expirations));
-                
-                if (bytesRead < 0) {
-                    if (errno != EAGAIN && errno != EINTR) {
-                        break;
-                    }
-                    continue;
-                }
-                
-                // 如果 expirations > 1，说明错过了一些周期
-                if (expirations > 1 && onError_) {
-                    try {
-                        std::runtime_error err("Missed cycles detected");
-                        onError_(err);
-                    } catch (...) {}
-                }
-            } else if (ret < 0 && errno != EINTR) {
-                // select 错误
-                break;
-            } else {
-                // 超时或中断，继续循环检查 stopped_
-                continue;
-            }
-#endif
-
-            // 发送消息
+            bus_->send(snapshot_);
+        } catch (const std::exception& ex) {
+            ++errors_;
             try {
-                CanMessage msgCopy;
-                {
-                    std::lock_guard<std::mutex> guard(dataLock_);
-                    msgCopy = message_;
-                }
-                bus_->send(msgCopy);
-            }
-            catch (const std::exception& e) {
-                if (onError_ && !onError_(e)) {
-                    break; // 错误处理函数返回 false，停止任务
-                }
-            }
-            
-#ifdef _WIN32
-            // Windows: 重新设置定时器到精确的下次触发时间，补偿发送耗时
-            auto now = high_resolution_clock::now();
-            nextTriggerTime += duration_cast<high_resolution_clock::duration>(
-                duration<double>(periodSec_));
-            
-            auto timeUntilNext = duration_cast<duration<double>>(nextTriggerTime - now);
-            
-            // 如果已经超时，立即设置为下一个周期
-            if (timeUntilNext.count() <= 0) {
-                nextTriggerTime = now + duration_cast<high_resolution_clock::duration>(
-                    duration<double>(periodSec_));
-                timeUntilNext = duration<double>(periodSec_);
-            }
-            
-            // 重新设置定时器（单次模式）
-            LARGE_INTEGER dueTime;
-            dueTime.QuadPart = -static_cast<LONGLONG>(timeUntilNext.count() * 10000000.0);
-            
-            if (!SetWaitableTimer(hTimer_, &dueTime, 0, NULL, NULL, FALSE)) {
-                break; // 设置失败，退出
-            }
-#else
-            // Linux: 重新设置 timerfd 到精确的下次触发时间，补偿发送耗时
-            auto now = high_resolution_clock::now();
-            nextTriggerTime += duration_cast<high_resolution_clock::duration>(
-                duration<double>(periodSec_));
-            
-            auto timeUntilNext = duration_cast<duration<double>>(nextTriggerTime - now);
-            
-            // 如果已经超时，立即设置为下一个周期
-            if (timeUntilNext.count() <= 0) {
-                nextTriggerTime = now + duration_cast<high_resolution_clock::duration>(
-                    duration<double>(periodSec_));
-                timeUntilNext = duration<double>(periodSec_);
-            }
-            
-            // 重新设置 timerfd（单次模式）
-            struct itimerspec spec;
-            memset(&spec, 0, sizeof(spec));
-            
-            long long wait_ns = static_cast<long long>(timeUntilNext.count() * 1000000000.0);
-            spec.it_value.tv_sec = wait_ns / 1000000000;
-            spec.it_value.tv_nsec = wait_ns % 1000000000;
-            spec.it_interval.tv_sec = 0;
-            spec.it_interval.tv_nsec = 0;
-            
-            if (timerfd_settime(timerfd_, 0, &spec, NULL) < 0) {
-                break; // 设置失败，退出
-            }
-#endif
-        }
+                if (onError_ && !onError_(ex)) enabled_ = false;
+            } catch (...) { enabled_ = false; }
+        } catch (...) { ++errors_; }
     }
-
-private:
     BusABC* bus_;
-    CanMessage message_;
-    double periodSec_;
+    CanMessage message_, snapshot_;
     OnErrorCallback onError_;
-    
-    std::thread thread_;
-    std::atomic<bool> stopped_{true};
-    std::mutex dataLock_; // 保护 message_ 的修改
-    
-#ifdef _WIN32
-    HANDLE hTimer_;      // Windows Waitable Timer 句柄
-    HANDLE hStopEvent_;  // Windows 停止事件句柄
-#else
-    int timerfd_;        // Linux timerfd 文件描述符
-#endif
+    std::string key_;
+    std::mutex lifecycleLock_;
+    mutable std::mutex dataLock_;
+    std::atomic<bool> enabled_{false};
+    std::atomic<uint64_t> errors_{0};
+    can_timer::Entry entry_;
+    std::shared_ptr<can_timer::Channel> channel_;
 };
-
-#endif // CYCLIC_SEND_TASK_HPP

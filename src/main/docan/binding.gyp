@@ -1,5 +1,17 @@
 {
-    'targets': [   
+    'targets': [
+        {
+            'target_name': 'can_timer',
+            'include_dirs': [ "<!@(node -p \"require('node-addon-api').include\")" ],
+            'sources': [ '../timer/alarm.cxx' ],
+            'cflags_cc!': [ '-fno-exceptions' ],
+            'cflags_cc': [ '-fexceptions', '-std=c++17' ],
+            'xcode_settings': {
+                'GCC_ENABLE_CPP_EXCEPTIONS': 'YES',
+                'CLANG_CXX_LANGUAGE_STANDARD': 'c++17'
+            },
+            'msvs_settings': { 'VCCLCompilerTool': { 'ExceptionHandling': 1 } }
+        },
         {
             'target_name': 'candle',
             'conditions': [

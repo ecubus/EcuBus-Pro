@@ -5,7 +5,7 @@ import path from 'path'
 import fs from 'fs'
 import fsPromises from 'fs/promises'
 import PluginClient from '../pluginCilent'
-import axios from 'axios'
+import { electronHttp } from '../http'
 import { RemotePluginInfo } from 'src/preload/plugin'
 import AdmZip from 'adm-zip'
 import { DataSet } from 'src/preload/data'
@@ -261,7 +261,7 @@ interface ResourceApiResponse {
 // 获取所有可用的远程插件
 ipcMain.handle('ipc-get-remote-plugins', async () => {
   const apiUrl = 'https://app.whyengineer.com/resources/api/get-resources'
-  const response = await axios.get<ResourceApiResponse>(apiUrl)
+  const response = await electronHttp.get<ResourceApiResponse>(apiUrl)
 
   if (response.data.status !== 'ok') {
     throw new Error(`API error: ${response.data.msg || 'Unknown error'}`)
@@ -327,7 +327,7 @@ ipcMain.handle(
 
       try {
         // 下载 ZIP 文件
-        const response = await axios.get(zipUrl, {
+        const response = await electronHttp.get(zipUrl, {
           responseType: 'arraybuffer'
         })
 

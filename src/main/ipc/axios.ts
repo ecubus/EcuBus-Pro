@@ -1,8 +1,9 @@
-import axios, { AxiosRequestConfig } from 'axios'
+import type { AxiosRequestConfig } from 'axios'
 import { ipcMain } from 'electron'
+import { electronHttp } from '../http'
 
 //fetch
 ipcMain.handle('ipc-axios-get', async (event, url: string, options: AxiosRequestConfig) => {
-  const response = await axios.get(url, options)
+  const response = await electronHttp.get(url, options)
   return response.data
 })

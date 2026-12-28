@@ -12,7 +12,6 @@ vi.mock('electron', () => ({
   net: { fetch },
   safeStorage: { isEncryptionAvailable: () => false }
 }))
-vi.mock('axios', () => ({ default: vi.fn() }))
 vi.mock('electron-log/main', () => ({ default: { info: log, warn: log, error: log } }))
 vi.mock('src/main/store', () => ({ store }))
 
@@ -129,5 +128,26 @@ describe('Casdoor sign-in over Electron networking', () => {
     await expect(ipc['ipc-auto-login'](null)).resolves.toBeNull()
     expect(fetch).toHaveBeenCalledTimes(1)
     expect(inspect(log.mock.calls, { depth: null })).not.toContain('private-')
+  })
+
+  it('retries an authenticated request once through Chromium after refreshing', async () => {
+    fetch
+      .mockResolvedValueOnce(Response.json({ access_token: 'first', refresh_token: 'refresh' }))
+      .mockResolvedValueOnce(Response.json(profile))
+      .mockResolvedValueOnce(new Response(null, { status: 401 }))
+      .mockResolvedValueOnce(Response.json({ access_token: 'second' }))
+      .mockResolvedValueOnce(Response.json({ ok: true }))
+    await ipc['ipc-get-user-info'](null, 'test-code')
+    const url = 'https://plugins.example.com/data'
+    await expect(ipc['ipc-authenticated-request'](null, url)).resolves.toEqual({ ok: true })
+    const requests = fetch.mock.calls.map((args) => new Request(...args))
+    expect(requests.slice(2).map((request) => request.url)).toEqual([
+      url,
+      `${server}/login/oauth/refresh_token`,
+      url
+    ])
+    expect(requests[2].headers.get('authorization')).toBe('Bearer first')
+    expect(requests[4].headers.get('authorization')).toBe('Bearer second')
+    expect(store.get('refresh_token')).toBe('refresh')
   })
 })

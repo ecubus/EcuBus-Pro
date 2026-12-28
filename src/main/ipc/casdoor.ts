@@ -1,5 +1,5 @@
 import { ipcMain, app, net, safeStorage } from 'electron'
-import axios from 'axios'
+import { electronHttp } from '../http'
 import { store } from '../store'
 import log from 'electron-log/main'
 import url from 'url'
@@ -326,44 +326,33 @@ ipcMain.handle('ipc-authenticated-request', async (event, url: string, options: 
     throw new Error('Not authenticated')
   }
 
-  try {
-    const response = await axios({
-      url,
+  const send = () =>
+    electronHttp({
       ...options,
+      url,
       headers: {
         ...options.headers,
         Authorization: `Bearer ${currentAccessToken}`
       }
     })
+
+  try {
+    const response = await send().catch(async (error) => {
+      if (error.response?.status !== 401) throw error
+      const storedRefreshToken = store.get('refresh_token') as string
+      if (!storedRefreshToken) throw error
+
+      log.info('Access token expired, attempting refresh...')
+      await refreshAccessToken(decryptToken(storedRefreshToken))
+      return send()
+    })
     return response.data
   } catch (error: any) {
-    // If 401, try to refresh token once and retry
-    if (error.response?.status === 401) {
-      log.info('Access token expired, attempting refresh...')
-      const storedRefreshToken = store.get('refresh_token') as string
-      if (storedRefreshToken) {
-        try {
-          const refreshToken = decryptToken(storedRefreshToken)
-          await refreshAccessToken(refreshToken)
-
-          // Retry original request with new token
-          const retryResponse = await axios({
-            url,
-            ...options,
-            headers: {
-              ...options.headers,
-              Authorization: `Bearer ${currentAccessToken}`
-            }
-          })
-          return retryResponse.data
-        } catch (refreshError) {
-          // An Axios retry error can contain the Authorization header.
-          log.error('Token refresh or authenticated request retry failed')
-          throw refreshError
-        }
-      }
-    }
-    throw error
+    // Keep Axios errors containing authorization headers out of IPC and logs.
+    const status = error.response?.status
+    throw new Error(
+      status ? `Authenticated request failed (HTTP ${status})` : 'Authenticated request failed'
+    )
   }
 })
 

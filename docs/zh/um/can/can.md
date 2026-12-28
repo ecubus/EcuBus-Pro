@@ -123,7 +123,7 @@ newgrp dialout
 
 EcuBus-Pro 提供两种主要的 CAN 通信方法：
 
-- 交互模式：用于手动和周期发送
+- Interactive Mode supports manual and periodic transmission.
 - 节点脚本：用于使用自定义脚本进行自动化通信
 
 ![alt text](../../../media/um/can/image-1.png)
@@ -133,17 +133,17 @@ EcuBus-Pro 提供两种主要的 CAN 通信方法：
 每个帧可以配置为周期性传输或手动触发（单次触发或按键绑定）。
 ![alt text](../../../media/um/can/image-2.png)
 
-在触发设置中选择 **Periodic**，输入周期（单位为毫秒，最小 1 ms，支持三位小数），然后启动发送。运行时修改数据或 DBC 信号会更新后续帧，无需重新启动。
+Select **Periodic** in the trigger settings, enter the period in milliseconds (minimum 1 ms, up to three decimal places), and start transmission. Editing data or DBC signals updates subsequent frames without restarting the schedule.
 
-同一通道的所有周期报文都参与调度，无需设置优先级。提交下一帧下载数据前，调度器会先找出最近的周期发送时刻，再根据帧长和波特率估算在途帧和下一帧占用总线的时间。如果预计会与周期发送冲突，调度器会在周期帧发出后重新计算可用时间。已进入设备队列的帧仍由驱动处理，CAN 仲裁 ID 保持不变。
+All periodic frames on a channel share the same scheduling rule. No priority setting is needed. Before submitting the next download frame, EcuBus-Pro checks the nearest periodic deadline and estimates the bus time needed for frames already in flight and the next frame. If the next frame would overlap that deadline, the scheduler checks again after the periodic transmission. The driver controls frames already queued. CAN arbitration IDs stay unchanged.
 
-如果连续多个周期间隔都容不下一帧下载数据，调度器会限制等待时间，让下载继续推进。此时周期报文可能延迟。可适当降低周期报文的发送频率，留出更多总线带宽。
+If several consecutive gaps are too short for a download frame, the scheduler limits the wait so the transfer can progress. Periodic frames can then arrive late. Reducing their frequency leaves more bandwidth for downloads.
 
-Windows 下 PEAK、Vector、Kvaser、ZLG、Toomoss 和 GS_USB 可由 C++ 线程直接发送。SLCAN、CANsub、Renode、仿真通道及缺少所需发送回执的 Kvaser 通道使用原生定时器唤醒主进程。启用 `setTxPending` 后，主进程会接管周期调度，每帧发送前都要等待脚本回调。实际周期还受总线仲裁和设备延迟影响，建议用另一通道的硬件时间戳验证。
+On Windows, PEAK, Vector, Kvaser, ZLG, Toomoss and GS_USB can transmit directly on a C++ thread. SLCAN, CANsub, Renode, simulated channels and Kvaser channels without local TX acknowledgements use a native timer to wake the main process. While `setTxPending` is active, the main process schedules each frame and waits for the script callback before sending. Bus arbitration and device latency affect the observed period. Use hardware timestamps from a second channel to measure it.
 
-在支持板载周期缓冲区的 Kvaser 通道上，所有周期任务都可以交给设备执行。如果设备不支持某项任务或缓冲区已用完，该任务会回退到主机定时。板载发送[没有本通道 TX_ACK 回执](https://kvaser.com/knowledge-base/will-messages-transmitted-using-the-object-buffers-canobjbuf-show-up-in-my-receive-buffer-if-i-have-tx_ack-turned-on/)，请在同一总线的另一物理通道查看这些报文。
+On supported Kvaser channels, every periodic task can use an onboard object buffer. If the device cannot accept a task or runs out of buffers, the host schedules that task. Onboard transmissions [produce no local TX_ACK](https://kvaser.com/knowledge-base/will-messages-transmitted-using-the-object-buffers-canobjbuf-show-up-in-my-receive-buffer-if-i-have-tx_ack-turned-on/). Observe them on another physical channel on the same bus.
 
-脚本可使用 [startPeriodicCan](../script/script.md#周期发送-can-报文) 创建和更新周期任务。
+Scripts can use [startPeriodicCan](../script/script.md#periodic-can-frames) to create and update periodic transmissions.
 
 您可以通过两种方式添加帧：
 
@@ -166,6 +166,8 @@ setInterval(() => {
   setSignal('Model3CAN.VCLEFT_liftgateLatchRequest', val++ % 5)
 }, 1000)
 ```
+
+节点脚本也可以运行 CANopen 设备。参见 [CANopen](./canopen.md)。
 
 ## 诊断操作
 

@@ -42,13 +42,13 @@ Util.Init(() => {
 定时器是node.js的内置功能，您可以使用它来执行一些周期性工作。有关定时器的更多详细信息，请参阅[Timer](https://nodejs.org/api/timers.html)
 
 ```typescript
-const timer = setInterval(() => console.log('已过去一秒'), 1000)
+const timer = setInterval(() => console.log('One second elapsed'), 1000)
 Util.End(() => clearInterval(timer))
 ```
 
-#### 周期发送 CAN 报文
+#### Periodic CAN frames
 
-在脚本或测试节点中调用一次 `startPeriodicCan`，通道就会按周期发送最新数据。下面的示例每 100 ms 发送一帧网络管理报文。按 **u** 键可修改第二个字节，发送周期保持不变。
+Use `startPeriodicCan` in a script or test node to schedule a frame once. The channel then sends the latest payload on each cycle. This example schedules a network management frame every 100 ms. Press **u** to change the second byte without restarting the cycle.
 
 ```typescript
 import { startPeriodicCan, type PeriodicCanTask, Util } from 'ECB'
@@ -69,11 +69,11 @@ Util.End(async () => {
 })
 ```
 
-- `periodUs` 的单位是微秒，最小值为 1,000，须填写整数。节点连接了多条 CAN 通道时，请用 `device` 指定通道名称。
-- 默认发送经典 CAN 标准数据帧。在支持 CAN FD 的通道上，可以设置 `msgType: { canfd: true, brs: true }`。如需复用传给 `output` 的报文，可调用 `await startPeriodicCan({ ...frame, periodUs: 100_000 })`。
-- 同一通道的所有周期报文都参与[发送调度](../can/can.md)，无需设置优先级。调度器根据最近的周期发送时刻和在途帧预计占用总线的时间，决定何时提交下一帧下载数据。
-- 支持板载定时的 Kvaser 通道只要有可用缓冲区，就可以将任一周期任务交给设备执行。由主机定时时，支持原生周期发送的适配器由 C++ 线程直接发送，其他适配器由原生定时器唤醒主进程发送。若注册了 `setTxPending`，每帧发送前都会等待脚本回调，可能增加抖动。
-- `update` 接受 `Buffer`、`Uint8Array` 或字节数组。`stop` 停止后续调度，已经提交给驱动的帧仍可能发出。节点退出时会自动清理剩余任务。
+- `periodUs` is in whole microseconds, with a minimum of 1,000. Set `device` to the channel name when the node has multiple CAN channels.
+- The default is a standard classic CAN data frame. For CAN FD, set `msgType: { canfd: true, brs: true }` on a compatible channel. To reuse a frame passed to `output`, use `await startPeriodicCan({ ...frame, periodUs: 100_000 })`.
+- All periodic frames share the same [channel scheduler](../can/can.md). It checks the nearest periodic deadline and estimates how long frames already in flight will occupy the bus before submitting more download data. No priority setting is needed.
+- On supported Kvaser channels, any periodic task can run on the device when a buffer is available. For host scheduling, supported adapters send directly from a native thread. Other adapters use a native timer to wake the main process. If you register `setTxPending`, each frame waits for that script callback, which can add jitter.
+- `update` accepts a `Buffer`, `Uint8Array` or byte array. `stop` prevents future scheduling. Frames already submitted to the driver may still be sent. The node releases all remaining tasks on exit.
 
 #### 按键事件
 

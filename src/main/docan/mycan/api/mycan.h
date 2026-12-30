@@ -53,6 +53,7 @@ extern "C" {
 #define MYCAN_ERR_PAYLOAD        7
 
 #define MYCAN_MAX_CHANNELS       2
+#define MYCAN_ASYNC_BATCH_MAX    8
 #define MYCAN_MAX_DATA           64
 #define MYCAN_PATH_MAX           512
 
@@ -167,12 +168,30 @@ MYCAN_API int mycan_send_timestamp(mycan_device_t *dev, uint8_t channel,
                                    const mycan_frame_t *frame, uint64_t *timestamp,
                                    int timeout_ms);
 
-/* Pops the next event (RX frame, status change, ...). Returns 1 when an
- * event was returned, 0 on timeout, -1 on disconnect, -103 on queue overflow. */
+/* Pops the next event (RX frame, TX_DONE, error ACK, status change, ...).
+ * Returns 1 when an event was returned, 0 on timeout, -1 on disconnect,
+ * -103 on queue overflow (events were lost). */
 MYCAN_API int mycan_wait_event(mycan_device_t *dev, mycan_event_t *ev, int timeout_ms);
+
+/* Asynchronous transmit: queues one frame or a small batch in a single USB
+ * write and returns without waiting for EVT_TX_DONE. The returned sequence
+ * number (1..255) matches the later MYCAN_EVT_TX_DONE event (or an error
+ * MYCAN_EVT_ACK) from mycan_wait_event(). Up to 8 frames per batch.
+ * Returns the sequence number (>0) for mycan_send_async, 0 for
+ * mycan_send_async_batch, or a negative error. */
+MYCAN_API int mycan_send_async(mycan_device_t *dev, uint8_t channel,
+                               const mycan_frame_t *frame, int timeout_ms);
+MYCAN_API int mycan_send_async_batch(mycan_device_t *dev, const uint8_t *channels,
+                                     const mycan_frame_t *frames, int count,
+                                     uint8_t *seqs, int timeout_ms);
+
+/* EcuBus: retire a tag only after matching its TX_DONE or error ACK.
+ * On timeout, leave the tag reserved until the late reply or device close. */
+MYCAN_API void mycan_retire_tx(mycan_device_t *dev, uint8_t channel, uint8_t seq);
 
 /* --- helpers ------------------------------------------------------ */
 MYCAN_API int  mycan_parse_rx(const mycan_event_t *ev, mycan_frame_t *frame);
+MYCAN_API int  mycan_parse_tx_done(const mycan_event_t *ev, uint64_t *timestamp);
 MYCAN_API int  mycan_bitrate_to_timing(uint32_t nominal, uint32_t data, int fd,
                                        mycan_timing_t *timing);
 MYCAN_API void mycan_flush(mycan_device_t *dev);

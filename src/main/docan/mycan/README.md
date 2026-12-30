@@ -10,8 +10,10 @@ following the same native-addon pattern as the `candle` / `peak` backends.
   start/stop, classic CAN + CAN FD transmit/receive, timestamps, status/error logs.
 - `native.ts` – shared native device manager and Promise wrapper around the addon.
 - `native/mycan_addon.cxx` – Node-API binding: device enumeration/open, async
-  start/stop/send/status/filter workers, and a reader thread that forwards adapter
+  start/stop/status/filter workers, and a reader thread that forwards adapter
   events to JavaScript through a `ThreadSafeFunction`.
+- `native/tx.hpp` – shared, bounded transmit FIFO and writer thread. The reader
+  matches TX confirmations and error ACKs to pending promises.
 - `timing.ts` – conversion and validation of EcuBus bit-timing fields to the
   MYCAN START request (120 MHz FDCAN clock, bitrate, sample point, SJW).
 - `api/mycan.c`, `api/mycan.h` – vendored MYCAN host library (WinUSB transport)
@@ -36,13 +38,23 @@ The packaged Electron app loads the built `mycan.node` the same way as `candle.n
 The addon exports `listDevices()` and `MycanDevice(path, onEvent)`:
 
 - `listDevices()` → `[{ path, hardwareId }]` (WinUSB interface paths).
-- `MycanDevice` methods (all blocking work runs on libuv worker threads):
+- `MycanDevice` methods (control commands use libuv workers; TX uses its own writer):
   `start(channel, flags, timing)`, `stop(channel)`,
   `send(channel, id, flags, data) → timestamp`, `status(channel)`,
   `filter(channel, extended, id, mask)`, `close()`.
 - Events delivered to `onEvent`: `RX`, `STATUS`, `ERROR`, `DISCONNECT`.
-- One native device handle and reader thread is shared by CH0 and CH1 of the same
-  board (reference-counted in `native.ts`).
+- CH0 and CH1 share a native device handle, event reader and TX writer
+  (reference-counted in `native.ts`). The writer submits up to eight already
+  queued frames per USB write without waiting to fill a batch. The limit is
+  64 queued plus in-flight frames per board; excess submissions reject with
+  `-MYCAN_ERR_BUSY`. A successful write is not a confirmation: `send` resolves
+  only with the matching TX_DONE device timestamp. Timeouts do not imply that
+  the frame was never transmitted; no automatic retransmission is performed.
+- This vendored API reserves tags 1–240 for async sends and 241–255 for
+  synchronous commands. Only retire an asynchronous tag on its matching
+  completion, including late replies. Tags with missing replies remain reserved
+  until the board handle is closed. If exhausted after repeated losses, close
+  both channels and reopen. Preserve these differences when syncing host code.
 
 ## UI
 

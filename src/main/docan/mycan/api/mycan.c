@@ -48,7 +48,8 @@ struct mycan_device
   int q_head, q_tail;
   uint8_t parse[MYCAN_PARSE_SIZE];
   int parse_len;
-  uint8_t seq;
+  uint8_t seq, tx_seq;
+  uint8_t tx_channel[256]; /* channel + 1 until the consumer retires the tag */
   uint32_t dropped, parse_errors, read_errors;
 };
 
@@ -199,7 +200,9 @@ static void q_push(struct mycan_device *d, const mycan_event_t *ev)
     d->reply = *ev;
     d->waiting = 0;
     SetEvent(d->reply_ready);
-  } else if (ev->type == MYCAN_EVT_RX || (ev->type == MYCAN_EVT_STATUS && !ev->seq) ||
+  } else if (ev->type == MYCAN_EVT_RX || ev->type == MYCAN_EVT_TX_DONE ||
+             (ev->type == MYCAN_EVT_ACK && ev->arg) ||
+             (ev->type == MYCAN_EVT_STATUS && !ev->seq) ||
              ev->type == MYCAN_EVT_ERROR) {
     int next = (d->q_head + 1) % MYCAN_Q_SIZE;
     if (next == d->q_tail) {
@@ -400,6 +403,25 @@ mycan_device_t *mycan_open(int index)
 /* protocol                                                            */
 /* ------------------------------------------------------------------ */
 
+/* d->command serializes allocation across control requests and both channels.
+ * A delayed TX_DONE (or negative ACK) must never complete a newer operation. */
+static uint8_t next_tx_seq(mycan_device_t *d)
+{
+  /* Reserve 241..255 for control/STOP, even after missing confirmations. */
+  for (int i = 0; i < 240; ++i) {
+    if (++d->tx_seq > 240) d->tx_seq = 1;
+    if (!d->tx_channel[d->tx_seq]) return d->tx_seq;
+  }
+  return 0;
+}
+
+void mycan_retire_tx(mycan_device_t *d, uint8_t ch, uint8_t seq)
+{
+  EnterCriticalSection(&d->command);
+  if (d->tx_channel[seq] == ch + 1) d->tx_channel[seq] = 0;
+  LeaveCriticalSection(&d->command);
+}
+
 static int request(mycan_device_t *d, uint8_t op, uint8_t ch, uint16_t arg,
                    const void *payload, uint16_t len, uint8_t expected,
                    void *out, uint16_t size, int timeout_ms)
@@ -411,11 +433,11 @@ static int request(mycan_device_t *d, uint8_t op, uint8_t ch, uint16_t arg,
   if (ch >= MYCAN_MAX_CHANNELS) return -MYCAN_ERR_CHANNEL;
   if (!d || len > 80 || (len && !payload) || (size && !out)) return -MYCAN_ERR_ARG;
   EnterCriticalSection(&d->command);
+  if (++d->seq < 241) d->seq = 241;
   start = GetTickCount64();
   /* Even if START's ACK is lost, attempt STOP at close. */
   if (op == CMD_START) d->active |= (uint8_t)(1u << ch);
   EnterCriticalSection(&d->lock);
-  if (++d->seq == 0) ++d->seq;
   d->waiting = d->seq;
   d->channel = ch;
   d->expected = expected;
@@ -534,6 +556,87 @@ int mycan_send_timestamp(mycan_device_t *d, uint8_t ch, const mycan_frame_t *fra
 int mycan_send(mycan_device_t *d, uint8_t ch, const mycan_frame_t *frame, int ms)
 {
   return mycan_send_timestamp(d, ch, frame, NULL, ms);
+}
+
+/* Encode one CMD_TX record (8-byte header + 8-byte frame header + data). */
+static int encode_tx_record(uint8_t *buf, uint8_t seq, uint8_t ch,
+                            const mycan_frame_t *frame)
+{
+  uint16_t len;
+  if (!buf || ch >= MYCAN_MAX_CHANNELS || !frame || frame->len > MYCAN_MAX_DATA)
+    return -MYCAN_ERR_ARG;
+  len = (uint16_t)(8u + frame->len);
+  memset(buf, 0, 8u + len);
+  buf[0] = CMD_TX;
+  buf[1] = ch;
+  buf[3] = seq;
+  memcpy(buf + 4, &len, 2);
+  memcpy(buf + 8, &frame->id, 4);
+  buf[12] = frame->flags;
+  buf[13] = frame->len;
+  if (!(frame->flags & MYCAN_F_RTR) && frame->len)
+    memcpy(buf + 16, frame->data, frame->len);
+  return (int)(8u + len);
+}
+
+int mycan_send_async_batch(mycan_device_t *d, const uint8_t *channels,
+                           const mycan_frame_t *frames, int count,
+                           uint8_t *seqs, int timeout_ms)
+{
+  uint8_t buf[MYCAN_ASYNC_BATCH_MAX * 80];
+  int i, off = 0;
+  uint8_t tags[MYCAN_ASYNC_BATCH_MAX];
+  int rc;
+
+  if (!d || !channels || !frames || count <= 0 || count > MYCAN_ASYNC_BATCH_MAX)
+    return -MYCAN_ERR_ARG;
+  for (i = 0; i < count; ++i)
+    if (channels[i] >= MYCAN_MAX_CHANNELS || frames[i].len > MYCAN_MAX_DATA)
+      return -MYCAN_ERR_ARG;
+
+  EnterCriticalSection(&d->command);
+  if (InterlockedCompareExchange(&d->stop, 0, 0)) {
+    LeaveCriticalSection(&d->command);
+    return -100;
+  }
+  for (i = 0; i < count; ++i) {
+    int n;
+    tags[i] = next_tx_seq(d);
+    n = tags[i] ? encode_tx_record(buf + off, tags[i], channels[i], &frames[i])
+                : -MYCAN_ERR_BUSY;
+    if (n < 0) {
+      while (i > 0) d->tx_channel[tags[--i]] = 0;
+      LeaveCriticalSection(&d->command);
+      return n;
+    }
+    d->tx_channel[tags[i]] = channels[i] + 1;
+    if (seqs) seqs[i] = tags[i];
+    off += n;
+  }
+  /* A failed/partial USB write may still produce replies. Do not reuse tags. */
+  rc = pipe_write(d->file, d->winusb, d->pipe_out, buf, (DWORD)off,
+                  timeout_ms < 0 ? INFINITE : (DWORD)timeout_ms);
+  LeaveCriticalSection(&d->command);
+  return rc == 0 ? 0 : -100;
+}
+
+int mycan_send_async(mycan_device_t *d, uint8_t channel,
+                     const mycan_frame_t *frame, int timeout_ms)
+{
+  uint8_t seq = 0;
+  int r = mycan_send_async_batch(d, &channel, frame, 1, &seq, timeout_ms);
+  return r == 0 ? (int)seq : r;
+}
+
+int mycan_parse_tx_done(const mycan_event_t *ev, uint64_t *timestamp)
+{
+  uint64_t ts;
+  if (!ev || !timestamp || ev->type != MYCAN_EVT_TX_DONE ||
+      ev->arg != 0 || ev->len != 8u)
+    return -1;
+  memcpy(&ts, ev->data, 8);
+  *timestamp = ts;
+  return 0;
 }
 
 int mycan_parse_rx(const mycan_event_t *ev, mycan_frame_t *frame)

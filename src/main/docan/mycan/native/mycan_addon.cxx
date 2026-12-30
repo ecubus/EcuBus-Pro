@@ -9,15 +9,16 @@
 #include <utility>
 
 #include "mycan.h"
+#include "tx.hpp"
 
 namespace {
 
 constexpr int kCommandTimeoutMs = 1500;
-constexpr int kSendTimeoutMs = 2000;
 constexpr int kMaxDevices = 16;
 
 struct DeviceHandle {
   mycan_device_t* dev = nullptr;
+  MycanTx tx;
 
   ~DeviceHandle() {
     if (dev) mycan_close(dev);
@@ -171,6 +172,7 @@ class StartWorker final : public PromiseWorker {
       RejectCode(rc_, "start");
       return;
     }
+    handle_->tx.SetStopped(channel_, false);
     deferred_.Resolve(Env().Undefined());
   }
 
@@ -187,6 +189,7 @@ class StopWorker final : public PromiseWorker {
       : PromiseWorker(env, std::move(handle), "mycan_stop"), channel_(channel) {}
 
   void Execute() override {
+    handle_->tx.Cancel(channel_);
     rc_ = mycan_stop(handle_->dev, channel_, kCommandTimeoutMs);
   }
 
@@ -200,31 +203,6 @@ class StopWorker final : public PromiseWorker {
 
  private:
   uint8_t channel_;
-  int rc_ = MYCAN_OK;
-};
-
-class SendWorker final : public PromiseWorker {
- public:
-  SendWorker(Napi::Env env, std::shared_ptr<DeviceHandle> handle, uint8_t channel,
-             mycan_frame_t frame)
-      : PromiseWorker(env, std::move(handle), "mycan_send"), channel_(channel), frame_(frame) {}
-
-  void Execute() override {
-    rc_ = mycan_send_timestamp(handle_->dev, channel_, &frame_, &timestamp_, kSendTimeoutMs);
-  }
-
-  void OnOK() override {
-    if (rc_ != MYCAN_OK) {
-      RejectCode(rc_, "send");
-      return;
-    }
-    deferred_.Resolve(Napi::Number::New(Env(), static_cast<double>(timestamp_)));
-  }
-
- private:
-  uint8_t channel_;
-  mycan_frame_t frame_;
-  uint64_t timestamp_ = 0;
   int rc_ = MYCAN_OK;
 };
 
@@ -345,7 +323,13 @@ class MycanDevice final : public Napi::ObjectWrap<MycanDevice> {
     tsfn_.Unref(env);
     closing_.store(false);
     closed_.store(false);
-    reader_ = std::thread([this] { ReaderLoop(); });
+    try {
+      handle_->tx.Start(handle_->dev, tsfn_);
+      reader_ = std::thread([this] { ReaderLoop(); });
+    } catch (const std::exception& e) {
+      CloseInternal();
+      throw Napi::Error::New(env, e.what());
+    }
   }
 
   ~MycanDevice() override { CloseInternal(); }
@@ -415,6 +399,7 @@ class MycanDevice final : public Napi::ObjectWrap<MycanDevice> {
   Napi::Value Stop(const Napi::CallbackInfo& info) {
     CheckOpen();
     uint8_t channel = CheckChannel(info, 0);
+    handle_->tx.SetStopped(channel, true);
     auto* worker = new StopWorker(info.Env(), handle_, channel);
     Napi::Promise promise = worker->Promise();
     worker->Queue();
@@ -446,10 +431,7 @@ class MycanDevice final : public Napi::ObjectWrap<MycanDevice> {
     frame.flags = static_cast<uint8_t>(raw_flags);
     frame.len = static_cast<uint8_t>(data.Length());
     if (data.Length() > 0) std::memcpy(frame.data, data.Data(), data.Length());
-    auto* worker = new SendWorker(env, handle_, channel, frame);
-    Napi::Promise promise = worker->Promise();
-    worker->Queue();
-    return promise;
+    return handle_->tx.Send(env, channel, frame);
   }
 
   Napi::Value Status(const Napi::CallbackInfo& info) {
@@ -490,7 +472,9 @@ class MycanDevice final : public Napi::ObjectWrap<MycanDevice> {
     bool expected = false;
     if (!closed_.compare_exchange_strong(expected, true)) return;
     closing_.store(true);
+    if (handle_) handle_->tx.BeginClose(-100);
     if (reader_.joinable()) reader_.join();
+    if (handle_) handle_->tx.Shutdown(-100);
     if (tsfn_) {
       tsfn_.Release();
       tsfn_ = Napi::ThreadSafeFunction();
@@ -524,8 +508,10 @@ class MycanDevice final : public Napi::ObjectWrap<MycanDevice> {
     while (!closing_.load()) {
       mycan_event_t ev = {};
       int rc = mycan_wait_event(handle_->dev, &ev, 100);
+      handle_->tx.Expire();
       if (rc == 0) continue;
       if (rc == -1) {
+        handle_->tx.Shutdown(-100);
         if (!closing_.load()) EmitDisconnect();
         break;
       }
@@ -535,7 +521,9 @@ class MycanDevice final : public Napi::ObjectWrap<MycanDevice> {
       }
       if (rc != 1) continue;
 
-      if (ev.type == MYCAN_EVT_RX) {
+      if (ev.type == MYCAN_EVT_TX_DONE || (ev.type == MYCAN_EVT_ACK && ev.arg)) {
+        handle_->tx.Confirm(ev);
+      } else if (ev.type == MYCAN_EVT_RX) {
         mycan_frame_t frame = {};
         if (mycan_parse_rx(&ev, &frame) != 0) continue;
         auto* event = new EventData();

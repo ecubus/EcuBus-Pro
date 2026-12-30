@@ -63,6 +63,54 @@ const FD: CanMsgType = {
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
 describe.skipIf(!runHardware)('MYCAN hardware via native addon', () => {
+  it('matches concurrent confirmations across tag wrap, negative ACK and channel stop', async () => {
+    const { MycanDevice, listMycanDevices } = await import('../../src/main/docan/mycan/native')
+    const { mycanTiming } = await import('../../src/main/docan/mycan/timing')
+    const [board] = listMycanDevices()
+    const [channel] = await MYCAN_CAN.getValidDevices()
+    const timing = mycanTiming(makeInfo('async', channel, true))
+    const dev = new MycanDevice(board.path)
+    const received = new Set<number>()
+    let invalid = 0
+    const off = dev.onEvent((ev) => {
+      if (ev.kind !== 'RX') return
+      const seq = ev.data.readUInt32LE(0)
+      if (ev.channel !== 1 - (seq % 2) || ev.id !== 0x100 + (seq % 2) || received.has(seq))
+        invalid++
+      received.add(seq)
+    })
+    try {
+      await dev.start(0, 2, timing)
+      await dev.start(1, 2, timing)
+      for (let batch = 0; batch < 80; batch++) {
+        const writes = Array.from({ length: 8 }, (_, i) => {
+          const frame = Buffer.alloc(64, i)
+          frame.writeUInt32LE(batch * 8 + i)
+          return dev.send(i % 2, 0x100 + (i % 2), 0x0c, frame)
+        })
+        // Invalid FD wire length: the firmware rejects just this request.
+        const negative = expect(dev.send(0, 0x100, 0x0c, Buffer.alloc(9))).rejects.toMatchObject({
+          code: -3
+        })
+        const [timestamps] = await Promise.all([Promise.all(writes), negative, dev.status(1)])
+        expect(timestamps.every((ts) => Number.isFinite(ts) && ts >= 0)).toBe(true)
+      }
+      await sleep(100)
+      expect(received.size).toBe(640)
+      expect(invalid).toBe(0)
+      await dev.stop(0)
+      await expect(dev.send(0, 0x100, 0, Buffer.alloc(0))).rejects.toMatchObject({ code: -100 })
+      await expect(dev.status(1)).resolves.toHaveProperty('txMsgs')
+      await dev.start(0, 2, timing)
+      await expect(
+        dev.send(1, 0x101, 0x0c, Buffer.from([129, 2, 0, 0]))
+      ).resolves.toBeGreaterThanOrEqual(0)
+    } finally {
+      off()
+      dev.close()
+    }
+  }, 15000)
+
   it('exchanges classic and CAN FD frames between CH0 and CH1', async () => {
     const devices = await MYCAN_CAN.getValidDevices()
     expect(devices.length).toBeGreaterThanOrEqual(2)

@@ -1,5 +1,21 @@
 # EcuBus-Pro Release Notes
 
+## 0.8.71
+Changes since v0.8.70
+
+* **CANopen breaking change** — Worker scripts now use the CANopen v8 API. The compatibility layer for older scripts has been removed. Follow the [migration guide](https://github.com/DaxBot/node-canopen/blob/main/MIGRATION.md) to update affected scripts. ([#505](https://github.com/ecubus/EcuBus-Pro/pull/505), [#508](https://github.com/ecubus/EcuBus-Pro/pull/508))
+* **Replay is now offline only** — Replay delivers frames locally without transmitting them on the bus, even in projects saved with online replay enabled. ([#506](https://github.com/ecubus/EcuBus-Pro/pull/506))
+* **LIN logs** — Open LIN and mixed CAN/LIN ASC logs in Trace. Replay routes frames by bus and channel and preserves LIN timing and checksums.
+* **J1939** — View active (DM1) and previously active (DM2) faults from live traffic or pasted CAN frames. Pasted captures stay separate from live fault history. ([#507](https://github.com/ecubus/EcuBus-Pro/pull/507))
+* **XCP** — Display scalar A2L signals from XCP reads and mapped DAQ samples in Data, Graph, Gauge and Panel.
+* **CAN** — Schedule periodic frames alongside ISO-TP downloads from the interaction panel or with `startPeriodicCan` in scripts.
+* **Network** — Search the tree, pan and zoom the canvas, save layouts and control nodes, loggers and replays from their cards. ([#510](https://github.com/ecubus/EcuBus-Pro/pull/510))
+* **Logging** — Fixed frame handling in Vector CAN capture and ASC/BLF replay. Live ASC exports now include buffered frames and the measurement start time. Trace also prevents empty exports and reuse of cleared data. ([#506](https://github.com/ecubus/EcuBus-Pro/pull/506))
+* **CAN timing** — Fixed bitrate setup on Kvaser and Vector adapters and added checks for invalid bit timing. ISO-TP now handles flow control frames that arrive before the first transmit confirmation. ([#507](https://github.com/ecubus/EcuBus-Pro/pull/507))
+* **LIN** — Fixed enhanced checksum calculation for LinCable slave responses by using the protected identifier.
+* **Proxy support** — Sign-in, token refresh and plugin marketplace downloads now use Electron's proxy settings. ([#511](https://github.com/ecubus/EcuBus-Pro/issues/511))
+* **Builds** — PostHog analytics can now be configured at build time.
+
 ## 0.8.70
 Changes since v0.8.69:
 

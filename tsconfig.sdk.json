@@ -1,6 +1,7 @@
 {
   "extends": "@electron-toolkit/tsconfig/tsconfig.web.json",
   "include": [
+    "src/renderer/src/env.d.ts",
     "src/renderer/src/plugin-sdk/**/*.ts",
     "src/preload/*.d.ts",
   ],
@@ -14,6 +15,9 @@
     "paths": {
       "@r/*": [
         "src/renderer/src/*"
+      ],
+      "nodeCan/*": [
+        "src/main/share/*"
       ]
     }
   }

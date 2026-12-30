@@ -59,6 +59,8 @@ CortexCAN 是一款基于 WinUSB（WCID）的双通道 USB-CAN FD 适配器，�
 
 在硬件树中选择 `CortexCAN`，按需添加 `Ch0` 或 `Ch1`。FDCAN 内核时钟固定为 120 MHz：仲裁段和数据段的时序行决定频率、采样点（50%-95%）和 SJW，适配器固件据此自行求解预分频和 TSEG。同一块板卡的两个通道共享一个 USB 句柄，因此可同时打开 CH0 和 CH1——例如用带终端电阻的双绞线对接进行回环检查。支持只听模式；发送帧会在适配器返回 TX 确认时间戳后完成。
 
+EcuBus-Pro 桌面版仅提供 Windows x64 构建（Electron 44 不再发布 Windows ia32 运行时），因此 32 位 Windows 无法运行内置该插件的 EcuBus-Pro 桌面版。32 位 Windows 请使用 CortexCAN 独立 Windows SDK / CLI 的 x86 包，通过 `cortexcan.dll` / `cortexcan_cli.exe` 访问设备。原生插件源码已使用 MSVC x86 工具链编译通过；完整的 `node-gyp --arch=ia32` 构建需要 32 位 Electron 头文件与运行时，而 Electron 44 未提供 Windows ia32 运行时。
+
 ## SLCAN 特殊说明
 
 SLCAN 是一种低成本开源解决方案，固件来源于 [canable-fw](https://github.com/normaldotcom/canable-fw)，通信基于 USB-ACM。

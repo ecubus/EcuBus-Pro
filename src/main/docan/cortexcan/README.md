@@ -56,6 +56,16 @@ The addon exports `listDevices()` and `CortexCanDevice(path, onEvent)`:
   until the board handle is closed. If exhausted after repeated losses, close
   both channels and reopen. Preserve these differences when syncing host code.
 
+## Windows architectures
+
+The vendor is registered on Node's `win32` platform, which covers every Windows edition, and the
+addon has no x64-only code. The EcuBus-Pro desktop build itself is produced for Windows x64:
+Electron 44 publishes Windows x64 and arm64 runtimes only, so there is no 32-bit Electron build to
+host the addon inside EcuBus-Pro. On 32-bit Windows the CortexCAN adapter is used through the
+standalone CortexCAN Windows SDK/CLI, which ships both x64 and x86 (PE32) packages. The native
+addon sources compile with the MSVC x86 toolchain; a full `node-gyp --arch=ia32` build needs 32-bit
+Electron headers and a 32-bit Electron runtime, which Electron 44 does not publish.
+
 ## UI
 
 Vendor `cortexcan` is listed on `win32` in `package.json → ecubusPro.vendor`. The hardware

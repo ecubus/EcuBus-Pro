@@ -59,6 +59,8 @@ CortexCAN is a WinUSB (WCID) USB-CAN FD adapter with two CAN FD channels, suppor
 
 In the hardware tree choose `CortexCAN` and add either `Ch0` or `Ch1`. The FDCAN kernel clock is fixed at 120 MHz: the nominal and data bit-timing rows set the frequency, sample point (50%-95%) and SJW, and the adapter firmware solves its own prescaler and TSEG from those values. Both channels share one USB handle, so CH0 and CH1 can be opened at the same time — for example, wire them together with a terminated twisted pair for a loopback check. Listen-only mode is supported, and a transmitted frame completes when the adapter returns its TX confirmation timestamp.
 
+EcuBus-Pro desktop builds are available for Windows x64 only (Electron 44 no longer publishes a Windows ia32 runtime), so the desktop app with this addon cannot run on 32-bit Windows. On 32-bit Windows use the x86 build of the standalone CortexCAN Windows SDK/CLI to access the adapter through `cortexcan.dll` / `cortexcan_cli.exe`. The native addon sources compile with the MSVC x86 toolchain; a full `node-gyp --arch=ia32` build requires 32-bit Electron headers and a 32-bit Electron runtime, which Electron 44 does not publish for Windows.
+
 ## SLCAN Special
 
 SLCAN is a low-cost open-source solution, with firmware sourced from [canable-fw](https://github.com/normaldotcom/canable-fw), and communication based on USB-ACM. 

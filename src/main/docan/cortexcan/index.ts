@@ -99,7 +99,11 @@ export class CORTEXCAN_CAN extends CanBase {
     }
     this.devicePath = handleStr.slice(0, sep)
     this.channel = Number(handleStr.slice(sep + 1))
-    if (!Number.isInteger(this.channel) || this.channel < 0 || this.channel >= CORTEXCAN_MAX_CHANNELS) {
+    if (
+      !Number.isInteger(this.channel) ||
+      this.channel < 0 ||
+      this.channel >= CORTEXCAN_MAX_CHANNELS
+    ) {
       throw new Error(`Invalid ${CORTEXCAN_NAME} channel "${handleStr.slice(sep + 1)}"`)
     }
 

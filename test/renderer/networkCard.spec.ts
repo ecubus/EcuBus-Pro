@@ -34,7 +34,11 @@ describe('Network cards', () => {
       canDevice: { vendor: 'cortexcan', name: 'CORTEXCAN_CH0', handle: 'path|0' }
     } as UdsDevice
     expect(deviceInfo(device).detail).toBe('CortexCAN')
-    expect(device.canDevice).toMatchObject({ vendor: 'cortexcan', name: 'CORTEXCAN_CH0', handle: 'path|0' })
+    expect(device.canDevice).toMatchObject({
+      vendor: 'cortexcan',
+      name: 'CORTEXCAN_CH0',
+      handle: 'path|0'
+    })
   })
 
   it('keeps the data rate exclusive to CAN FD', () => {

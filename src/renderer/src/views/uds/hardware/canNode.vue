@@ -206,7 +206,9 @@
       </el-select>
     </el-form-item>
     <el-form-item
-      v-else-if="props.vendor === 'kvaser' || props.vendor === 'etas' || props.vendor === 'cortexcan'"
+      v-else-if="
+        props.vendor === 'kvaser' || props.vendor === 'etas' || props.vendor === 'cortexcan'
+      "
       :label="i18next.t('uds.hardware.canNode.labels.silentMode')"
       prop="silent"
       :placeholder="i18next.t('uds.hardware.canNode.options.disable')"

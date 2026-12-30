@@ -64,7 +64,9 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
 describe.skipIf(!runHardware)('CortexCAN hardware via native addon', () => {
   it('matches concurrent confirmations across tag wrap, negative ACK and channel stop', async () => {
-    const { CortexCanDevice, listCortexCanDevices } = await import('../../src/main/docan/cortexcan/native')
+    const { CortexCanDevice, listCortexCanDevices } = await import(
+      '../../src/main/docan/cortexcan/native'
+    )
     const { cortexcanTiming } = await import('../../src/main/docan/cortexcan/timing')
     const [board] = listCortexCanDevices()
     const [channel] = await CORTEXCAN_CAN.getValidDevices()

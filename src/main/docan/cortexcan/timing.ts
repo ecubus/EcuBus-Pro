@@ -64,7 +64,10 @@ export function cortexcanBitrateToTiming(bitrate: CanBitrate, label: string): Ph
 
 export function cortexcanTiming(info: CanBaseInfo): CortexCanTiming {
   const nominal = cortexcanBitrateToTiming(info.bitrate, 'nominal')
-  if (nominal.bitrate < CORTEXCAN_MIN_NOMINAL_BITRATE || nominal.bitrate > CORTEXCAN_MAX_NOMINAL_BITRATE) {
+  if (
+    nominal.bitrate < CORTEXCAN_MIN_NOMINAL_BITRATE ||
+    nominal.bitrate > CORTEXCAN_MAX_NOMINAL_BITRATE
+  ) {
     throw new Error(
       `${CORTEXCAN_NAME} nominal bitrate ${nominal.bitrate} bit/s must be between 10 kbit/s and 1 Mbit/s`
     )

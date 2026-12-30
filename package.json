@@ -11,6 +11,7 @@
       "win32": [
         "simulate",
         "renode",
+        "etas",
         "kvaser",
         "peak",
         "zlg",

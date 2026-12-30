@@ -6,6 +6,10 @@ const fs = require('fs');
 class PreprocessEcbCliPlugin {
     apply(compiler) {
         compiler.hooks.afterEmit.tapAsync('PreprocessEcbCliPlugin', (compilation, callback) => {
+            if (process.platform === 'win32' && process.arch === 'x64') {
+                fs.cpSync(path.resolve(__dirname, '../resources/lib/etas'),
+                    path.resolve(__dirname, 'dist/etas'), { recursive: true });
+            }
             for (const file of ['ecb_cli.js', 'vsomeip.js']) {
                 const jsPath = path.resolve(__dirname, 'dist', file);
                 const content = fs.readFileSync(jsPath, 'utf8');

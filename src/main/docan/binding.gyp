@@ -1,6 +1,32 @@
 {
     'targets': [
         {
+            'target_name': 'etas',
+            'include_dirs': [ "<!@(node -p \"require('node-addon-api').include\")" ],
+            'conditions': [
+                ['OS=="win" and target_arch=="x64"', {
+                    'include_dirs': [ './etas/inc' ],
+                    'sources': [
+                        './etas/swig/etas_wrap.cxx',
+                        './etas/swig/boa.cxx',
+                        './etas/swig/tsfn.cxx'
+                    ],
+                    'libraries': [ 'version.lib' ],
+                    'defines': [ 'NOMINMAX', 'WIN32_LEAN_AND_MEAN' ],
+                    'msvs_settings': {
+                        'VCCLCompilerTool': {
+                            'ExceptionHandling': 1
+                        }
+                    }
+                }, {
+                    'sources': [ './fake_linux.cxx' ],
+                    'cflags_cc!': [ '-fno-exceptions' ],
+                    'cflags_cc': [ '-fexceptions' ],
+                    'xcode_settings': { 'GCC_ENABLE_CPP_EXCEPTIONS': 'YES' }
+                }]
+            ]
+        },
+        {
             'target_name': 'can_timer',
             'include_dirs': [ "<!@(node -p \"require('node-addon-api').include\")" ],
             'sources': [ '../timer/alarm.cxx' ],

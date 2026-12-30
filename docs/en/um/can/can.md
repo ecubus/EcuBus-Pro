@@ -15,9 +15,22 @@ Supported Hardware:
 | ZLG | CAN, CAN-FD |
 | Toomoss | CAN, CAN-FD |
 | VECTOR | CAN, CAN-FD |
+| ETAS | [ES582 series](#etas-es582), CAN and CAN FD on Windows x64 |
 | SLCAN | CAN, CAN-FD |
 | Renode | CAN, CAN-FD — External Control client for a Renode CANHub |
 | CANsub | CAN, CAN-FD — CSS Electronics CANsub.2 / CANsub.4 over USB or Ethernet |
+
+## ETAS ES582
+
+EcuBus-Pro and the standalone CLI for Windows x64 include the BOA runtime for ES582. No separate BOA installation or SDK is required. **Install the ES582 USB driver separately.**
+
+1. Before connecting the adapter, install the ES582 USB driver from the supplied media or [ETAS HSP](https://www.etas.com/en/downloads/software-downloads-overview/hsp-hardware-service-pack/).
+2. Connect the adapter, open **Hardware → ETAS → CAN**, then choose the device serial number and CAN 1 or CAN 2. Add a second entry to use both channels. The project saves the BOA channel URI.
+3. Set the arbitration bit rate and sample point. Enable CAN FD to configure the data phase. Each channel can use its own DBC. Silent mode disables transmission, including diagnostic requests.
+
+If no channels appear, check that Windows Device Manager recognizes the adapter and refresh the list. To use an existing BOA installation, set `ECUBUS_BOA_DIR` to the absolute path of its trusted x64 framework folder before launch, such as `C:\Program Files\ETAS\BOA_V2\Bin\x64\Dll\Framework`. Unset the variable to restore the bundled runtime.
+
+Trace shows outgoing frames when BOA accepts them into the transmit queue. Check reception on a second node to verify physical transmission. Incoming timestamps use the controller clock relative to the project.
 
 ## Renode
 

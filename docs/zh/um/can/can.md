@@ -15,9 +15,22 @@ CAN/CAN-FD 是一种行业标准的车辆总线协议，专为汽车应用中可
 | ZLG     | CAN, CAN-FD                                                                                  |
 | Toomoss | CAN, CAN-FD                                                                                  |
 | VECTOR  | CAN, CAN-FD                                                                                  |
+| ETAS    | [ES582 系列](#etas-es582)，Windows x64 下支持经典 CAN 和 CAN FD |
 | SLCAN   | CAN, CAN-FD                                                                                  |
 | Renode  | CAN、CAN-FD — 用于 Renode CANHub 的外部控制客户端                                                       |
 | CANsub  | CAN、CAN-FD — CSS Electronics CANsub.2 / CANsub.4，通过 USB 或以太网 |
+
+## ETAS ES582
+
+Windows x64 版 EcuBus-Pro 和独立 CLI 已内置 ES582 所需的 BOA 运行库，无需单独安装 BOA 或开发包。**ES582 USB 驱动需自行安装。**
+
+1. 在接入设备前，使用随设备提供的安装程序或 [ETAS HSP](https://www.etas.com/en/downloads/software-downloads-overview/hsp-hardware-service-pack/) 安装 ES582 USB 驱动。
+2. 连接设备，打开**硬件 → ETAS → CAN**，按设备序列号选择 CAN 1 或 CAN 2。如需同时使用两路，请分别添加。工程会保存每路的 BOA 通道标识。
+3. 设置仲裁段比特率和采样点。启用 CAN FD 后可配置数据段。两个通道可以分别绑定 DBC。静默模式下无法发送报文或诊断请求。
+
+如果没有发现通道，请确认 Windows 设备管理器能识别设备，再刷新列表。若要改用已安装的 BOA，请在启动前将 `ECUBUS_BOA_DIR` 设为受信任的 x64 框架目录的绝对路径，如 `C:\Program Files\ETAS\BOA_V2\Bin\x64\Dll\Framework`。清除此环境变量即可恢复内置版本。
+
+BOA 将报文放入发送队列后，Trace 就会记录发送帧。请在另一节点检查收帧情况，确认报文已上总线。接收时间戳使用控制器时钟，并换算为相对工程启动的时间。
 
 ## Renode
 

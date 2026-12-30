@@ -202,6 +202,7 @@ function fitKvaserQuanta(
 }
 
 export type CanVendor =
+  | 'etas'
   | 'peak'
   | 'simulate'
   | 'zlg'

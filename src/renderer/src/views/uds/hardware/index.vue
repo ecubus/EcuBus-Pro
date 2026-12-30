@@ -518,6 +518,17 @@ async function buildTree() {
     t.push(peak)
     addSubTree('peak', peak, deviceIndexMap)
   }
+  if (vendors.includes('etas')) {
+    const etas: tree = {
+      label: i18next.t('uds.hardware.vendors.etas'),
+      vendor: 'etas',
+      append: false,
+      id: 'ETAS',
+      children: []
+    }
+    t.push(etas)
+    addSubTree('etas', etas, deviceIndexMap)
+  }
   if (vendors.includes('kvaser')) {
     const kvaser: tree = {
       label: i18next.t('uds.hardware.vendors.kvaser'),

@@ -8,7 +8,8 @@
       "./dist/vsomeip.js"
     ],
     "assets": [
-      "./dist/*.node"
+      "./dist/*.node",
+      "./dist/etas/**/*.dll"
     ],
     "outputPath": "./../resources/lib"
   },

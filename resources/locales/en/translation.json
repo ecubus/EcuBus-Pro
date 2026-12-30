@@ -1201,6 +1201,7 @@
         "ecubus": "ECUBUS",
         "zlg": "ZLG",
         "peak": "PEAK",
+        "etas": "ETAS",
         "kvaser": "KVASER",
         "simulate": "Simulate",
         "toomoss": "TOOMOSS",
@@ -1253,6 +1254,10 @@
         },
         "table": {
           "frequency": "Frequency (Hz)",
+          "phase": "Phase",
+          "arbitration": "Arbitration",
+          "data": "Data",
+          "bitrate": "Bit rate (bit/s)",
           "tseg1": "TSEG1",
           "tseg2": "TSEG2",
           "sjw": "SJW",
@@ -1264,6 +1269,8 @@
           "nameExists": "The name already exists",
           "inputNodeName": "Please input node name",
           "selectDevice": "Please select device",
+          "etasChannelInUse": "This ETAS channel is already assigned to {{name}}.",
+          "invalidBitrate": "Enter a positive whole number for the bit rate.",
           "inputCansubHost": "Please input the CANsub hostname or IP",
           "clockMustBeNumber": "Clock must be a number",
           "selectClock": "Please select clock",
@@ -1284,6 +1291,8 @@
         },
         "messages": {
           "dontCare": "(Don't care)",
+          "etasEmpty": "No ES582 channels found. Install the ES582 USB driver, check the USB connection and refresh the device list.",
+          "etasScanFailed": "Cannot list ES582 channels. Check the USB driver and the ETAS files bundled with EcuBus-Pro.",
           "zlgCheckCalculator": "ZLG (check the ZLG Baud Calculator)"
         }
       },

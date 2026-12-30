@@ -39,7 +39,10 @@
             "
           >
             <span>{{ item.label }}</span>
-            <span v-if="item.serialNumber" style="color: var(--el-text-color-secondary)">
+            <span
+              v-if="item.serialNumber && props.vendor !== 'etas'"
+              style="color: var(--el-text-color-secondary)"
+            >
               #{{ item.serialNumber }}
             </span>
           </span>
@@ -50,12 +53,29 @@
             style="float: right; margin-bottom: 10px"
             size="small"
             icon="RefreshRight"
-            @click="getDevice(true)"
+            @click="getDevice"
           >
             {{ i18next.t('uds.hardware.canNode.labels.refresh') }}
           </el-button>
         </template>
       </el-select>
+      <el-alert
+        v-if="props.vendor === 'etas' && !deviceLoading && !deviceList.length"
+        class="etas-status"
+        :type="deviceError ? 'error' : 'info'"
+        :closable="false"
+        show-icon
+        :title="
+          deviceError
+            ? i18next.t('uds.hardware.canNode.messages.etasScanFailed')
+            : i18next.t('uds.hardware.canNode.messages.etasEmpty')
+        "
+      >
+        <div v-if="deviceError">{{ deviceError }}</div>
+        <el-button link type="primary" @click="getDevice">
+          {{ i18next.t('uds.hardware.canNode.labels.refresh') }}
+        </el-button>
+      </el-alert>
     </el-form-item>
     <el-form-item
       v-if="props.vendor == 'cansub'"
@@ -186,7 +206,7 @@
       </el-select>
     </el-form-item>
     <el-form-item
-      v-else-if="props.vendor == 'kvaser'"
+      v-else-if="props.vendor === 'kvaser' || props.vendor === 'etas'"
       :label="i18next.t('uds.hardware.canNode.labels.silentMode')"
       prop="silent"
       :placeholder="i18next.t('uds.hardware.canNode.options.disable')"
@@ -265,9 +285,41 @@
       </el-col>
     </el-form-item>
 
-    <!-- vxe-grid for all vendors (candle uses same style + calculator button) -->
     <el-form-item label-width="0" prop="bitrate">
-      <vxe-grid v-bind="gridOptions" style="width: 100%">
+      <el-table v-if="props.vendor === 'etas'" :data="tableList" border size="small">
+        <el-table-column :label="i18next.t('uds.hardware.canNode.table.phase')" width="120">
+          <template #default="{ $index }">
+            {{
+              $index === 0
+                ? i18next.t('uds.hardware.canNode.table.arbitration')
+                : i18next.t('uds.hardware.canNode.table.data')
+            }}
+          </template>
+        </el-table-column>
+        <el-table-column :label="i18next.t('uds.hardware.canNode.table.bitrate')" min-width="130">
+          <template #default="{ row }">
+            <el-input-number v-model="row.freq" :controls="false" style="width: 100%" />
+          </template>
+        </el-table-column>
+        <el-table-column
+          :label="i18next.t('uds.hardware.bitTimingCalculator.table.samplePoint')"
+          min-width="150"
+        >
+          <template #default="{ row }">
+            <el-input-number
+              :model-value="samplePoint(row)"
+              :value-on-clear="samplePoint(row)"
+              :min="1"
+              :max="99"
+              :precision="0"
+              controls-position="right"
+              style="width: 100%"
+              @change="setSamplePoint(row, $event)"
+            />
+          </template>
+        </el-table-column>
+      </el-table>
+      <vxe-grid v-else v-bind="gridOptions" style="width: 100%">
         <template #edit_freq="{ row }"
           ><el-input v-model.number="row.freq" style="width: 100%"
         /></template>
@@ -388,7 +440,8 @@ import {
   RENODE_DEFAULT_MACHINE,
   RENODE_DEFAULT_PORT
 } from 'nodeCan/can'
-import { type FormRules, type FormInstance, ElMessageBox } from 'element-plus'
+import { type FormRules, type FormInstance, ElMessage } from 'element-plus'
+import errorParse from '@r/util/ipcError'
 import { InfoFilled, QuestionFilled } from '@element-plus/icons-vue'
 import { assign, cloneDeep } from 'lodash'
 import { useDataStore } from '@r/stores/data'
@@ -436,6 +489,19 @@ const tableList = computed(() => {
   return list
 })
 
+// OCI uses whole percentages. Store the ratio without assuming a controller clock.
+function samplePoint(row: CanBitrate) {
+  return Math.round((100 * (row.timeSeg1 + 1)) / (row.timeSeg1 + row.timeSeg2 + 1))
+}
+
+function setSamplePoint(row: CanBitrate, percent?: number) {
+  if (percent == null) return
+  // Two units per percent keep both segments positive even at 1%.
+  const sample = percent * 2
+  row.timeSeg1 = sample - 1
+  row.timeSeg2 = 200 - sample
+}
+
 const clockChange = (value: string) => {
   //form validate
   ruleFormRef.value?.validateField('bitrate')
@@ -445,6 +511,15 @@ const clockChange = (value: string) => {
 }
 
 const configInfo: Record<CanVendor, any> = {
+  etas: {
+    clock: false,
+    can: {
+      bitrate: { freq: 500000, timeSeg1: 7, timeSeg2: 2, sjw: 1, preScaler: 1 }
+    },
+    canFd: {
+      bitratefd: { freq: 2000000, timeSeg1: 7, timeSeg2: 2, sjw: 1, preScaler: 1 }
+    }
+  },
   ecubus: {
     clock: false,
     timeSeg1: false,
@@ -1179,6 +1254,7 @@ function getBaudrateSP(speed: CanBitrate, index: number) {
 
 const deviceList = ref<CanDevice[]>([])
 const deviceLoading = ref(false)
+const deviceError = ref('')
 
 // Sync clock frequency from the selected candle device's actual hardware capability.
 // Watches both deviceList (async load) and handle (user selection) for candle devices only.
@@ -1299,17 +1375,24 @@ watch(
   }
 )
 
-function getDevice(visible: boolean) {
-  if (visible) {
-    deviceLoading.value = true
-    window.electron.ipcRenderer
-      .invoke('ipc-get-can-devices', props.vendor.toLocaleUpperCase())
-      .then((res) => {
-        deviceList.value = res
-      })
-      .finally(() => {
-        deviceLoading.value = false
-      })
+async function getDevice() {
+  if (deviceLoading.value) return
+  deviceLoading.value = true
+  deviceError.value = ''
+  try {
+    deviceList.value = await window.electron.ipcRenderer.invoke(
+      'ipc-get-can-devices',
+      props.vendor.toUpperCase()
+    )
+  } catch (error) {
+    deviceError.value = errorParse(String(error))
+    if (props.vendor === 'etas') {
+      deviceList.value = []
+    } else {
+      ElMessage.error(deviceError.value)
+    }
+  } finally {
+    deviceLoading.value = false
   }
 }
 
@@ -1331,6 +1414,14 @@ const error1 = ref(false)
 const bitrateCheck = (rule: any, value: any, callback: any) => {
   error0.value = false
   error1.value = false
+  if (props.vendor === 'etas') {
+    if (
+      tableList.value.some(({ freq }) => !Number.isInteger(freq) || freq <= 0 || freq > 0xffffffff)
+    ) {
+      return callback(new Error(i18next.t('uds.hardware.canNode.validation.invalidBitrate')))
+    }
+    return callback()
+  }
   if (tracksNominalFreq(props.vendor)) {
     const { bitrate, bitratefd, canfd } = data.value
     const nominal = bitrateMismatch(bitrate)
@@ -1550,6 +1641,24 @@ const rules: FormRules<CanBaseInfo> = {
       required: true,
       message: i18next.t('uds.hardware.canNode.validation.selectDevice'),
       trigger: 'change'
+    },
+    {
+      trigger: 'change',
+      validator: (_rule, handle, callback) => {
+        if (props.vendor === 'etas' && handle) {
+          for (const [id, device] of Object.entries(devices.devices)) {
+            const can = device.canDevice
+            if (id !== editIndex.value && can?.vendor === 'etas' && can.handle === handle) {
+              return callback(
+                new Error(
+                  i18next.t('uds.hardware.canNode.validation.etasChannelInUse', { name: can.name })
+                )
+              )
+            }
+          }
+        }
+        callback()
+      }
     }
   ],
   cansubHost: [
@@ -1603,13 +1712,13 @@ const onSubmit = () => {
     }
   })
 }
-const dataModify = defineModel({
+const dataModify = defineModel<boolean>({
   default: false
 })
 let watcher: any
 
 onBeforeMount(() => {
-  getDevice(true)
+  getDevice()
   if (editIndex.value) {
     const editData = devices.devices[editIndex.value]
     if (editData && editData.type == 'can' && editData.canDevice) {
@@ -1627,6 +1736,9 @@ onBeforeMount(() => {
     data.value.renodePort ??= RENODE_DEFAULT_PORT
     data.value.renodeMachine ??= RENODE_DEFAULT_MACHINE
     data.value.renodeBus ??= RENODE_DEFAULT_BUS
+  }
+  if (props.vendor === 'etas' && data.value.canfd && !data.value.bitratefd) {
+    data.value.bitratefd = cloneDeep(configInfo.etas.canFd.bitratefd)
   }
 })
 onMounted(() => {
@@ -1768,6 +1880,11 @@ defineExpose({ save })
 <style scoped>
 .hardware {
   margin: 20px;
+}
+
+.etas-status {
+  margin-top: 8px;
+  overflow-wrap: anywhere;
 }
 
 .vm {

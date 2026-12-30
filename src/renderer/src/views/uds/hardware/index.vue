@@ -620,16 +620,16 @@ async function buildTree() {
     t.push(cansub)
     addSubTree('cansub', cansub, deviceIndexMap)
   }
-  if (vendors.includes('mycan')) {
-    const mycan: tree = {
-      label: i18next.t('uds.hardware.vendors.mycan'),
-      vendor: 'mycan',
+  if (vendors.includes('cortexcan')) {
+    const cortexcan: tree = {
+      label: i18next.t('uds.hardware.vendors.cortexcan'),
+      vendor: 'cortexcan',
       append: false,
-      id: 'MYCAN',
+      id: 'CortexCAN',
       children: []
     }
-    t.push(mycan)
-    addSubTree('mycan', mycan, deviceIndexMap)
+    t.push(cortexcan)
+    addSubTree('cortexcan', cortexcan, deviceIndexMap)
   }
 
   tData.value = t

@@ -3594,7 +3594,7 @@ export function getFrameFromDB(dbType: 'lin', dbName: string, frameName: string)
  * @example
  * ```ts
  * // Get a CAN frame
- * const canFrame = getFrameFromDB('can', 'myCanDb', 'Frame2');
+ * const canFrame = getFrameFromDB('can', 'cortexcanDb', 'Frame2');
  * ```
  */
 export function getFrameFromDB<T>(dbType: 'can', dbName: string, frameName: string): CanMessage<T>

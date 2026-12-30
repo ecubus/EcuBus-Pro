@@ -21,7 +21,7 @@
         "ecubus",
         "candle",
         "cansub",
-        "mycan"
+        "cortexcan"
       ],
       "linux": [
         "simulate",

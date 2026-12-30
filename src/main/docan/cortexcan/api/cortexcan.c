@@ -1,5 +1,5 @@
 /*
- * MYCAN host library - WinUSB user-mode driver for the MYCAN USB-CAN FD
+ * CortexCAN host library - WinUSB user-mode driver for the CortexCAN USB-CAN FD
  * adapter. No kernel driver, no INF: Windows 10/11 binds winusb.sys from the
  * firmware's MS OS 2.0 descriptors (WCID), and this DLL talks to it through
  * the WinUSB API.
@@ -12,16 +12,16 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "mycan.h"
+#include "cortexcan.h"
 
-#define MYCAN_Q_SIZE        512
-#define MYCAN_PARSE_SIZE    512
-#define MYCAN_PACKET        64
+#define CORTEXCAN_Q_SIZE        512
+#define CORTEXCAN_PARSE_SIZE    512
+#define CORTEXCAN_PACKET        64
 
 /* device interface GUID advertised by the firmware's MS OS 2.0 descriptors */
-static const GUID mycan_iface_guid =
+static const GUID cortexcan_iface_guid =
   { 0x2C4E6A10, 0x7B3D, 0x4F1E, { 0x9A, 0x55, 0x0D, 0x8C, 0x1B, 0x2E, 0x3F, 0x40 } };
-/* command types (firmware Src/mycan_usb.h) */
+/* command types (firmware Src/cortexcan_usb.h) */
 #define CMD_GET_INFO     0x01
 #define CMD_START        0x02
 #define CMD_STOP         0x03
@@ -29,7 +29,7 @@ static const GUID mycan_iface_guid =
 #define CMD_TX           0x10
 #define CMD_GET_STATUS   0x11
 
-struct mycan_device
+struct cortexcan_device
 {
   HANDLE file;
   WINUSB_INTERFACE_HANDLE winusb;
@@ -43,10 +43,10 @@ struct mycan_device
   CRITICAL_SECTION command;
   HANDLE reply_ready;
   uint8_t waiting, channel, expected, active;
-  mycan_event_t reply;
-  mycan_event_t q[MYCAN_Q_SIZE];
+  cortexcan_event_t reply;
+  cortexcan_event_t q[CORTEXCAN_Q_SIZE];
   int q_head, q_tail;
-  uint8_t parse[MYCAN_PARSE_SIZE];
+  uint8_t parse[CORTEXCAN_PARSE_SIZE];
   int parse_len;
   uint8_t seq, tx_seq;
   uint8_t tx_channel[256]; /* channel + 1 until the consumer retires the tag */
@@ -71,7 +71,7 @@ static void fill_hwid(const char *path, char *out, size_t outsz)
 }
 
 static int collect(const GUID *guid,
-                   mycan_dev_info_t *out, int max, int count)
+                   cortexcan_dev_info_t *out, int max, int count)
 {
   HDEVINFO set = SetupDiGetClassDevsA(guid, NULL, NULL,
                                       DIGCF_PRESENT | DIGCF_DEVICEINTERFACE);
@@ -98,7 +98,7 @@ static int collect(const GUID *guid,
     det->cbSize = sizeof(SP_DEVICE_INTERFACE_DETAIL_DATA_A);
     if (SetupDiGetDeviceInterfaceDetailA(set, &did, det, need, NULL, NULL))
     {
-      if (strlen(det->DevicePath) < MYCAN_PATH_MAX)
+      if (strlen(det->DevicePath) < CORTEXCAN_PATH_MAX)
       {
         int k, dup = 0;
         for (k = 0; k < count; ++k)
@@ -106,8 +106,8 @@ static int collect(const GUID *guid,
             dup = 1;
         if (!dup)
         {
-          strncpy(out[count].path, det->DevicePath, MYCAN_PATH_MAX - 1);
-          out[count].path[MYCAN_PATH_MAX - 1] = 0;
+          strncpy(out[count].path, det->DevicePath, CORTEXCAN_PATH_MAX - 1);
+          out[count].path[CORTEXCAN_PATH_MAX - 1] = 0;
           fill_hwid(out[count].path, out[count].hardware_id, sizeof(out[count].hardware_id));
           ++count;
         }
@@ -119,10 +119,10 @@ static int collect(const GUID *guid,
   return count;
 }
 
-int mycan_list(mycan_dev_info_t *devs, int max_devs)
+int cortexcan_list(cortexcan_dev_info_t *devs, int max_devs)
 {
   if (!devs || max_devs <= 0) return 0;
-  return collect(&mycan_iface_guid, devs, max_devs, 0);
+  return collect(&cortexcan_iface_guid, devs, max_devs, 0);
 }
 
 /* ------------------------------------------------------------------ */
@@ -131,12 +131,12 @@ int mycan_list(mycan_dev_info_t *devs, int max_devs)
 
 /* Keep the read pending across idle periods. Cancelling a read every 50 ms
  * can lose the packet that completes at the timeout boundary. */
-static int pipe_read(mycan_device_t *d, uint8_t *buf, DWORD *got)
+static int pipe_read(cortexcan_device_t *d, uint8_t *buf, DWORD *got)
 {
   OVERLAPPED ov = {0};
   ov.hEvent = d->read_event;
   ResetEvent(ov.hEvent);
-  if (WinUsb_ReadPipe(d->winusb, d->pipe_in, buf, MYCAN_PACKET, got, &ov)) return 0;
+  if (WinUsb_ReadPipe(d->winusb, d->pipe_in, buf, CORTEXCAN_PACKET, got, &ov)) return 0;
   if (GetLastError() != ERROR_IO_PENDING) return -1;
   if (InterlockedCompareExchange(&d->stop, 0, 0)) CancelIoEx(d->file, &ov);
   return WinUsb_GetOverlappedResult(d->winusb, &ov, got, TRUE) ? 0 : -1;
@@ -191,23 +191,23 @@ static int pipe_write(HANDLE file, WINUSB_INTERFACE_HANDLE w, UCHAR pipe,
 /* event queue                                                         */
 /* ------------------------------------------------------------------ */
 
-static void q_push(struct mycan_device *d, const mycan_event_t *ev)
+static void q_push(struct cortexcan_device *d, const cortexcan_event_t *ev)
 {
   EnterCriticalSection(&d->lock);
   /* RX has its own sequence space. Never let a reader consume a command reply. */
   if (d->waiting && ev->seq == d->waiting && ev->channel == d->channel &&
-      (ev->type == d->expected || ev->type == MYCAN_EVT_ACK)) {
+      (ev->type == d->expected || ev->type == CORTEXCAN_EVT_ACK)) {
     d->reply = *ev;
     d->waiting = 0;
     SetEvent(d->reply_ready);
-  } else if (ev->type == MYCAN_EVT_RX || ev->type == MYCAN_EVT_TX_DONE ||
-             (ev->type == MYCAN_EVT_ACK && ev->arg) ||
-             (ev->type == MYCAN_EVT_STATUS && !ev->seq) ||
-             ev->type == MYCAN_EVT_ERROR) {
-    int next = (d->q_head + 1) % MYCAN_Q_SIZE;
+  } else if (ev->type == CORTEXCAN_EVT_RX || ev->type == CORTEXCAN_EVT_TX_DONE ||
+             (ev->type == CORTEXCAN_EVT_ACK && ev->arg) ||
+             (ev->type == CORTEXCAN_EVT_STATUS && !ev->seq) ||
+             ev->type == CORTEXCAN_EVT_ERROR) {
+    int next = (d->q_head + 1) % CORTEXCAN_Q_SIZE;
     if (next == d->q_tail) {
       ++d->dropped;
-      d->q_tail = (d->q_tail + 1) % MYCAN_Q_SIZE;
+      d->q_tail = (d->q_tail + 1) % CORTEXCAN_Q_SIZE;
     }
     d->q[d->q_head] = *ev;
     d->q_head = next;
@@ -216,7 +216,7 @@ static void q_push(struct mycan_device *d, const mycan_event_t *ev)
   LeaveCriticalSection(&d->lock);
 }
 
-static void parse_feed(struct mycan_device *d, const uint8_t *data, int len)
+static void parse_feed(struct cortexcan_device *d, const uint8_t *data, int len)
 {
   while (len > 0)
   {
@@ -230,7 +230,7 @@ static void parse_feed(struct mycan_device *d, const uint8_t *data, int len)
     for (;;)
     {
       uint16_t plen;
-      mycan_event_t ev;
+      cortexcan_event_t ev;
       int used;
 
       if (d->parse_len < 8)
@@ -266,8 +266,8 @@ static void parse_feed(struct mycan_device *d, const uint8_t *data, int len)
 
 static DWORD WINAPI reader_proc(LPVOID arg)
 {
-  struct mycan_device *d = (struct mycan_device *)arg;
-  uint8_t buf[MYCAN_PACKET];
+  struct cortexcan_device *d = (struct cortexcan_device *)arg;
+  uint8_t buf[CORTEXCAN_PACKET];
 
   while (!InterlockedCompareExchange(&d->stop, 0, 0))
   {
@@ -289,12 +289,12 @@ static DWORD WINAPI reader_proc(LPVOID arg)
 /* open / close                                                        */
 /* ------------------------------------------------------------------ */
 
-void mycan_close(mycan_device_t *d)
+void cortexcan_close(cortexcan_device_t *d)
 {
   if (!d)
     return;
-  for (uint8_t ch = 0; ch < MYCAN_MAX_CHANNELS; ch++)
-    if (d->active & (1u << ch)) (void)mycan_stop(d, ch, 300);
+  for (uint8_t ch = 0; ch < CORTEXCAN_MAX_CHANNELS; ch++)
+    if (d->active & (1u << ch)) (void)cortexcan_stop(d, ch, 300);
   InterlockedExchange(&d->stop, 1);
   if (d->ev_avail) SetEvent(d->ev_avail);
   if (d->file)
@@ -324,19 +324,19 @@ void mycan_close(mycan_device_t *d)
   free(d);
 }
 
-mycan_device_t *mycan_open(int index)
+cortexcan_device_t *cortexcan_open(int index)
 {
-  mycan_dev_info_t devs[16];
-  mycan_device_t *d;
+  cortexcan_dev_info_t devs[16];
+  cortexcan_device_t *d;
   int n, i;
   USB_INTERFACE_DESCRIPTOR ifd;
   UCHAR pipe_id;
 
-  n = mycan_list(devs, 16);
+  n = cortexcan_list(devs, 16);
   if (index < 0 || index >= n)
     return NULL;
 
-  d = (mycan_device_t *)calloc(1, sizeof(*d));
+  d = (cortexcan_device_t *)calloc(1, sizeof(*d));
   if (!d)
     return NULL;
   InitializeCriticalSection(&d->lock);
@@ -346,7 +346,7 @@ mycan_device_t *mycan_open(int index)
   d->reply_ready = CreateEventA(NULL, FALSE, FALSE, NULL);
   if (!d->read_event || !d->ev_avail || !d->reply_ready)
   {
-    mycan_close(d);
+    cortexcan_close(d);
     return NULL;
   }
 
@@ -356,19 +356,19 @@ mycan_device_t *mycan_open(int index)
   if (d->file == INVALID_HANDLE_VALUE)
   {
     d->file = NULL;
-    mycan_close(d);
+    cortexcan_close(d);
     return NULL;
   }
   if (!WinUsb_Initialize(d->file, &d->winusb))
   {
     d->winusb = NULL;
-    mycan_close(d);
+    cortexcan_close(d);
     return NULL;
   }
   memset(&ifd, 0, sizeof(ifd));
   if (!WinUsb_QueryInterfaceSettings(d->winusb, 0, &ifd))
   {
-    mycan_close(d);
+    cortexcan_close(d);
     return NULL;
   }
   for (i = 0; i < ifd.bNumEndpoints; ++i)
@@ -387,13 +387,13 @@ mycan_device_t *mycan_open(int index)
   }
   if (ifd.bInterfaceClass != 0xff || d->pipe_in != 0x81 || d->pipe_out != 1)
   {
-    mycan_close(d);
+    cortexcan_close(d);
     return NULL;
   }
   d->thread = CreateThread(NULL, 0, reader_proc, d, 0, NULL);
   if (!d->thread)
   {
-    mycan_close(d);
+    cortexcan_close(d);
     return NULL;
   }
   return d;
@@ -405,7 +405,7 @@ mycan_device_t *mycan_open(int index)
 
 /* d->command serializes allocation across control requests and both channels.
  * A delayed TX_DONE (or negative ACK) must never complete a newer operation. */
-static uint8_t next_tx_seq(mycan_device_t *d)
+static uint8_t next_tx_seq(cortexcan_device_t *d)
 {
   /* Reserve 241..255 for control/STOP, even after missing confirmations. */
   for (int i = 0; i < 240; ++i) {
@@ -415,14 +415,14 @@ static uint8_t next_tx_seq(mycan_device_t *d)
   return 0;
 }
 
-void mycan_retire_tx(mycan_device_t *d, uint8_t ch, uint8_t seq)
+void cortexcan_retire_tx(cortexcan_device_t *d, uint8_t ch, uint8_t seq)
 {
   EnterCriticalSection(&d->command);
   if (d->tx_channel[seq] == ch + 1) d->tx_channel[seq] = 0;
   LeaveCriticalSection(&d->command);
 }
 
-static int request(mycan_device_t *d, uint8_t op, uint8_t ch, uint16_t arg,
+static int request(cortexcan_device_t *d, uint8_t op, uint8_t ch, uint16_t arg,
                    const void *payload, uint16_t len, uint8_t expected,
                    void *out, uint16_t size, int timeout_ms)
 {
@@ -430,8 +430,8 @@ static int request(mycan_device_t *d, uint8_t op, uint8_t ch, uint16_t arg,
   ULONGLONG start;
   DWORD budget = timeout_ms < 0 ? INFINITE : (DWORD)timeout_ms;
   int result = -100;
-  if (ch >= MYCAN_MAX_CHANNELS) return -MYCAN_ERR_CHANNEL;
-  if (!d || len > 80 || (len && !payload) || (size && !out)) return -MYCAN_ERR_ARG;
+  if (ch >= CORTEXCAN_MAX_CHANNELS) return -CORTEXCAN_ERR_CHANNEL;
+  if (!d || len > 80 || (len && !payload) || (size && !out)) return -CORTEXCAN_ERR_ARG;
   EnterCriticalSection(&d->command);
   if (++d->seq < 241) d->seq = 241;
   start = GetTickCount64();
@@ -456,8 +456,8 @@ static int request(mycan_device_t *d, uint8_t op, uint8_t ch, uint16_t arg,
     DWORD wait = WaitForSingleObject(d->reply_ready, budget);
     if (wait == WAIT_TIMEOUT) result = -101;
     else if (wait == WAIT_OBJECT_0 && !InterlockedCompareExchange(&d->stop, 0, 0)) {
-      const mycan_event_t *ev = &d->reply;
-      if (ev->type == MYCAN_EVT_ACK && ev->arg) result = -(int)ev->arg;
+      const cortexcan_event_t *ev = &d->reply;
+      if (ev->type == CORTEXCAN_EVT_ACK && ev->arg) result = -(int)ev->arg;
       else if (ev->type != expected || ev->len != size || ev->arg) result = -102;
       else {
         if (size) memcpy(out, ev->data, size);
@@ -473,7 +473,7 @@ static int request(mycan_device_t *d, uint8_t op, uint8_t ch, uint16_t arg,
   return result;
 }
 
-int mycan_wait_event(mycan_device_t *d, mycan_event_t *ev, int timeout_ms)
+int cortexcan_wait_event(cortexcan_device_t *d, cortexcan_event_t *ev, int timeout_ms)
 {
   ULONGLONG start = GetTickCount64();
   if (!d || !ev) return -1;
@@ -485,7 +485,7 @@ int mycan_wait_event(mycan_device_t *d, mycan_event_t *ev, int timeout_ms)
       result = -103;
     } else if (d->q_head != d->q_tail) {
       *ev = d->q[d->q_tail];
-      d->q_tail = (d->q_tail + 1) % MYCAN_Q_SIZE;
+      d->q_tail = (d->q_tail + 1) % CORTEXCAN_Q_SIZE;
       result = 1;
     }
     LeaveCriticalSection(&d->lock);
@@ -498,7 +498,7 @@ int mycan_wait_event(mycan_device_t *d, mycan_event_t *ev, int timeout_ms)
   }
 }
 
-void mycan_flush(mycan_device_t *d)
+void cortexcan_flush(cortexcan_device_t *d)
 {
   if (!d) return;
   EnterCriticalSection(&d->lock);
@@ -507,64 +507,64 @@ void mycan_flush(mycan_device_t *d)
   LeaveCriticalSection(&d->lock);
 }
 
-int mycan_get_info(mycan_device_t *d, mycan_info_t *info, int timeout_ms)
+int cortexcan_get_info(cortexcan_device_t *d, cortexcan_info_t *info, int timeout_ms)
 {
-  int r = request(d, CMD_GET_INFO, 0, 0, NULL, 0, MYCAN_EVT_INFO, info, sizeof(*info), timeout_ms);
-  if (!r && (info->proto_version != MYCAN_PROTO_VERSION || !info->channels ||
-      info->channels > MYCAN_MAX_CHANNELS || info->max_payload != MYCAN_MAX_DATA)) return -102;
+  int r = request(d, CMD_GET_INFO, 0, 0, NULL, 0, CORTEXCAN_EVT_INFO, info, sizeof(*info), timeout_ms);
+  if (!r && (info->proto_version != CORTEXCAN_PROTO_VERSION || !info->channels ||
+      info->channels > CORTEXCAN_MAX_CHANNELS || info->max_payload != CORTEXCAN_MAX_DATA)) return -102;
   return r;
 }
 
-int mycan_start(mycan_device_t *d, uint8_t ch, uint16_t flags, const mycan_timing_t *t, int ms)
+int cortexcan_start(cortexcan_device_t *d, uint8_t ch, uint16_t flags, const cortexcan_timing_t *t, int ms)
 {
-  return request(d, CMD_START, ch, flags, t, sizeof(*t), MYCAN_EVT_ACK, NULL, 0, ms);
+  return request(d, CMD_START, ch, flags, t, sizeof(*t), CORTEXCAN_EVT_ACK, NULL, 0, ms);
 }
 
-int mycan_stop(mycan_device_t *d, uint8_t ch, int ms)
+int cortexcan_stop(cortexcan_device_t *d, uint8_t ch, int ms)
 {
-  return request(d, CMD_STOP, ch, 0, NULL, 0, MYCAN_EVT_ACK, NULL, 0, ms);
+  return request(d, CMD_STOP, ch, 0, NULL, 0, CORTEXCAN_EVT_ACK, NULL, 0, ms);
 }
 
-int mycan_set_filter(mycan_device_t *d, uint8_t ch, int ext, uint32_t id, uint32_t mask, int ms)
+int cortexcan_set_filter(cortexcan_device_t *d, uint8_t ch, int ext, uint32_t id, uint32_t mask, int ms)
 {
   uint32_t pair[2] = {id, mask};
-  return request(d, CMD_SET_FILTER, ch, ext ? 1 : 0, pair, sizeof(pair), MYCAN_EVT_ACK, NULL, 0, ms);
+  return request(d, CMD_SET_FILTER, ch, ext ? 1 : 0, pair, sizeof(pair), CORTEXCAN_EVT_ACK, NULL, 0, ms);
 }
 
-int mycan_get_status(mycan_device_t *d, uint8_t ch, mycan_status_t *status, int ms)
+int cortexcan_get_status(cortexcan_device_t *d, uint8_t ch, cortexcan_status_t *status, int ms)
 {
-  return request(d, CMD_GET_STATUS, ch, 0, NULL, 0, MYCAN_EVT_STATUS, status, sizeof(*status), ms);
+  return request(d, CMD_GET_STATUS, ch, 0, NULL, 0, CORTEXCAN_EVT_STATUS, status, sizeof(*status), ms);
 }
 
-int mycan_send_timestamp(mycan_device_t *d, uint8_t ch, const mycan_frame_t *frame,
+int cortexcan_send_timestamp(cortexcan_device_t *d, uint8_t ch, const cortexcan_frame_t *frame,
                          uint64_t *timestamp, int ms)
 {
   uint8_t payload[72] = {0};
   uint64_t ts = 0;
   int r;
-  if (!frame || frame->len > MYCAN_MAX_DATA) return -MYCAN_ERR_ARG;
+  if (!frame || frame->len > CORTEXCAN_MAX_DATA) return -CORTEXCAN_ERR_ARG;
   memcpy(payload, &frame->id, 4);
   payload[4] = frame->flags;
   payload[5] = frame->len;
-  if (!(frame->flags & MYCAN_F_RTR)) memcpy(payload + 8, frame->data, frame->len);
+  if (!(frame->flags & CORTEXCAN_F_RTR)) memcpy(payload + 8, frame->data, frame->len);
   r = request(d, CMD_TX, ch, 0, payload, (uint16_t)(8 + frame->len),
-              MYCAN_EVT_TX_DONE, &ts, sizeof(ts), ms);
+              CORTEXCAN_EVT_TX_DONE, &ts, sizeof(ts), ms);
   if (!r && timestamp) *timestamp = ts;
   return r;
 }
 
-int mycan_send(mycan_device_t *d, uint8_t ch, const mycan_frame_t *frame, int ms)
+int cortexcan_send(cortexcan_device_t *d, uint8_t ch, const cortexcan_frame_t *frame, int ms)
 {
-  return mycan_send_timestamp(d, ch, frame, NULL, ms);
+  return cortexcan_send_timestamp(d, ch, frame, NULL, ms);
 }
 
 /* Encode one CMD_TX record (8-byte header + 8-byte frame header + data). */
 static int encode_tx_record(uint8_t *buf, uint8_t seq, uint8_t ch,
-                            const mycan_frame_t *frame)
+                            const cortexcan_frame_t *frame)
 {
   uint16_t len;
-  if (!buf || ch >= MYCAN_MAX_CHANNELS || !frame || frame->len > MYCAN_MAX_DATA)
-    return -MYCAN_ERR_ARG;
+  if (!buf || ch >= CORTEXCAN_MAX_CHANNELS || !frame || frame->len > CORTEXCAN_MAX_DATA)
+    return -CORTEXCAN_ERR_ARG;
   len = (uint16_t)(8u + frame->len);
   memset(buf, 0, 8u + len);
   buf[0] = CMD_TX;
@@ -574,25 +574,25 @@ static int encode_tx_record(uint8_t *buf, uint8_t seq, uint8_t ch,
   memcpy(buf + 8, &frame->id, 4);
   buf[12] = frame->flags;
   buf[13] = frame->len;
-  if (!(frame->flags & MYCAN_F_RTR) && frame->len)
+  if (!(frame->flags & CORTEXCAN_F_RTR) && frame->len)
     memcpy(buf + 16, frame->data, frame->len);
   return (int)(8u + len);
 }
 
-int mycan_send_async_batch(mycan_device_t *d, const uint8_t *channels,
-                           const mycan_frame_t *frames, int count,
+int cortexcan_send_async_batch(cortexcan_device_t *d, const uint8_t *channels,
+                           const cortexcan_frame_t *frames, int count,
                            uint8_t *seqs, int timeout_ms)
 {
-  uint8_t buf[MYCAN_ASYNC_BATCH_MAX * 80];
+  uint8_t buf[CORTEXCAN_ASYNC_BATCH_MAX * 80];
   int i, off = 0;
-  uint8_t tags[MYCAN_ASYNC_BATCH_MAX];
+  uint8_t tags[CORTEXCAN_ASYNC_BATCH_MAX];
   int rc;
 
-  if (!d || !channels || !frames || count <= 0 || count > MYCAN_ASYNC_BATCH_MAX)
-    return -MYCAN_ERR_ARG;
+  if (!d || !channels || !frames || count <= 0 || count > CORTEXCAN_ASYNC_BATCH_MAX)
+    return -CORTEXCAN_ERR_ARG;
   for (i = 0; i < count; ++i)
-    if (channels[i] >= MYCAN_MAX_CHANNELS || frames[i].len > MYCAN_MAX_DATA)
-      return -MYCAN_ERR_ARG;
+    if (channels[i] >= CORTEXCAN_MAX_CHANNELS || frames[i].len > CORTEXCAN_MAX_DATA)
+      return -CORTEXCAN_ERR_ARG;
 
   EnterCriticalSection(&d->command);
   if (InterlockedCompareExchange(&d->stop, 0, 0)) {
@@ -603,7 +603,7 @@ int mycan_send_async_batch(mycan_device_t *d, const uint8_t *channels,
     int n;
     tags[i] = next_tx_seq(d);
     n = tags[i] ? encode_tx_record(buf + off, tags[i], channels[i], &frames[i])
-                : -MYCAN_ERR_BUSY;
+                : -CORTEXCAN_ERR_BUSY;
     if (n < 0) {
       while (i > 0) d->tx_channel[tags[--i]] = 0;
       LeaveCriticalSection(&d->command);
@@ -620,18 +620,18 @@ int mycan_send_async_batch(mycan_device_t *d, const uint8_t *channels,
   return rc == 0 ? 0 : -100;
 }
 
-int mycan_send_async(mycan_device_t *d, uint8_t channel,
-                     const mycan_frame_t *frame, int timeout_ms)
+int cortexcan_send_async(cortexcan_device_t *d, uint8_t channel,
+                     const cortexcan_frame_t *frame, int timeout_ms)
 {
   uint8_t seq = 0;
-  int r = mycan_send_async_batch(d, &channel, frame, 1, &seq, timeout_ms);
+  int r = cortexcan_send_async_batch(d, &channel, frame, 1, &seq, timeout_ms);
   return r == 0 ? (int)seq : r;
 }
 
-int mycan_parse_tx_done(const mycan_event_t *ev, uint64_t *timestamp)
+int cortexcan_parse_tx_done(const cortexcan_event_t *ev, uint64_t *timestamp)
 {
   uint64_t ts;
-  if (!ev || !timestamp || ev->type != MYCAN_EVT_TX_DONE ||
+  if (!ev || !timestamp || ev->type != CORTEXCAN_EVT_TX_DONE ||
       ev->arg != 0 || ev->len != 8u)
     return -1;
   memcpy(&ts, ev->data, 8);
@@ -639,9 +639,9 @@ int mycan_parse_tx_done(const mycan_event_t *ev, uint64_t *timestamp)
   return 0;
 }
 
-int mycan_parse_rx(const mycan_event_t *ev, mycan_frame_t *frame)
+int cortexcan_parse_rx(const cortexcan_event_t *ev, cortexcan_frame_t *frame)
 {
-  if (!ev || !frame || ev->type != MYCAN_EVT_RX || ev->len < 16)
+  if (!ev || !frame || ev->type != CORTEXCAN_EVT_RX || ev->len < 16)
     return -1;
   memset(frame, 0, sizeof(*frame));
   memcpy(&frame->id, ev->data, 4);
@@ -650,13 +650,13 @@ int mycan_parse_rx(const mycan_event_t *ev, mycan_frame_t *frame)
   memcpy(&frame->timestamp_us, ev->data + 8, 8);
   frame->channel = ev->channel;
   frame->seq = ev->seq;
-  if (frame->len > MYCAN_MAX_DATA || (uint16_t)(16u + frame->len) != ev->len)
+  if (frame->len > CORTEXCAN_MAX_DATA || (uint16_t)(16u + frame->len) != ev->len)
     return -1;
   memcpy(frame->data, ev->data + 16, frame->len);
   return 0;
 }
 
-int mycan_bitrate_to_timing(uint32_t nominal, uint32_t data, int fd, mycan_timing_t *timing)
+int cortexcan_bitrate_to_timing(uint32_t nominal, uint32_t data, int fd, cortexcan_timing_t *timing)
 {
   if (!timing || nominal == 0)
     return -1;

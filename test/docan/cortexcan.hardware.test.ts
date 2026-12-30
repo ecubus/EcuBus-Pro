@@ -11,9 +11,9 @@ vi.mock('../../src/main/log', () => ({
 
 import type { CanBaseInfo, CanBitrate, CanDevice, CanMsgType } from '../../src/main/share/can'
 import { CAN_ERROR_ID, CAN_ID_TYPE, CanError } from '../../src/main/share/can'
-import { MYCAN_CAN } from '../../src/main/docan/mycan'
+import { CORTEXCAN_CAN } from '../../src/main/docan/cortexcan'
 
-const runHardware = process.platform === 'win32' && process.env.MYCAN_HW === '1'
+const runHardware = process.platform === 'win32' && process.env.CORTEXCAN_HW === '1'
 
 const nominal = (): CanBitrate => ({
   sjw: 1,
@@ -38,7 +38,7 @@ function makeInfo(name: string, dev: CanDevice, canfd: boolean, silent = false):
     id: name,
     name,
     handle: dev.handle,
-    vendor: 'mycan',
+    vendor: 'cortexcan',
     canfd,
     silent,
     bitrate: nominal(),
@@ -62,14 +62,14 @@ const FD: CanMsgType = {
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
-describe.skipIf(!runHardware)('MYCAN hardware via native addon', () => {
+describe.skipIf(!runHardware)('CortexCAN hardware via native addon', () => {
   it('matches concurrent confirmations across tag wrap, negative ACK and channel stop', async () => {
-    const { MycanDevice, listMycanDevices } = await import('../../src/main/docan/mycan/native')
-    const { mycanTiming } = await import('../../src/main/docan/mycan/timing')
-    const [board] = listMycanDevices()
-    const [channel] = await MYCAN_CAN.getValidDevices()
-    const timing = mycanTiming(makeInfo('async', channel, true))
-    const dev = new MycanDevice(board.path)
+    const { CortexCanDevice, listCortexCanDevices } = await import('../../src/main/docan/cortexcan/native')
+    const { cortexcanTiming } = await import('../../src/main/docan/cortexcan/timing')
+    const [board] = listCortexCanDevices()
+    const [channel] = await CORTEXCAN_CAN.getValidDevices()
+    const timing = cortexcanTiming(makeInfo('async', channel, true))
+    const dev = new CortexCanDevice(board.path)
     const received = new Set<number>()
     let invalid = 0
     const off = dev.onEvent((ev) => {
@@ -112,7 +112,7 @@ describe.skipIf(!runHardware)('MYCAN hardware via native addon', () => {
   }, 15000)
 
   it('exchanges classic and CAN FD frames between CH0 and CH1', async () => {
-    const devices = await MYCAN_CAN.getValidDevices()
+    const devices = await CORTEXCAN_CAN.getValidDevices()
     expect(devices.length).toBeGreaterThanOrEqual(2)
     const ch0 = devices.find((d) => String(d.handle).endsWith('|0'))
     const ch1 = devices.find(
@@ -121,11 +121,11 @@ describe.skipIf(!runHardware)('MYCAN hardware via native addon', () => {
     expect(ch0).toBeTruthy()
     expect(ch1).toBeTruthy()
 
-    let a: MYCAN_CAN | undefined
-    let b: MYCAN_CAN | undefined
+    let a: CORTEXCAN_CAN | undefined
+    let b: CORTEXCAN_CAN | undefined
     try {
-      a = new MYCAN_CAN(makeInfo('MYCAN_CH0', ch0!, false))
-      b = new MYCAN_CAN(makeInfo('MYCAN_CH1', ch1!, false))
+      a = new CORTEXCAN_CAN(makeInfo('CORTEXCAN_CH0', ch0!, false))
+      b = new CORTEXCAN_CAN(makeInfo('CORTEXCAN_CH1', ch1!, false))
       await Promise.all([a.ready, b.ready])
       const baseA = await a.getStatus()
       const baseB = await b.getStatus()
@@ -157,8 +157,8 @@ describe.skipIf(!runHardware)('MYCAN hardware via native addon', () => {
       b = undefined
       await sleep(200)
 
-      a = new MYCAN_CAN(makeInfo('MYCAN_CH0_FD', ch0!, true))
-      b = new MYCAN_CAN(makeInfo('MYCAN_CH1_FD', ch1!, true))
+      a = new CORTEXCAN_CAN(makeInfo('CORTEXCAN_CH0_FD', ch0!, true))
+      b = new CORTEXCAN_CAN(makeInfo('CORTEXCAN_CH1_FD', ch1!, true))
       await Promise.all([a.ready, b.ready])
       const baseFd = await a.getStatus()
 
@@ -185,7 +185,7 @@ describe.skipIf(!runHardware)('MYCAN hardware via native addon', () => {
       await sleep(200)
 
       // Listen-only channel starts normally but rejects local transmission.
-      a = new MYCAN_CAN(makeInfo('MYCAN_CH0_LISTEN', ch0!, false, true))
+      a = new CORTEXCAN_CAN(makeInfo('CORTEXCAN_CH0_LISTEN', ch0!, false, true))
       await a.ready
       await expect(a.writeBase(0x111, CLASSIC, Buffer.from([1]))).rejects.toBeInstanceOf(CanError)
       try {

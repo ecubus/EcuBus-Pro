@@ -1,6 +1,6 @@
-import MycanAddon from '../build/Release/mycan.node'
+import CortexCanAddon from '../build/Release/cortexcan.node'
 
-export interface MycanTiming {
+export interface CortexCanTiming {
   nominal: number
   nominalSample: number
   nominalSjw: number
@@ -9,7 +9,7 @@ export interface MycanTiming {
   dataSjw: number
 }
 
-export interface MycanStatus {
+export interface CortexCanStatus {
   state: number
   txErr: number
   rxErr: number
@@ -21,7 +21,7 @@ export interface MycanStatus {
   rxOvfs: number
 }
 
-export type MycanEvent =
+export type CortexCanEvent =
   | {
       kind: 'RX'
       channel: number
@@ -30,7 +30,7 @@ export type MycanEvent =
       data: Buffer
       timestamp: number
     }
-  | ({ kind: 'STATUS'; channel: number } & MycanStatus)
+  | ({ kind: 'STATUS'; channel: number } & CortexCanStatus)
   | {
       kind: 'ERROR'
       channel: number
@@ -41,51 +41,51 @@ export type MycanEvent =
     }
   | { kind: 'DISCONNECT' }
 
-export type MycanEventListener = (event: MycanEvent) => void
+export type CortexCanEventListener = (event: CortexCanEvent) => void
 
-export interface MycanDeviceInfo {
+export interface CortexCanDeviceInfo {
   path: string
   hardwareId: string
 }
 
-export class MycanNativeError extends Error {
+export class CortexCanNativeError extends Error {
   readonly code: number
 
   constructor(code: number, message: string) {
     super(message)
-    this.name = 'MycanNativeError'
+    this.name = 'CortexCanNativeError'
     this.code = code
   }
 }
 
-function toNativeError(error: unknown): MycanNativeError {
-  if (error instanceof MycanNativeError) return error
+function toNativeError(error: unknown): CortexCanNativeError {
+  if (error instanceof CortexCanNativeError) return error
   const code =
     error && typeof error === 'object' && typeof (error as { code?: unknown }).code === 'number'
       ? (error as { code: number }).code
       : -1
   const message = error instanceof Error ? error.message : String(error)
-  return new MycanNativeError(code, message)
+  return new CortexCanNativeError(code, message)
 }
 
-/** One open MYCAN device handle (shared by its channels). */
-export class MycanDevice {
+/** One open CortexCAN device handle (shared by its channels). */
+export class CortexCanDevice {
   private readonly native: any
-  private readonly listeners = new Set<MycanEventListener>()
+  private readonly listeners = new Set<CortexCanEventListener>()
   private closed = false
 
   constructor(path: string) {
-    this.native = new MycanAddon.MycanDevice(path, (event: MycanEvent) => {
+    this.native = new CortexCanAddon.CortexCanDevice(path, (event: CortexCanEvent) => {
       for (const listener of [...this.listeners]) listener(event)
     })
   }
 
-  onEvent(listener: MycanEventListener): () => void {
+  onEvent(listener: CortexCanEventListener): () => void {
     this.listeners.add(listener)
     return () => this.listeners.delete(listener)
   }
 
-  async start(channel: number, flags: number, timing: MycanTiming): Promise<void> {
+  async start(channel: number, flags: number, timing: CortexCanTiming): Promise<void> {
     this.checkOpen()
     try {
       await this.native.start(channel, flags, timing)
@@ -112,10 +112,10 @@ export class MycanDevice {
     }
   }
 
-  async status(channel: number): Promise<MycanStatus> {
+  async status(channel: number): Promise<CortexCanStatus> {
     this.checkOpen()
     try {
-      return (await this.native.status(channel)) as MycanStatus
+      return (await this.native.status(channel)) as CortexCanStatus
     } catch (error) {
       throw toNativeError(error)
     }
@@ -142,29 +142,29 @@ export class MycanDevice {
   }
 
   private checkOpen(): void {
-    if (this.closed) throw new MycanNativeError(-1, 'MYCAN device is closed')
+    if (this.closed) throw new CortexCanNativeError(-1, 'CortexCAN device is closed')
   }
 }
 
-export function listMycanDevices(): MycanDeviceInfo[] {
+export function listCortexCanDevices(): CortexCanDeviceInfo[] {
   if (process.platform !== 'win32') return []
-  return MycanAddon.listDevices() as MycanDeviceInfo[]
+  return CortexCanAddon.listDevices() as CortexCanDeviceInfo[]
 }
 
 interface SharedDevice {
-  device: MycanDevice
+  device: CortexCanDevice
   refs: number
 }
 
 const openedDevices = new Map<string, SharedDevice>()
 
-export function acquireMycanDevice(
+export function acquireCortexCanDevice(
   path: string,
-  listener: MycanEventListener
-): { device: MycanDevice; release: () => void } {
+  listener: CortexCanEventListener
+): { device: CortexCanDevice; release: () => void } {
   let entry = openedDevices.get(path)
   if (!entry) {
-    entry = { device: new MycanDevice(path), refs: 0 }
+    entry = { device: new CortexCanDevice(path), refs: 0 }
     openedDevices.set(path, entry)
   }
   entry.refs++
@@ -185,9 +185,9 @@ export function acquireMycanDevice(
   }
 }
 
-export function closeAllMycanDevices(): void {
+export function closeAllCortexCanDevices(): void {
   for (const entry of openedDevices.values()) entry.device.close()
   openedDevices.clear()
 }
 
-process.once('exit', closeAllMycanDevices)
+process.once('exit', closeAllCortexCanDevices)

@@ -2,6 +2,7 @@ import { EventEmitter } from 'events'
 import {
   CAN_ERROR_ID,
   CAN_ID_TYPE,
+  CORTEXCAN_NAME,
   CanBaseInfo,
   CanDevice,
   CanError,
@@ -12,18 +13,18 @@ import {
 import { CanLOG } from '../../log'
 import { CanBase, type CanTxOptions } from '../base'
 import {
-  acquireMycanDevice,
-  listMycanDevices,
-  MycanDevice,
-  MycanNativeError,
-  type MycanEvent,
-  type MycanStatus
+  acquireCortexCanDevice,
+  listCortexCanDevices,
+  CortexCanDevice,
+  CortexCanNativeError,
+  type CortexCanEvent,
+  type CortexCanStatus
 } from './native'
-import { mycanTiming } from './timing'
+import { cortexcanTiming } from './timing'
 
-export { MYCAN_CLOCK_MHZ, mycanBitrateToTiming, mycanTiming } from './timing'
+export { CORTEXCAN_CLOCK_MHZ, cortexcanBitrateToTiming, cortexcanTiming } from './timing'
 
-const MYCAN_MAX_CHANNELS = 2
+const CORTEXCAN_MAX_CHANNELS = 2
 const TX_TIMEOUT_MS = 3000
 const FD_WIRE_LENGTHS = [12, 16, 20, 24, 32, 48, 64]
 
@@ -50,11 +51,11 @@ function serialFromDevicePath(path: string): string {
 }
 
 /**
- * MYCAN USB-CAN FD adapter using the in-process native addon (WinUSB).
+ * CortexCAN USB-CAN FD adapter using the in-process native addon (WinUSB).
  * One instance owns one channel; both channels of a board share one native
  * device handle and reader thread.
  */
-export class MYCAN_CAN extends CanBase {
+export class CORTEXCAN_CAN extends CanBase {
   event: EventEmitter
   info: CanBaseInfo
   log: CanLOG
@@ -63,7 +64,7 @@ export class MYCAN_CAN extends CanBase {
 
   private readonly devicePath: string
   private readonly channel: number
-  private device?: MycanDevice
+  private device?: CortexCanDevice
   private releaseHandle?: () => void
   private acquired = false
   private started = false
@@ -87,21 +88,23 @@ export class MYCAN_CAN extends CanBase {
     super()
     this.info = info
     this.event = new EventEmitter()
-    this.log = new CanLOG('MYCAN', info.name, info.id, this.event)
+    this.log = new CanLOG(CORTEXCAN_NAME, info.name, info.id, this.event)
 
     const handleStr = String(info.handle ?? '')
     const sep = handleStr.lastIndexOf('|')
     if (sep <= 0 || sep >= handleStr.length - 1) {
-      throw new Error(`Invalid MYCAN handle "${handleStr}", expected "<device-path>|<channel>"`)
+      throw new Error(
+        `Invalid ${CORTEXCAN_NAME} handle "${handleStr}", expected "<device-path>|<channel>"`
+      )
     }
     this.devicePath = handleStr.slice(0, sep)
     this.channel = Number(handleStr.slice(sep + 1))
-    if (!Number.isInteger(this.channel) || this.channel < 0 || this.channel >= MYCAN_MAX_CHANNELS) {
-      throw new Error(`Invalid MYCAN channel "${handleStr.slice(sep + 1)}"`)
+    if (!Number.isInteger(this.channel) || this.channel < 0 || this.channel >= CORTEXCAN_MAX_CHANNELS) {
+      throw new Error(`Invalid ${CORTEXCAN_NAME} channel "${handleStr.slice(sep + 1)}"`)
     }
 
     this.attachCanMessage(this.busloadCb)
-    const lease = acquireMycanDevice(this.devicePath, (event) => this.onDeviceEvent(event))
+    const lease = acquireCortexCanDevice(this.devicePath, (event) => this.onDeviceEvent(event))
     this.device = lease.device
     this.releaseHandle = lease.release
     this.acquired = true
@@ -109,7 +112,7 @@ export class MYCAN_CAN extends CanBase {
     this.openTask = this.open()
     this.ready = this.openTask.catch((err: unknown) => {
       const text = err instanceof Error ? err.message : String(err)
-      const message = `MYCAN ${info.name} channel ${this.channel}: ${text}`
+      const message = `${CORTEXCAN_NAME} ${info.name} channel ${this.channel}: ${text}`
       this.fail(message)
       throw new Error(message)
     })
@@ -119,13 +122,13 @@ export class MYCAN_CAN extends CanBase {
   static override getValidDevices(): Promise<CanDevice[]> {
     if (process.platform !== 'win32') return Promise.resolve([])
     try {
-      const devices = listMycanDevices()
+      const devices = listCortexCanDevices()
       const list: CanDevice[] = []
       for (const dev of devices) {
-        for (let channel = 0; channel < MYCAN_MAX_CHANNELS; channel++) {
+        for (let channel = 0; channel < CORTEXCAN_MAX_CHANNELS; channel++) {
           list.push({
-            label: `MYCAN Ch${channel}`,
-            id: `MYCAN_${serialFromDevicePath(dev.path)}_Ch${channel}`,
+            label: `${CORTEXCAN_NAME} Ch${channel}`,
+            id: `CORTEXCAN_${serialFromDevicePath(dev.path)}_Ch${channel}`,
             handle: `${dev.path}|${channel}`,
             serialNumber: serialFromDevicePath(dev.path)
           })
@@ -133,13 +136,15 @@ export class MYCAN_CAN extends CanBase {
       }
       return Promise.resolve(list)
     } catch (err) {
-      console.error('MYCAN list devices failed:', err)
+      console.error(`${CORTEXCAN_NAME} list devices failed:`, err)
       return Promise.resolve([])
     }
   }
 
   static override getLibVersion(): string {
-    return process.platform === 'win32' ? 'MYCAN native (WinUSB)' : 'only support windows'
+    return process.platform === 'win32'
+      ? `${CORTEXCAN_NAME} native (WinUSB)`
+      : 'only support windows'
   }
 
   resetStartTs(): void {
@@ -160,14 +165,14 @@ export class MYCAN_CAN extends CanBase {
   }
 
   /** Reads current controller/statistics state from the adapter (diagnostics helper). */
-  async getStatus(): Promise<MycanStatus> {
-    if (!this.device) throw new MycanNativeError(-1, 'MYCAN device is closed')
+  async getStatus(): Promise<CortexCanStatus> {
+    if (!this.device) throw new CortexCanNativeError(-1, `${CORTEXCAN_NAME} device is closed`)
     return this.device.status(this.channel)
   }
 
   /** Installs one of the two hardware/software filters of this channel (diagnostics helper). */
   async setFilter(extended: boolean, id: number, mask: number): Promise<void> {
-    if (!this.device) throw new MycanNativeError(-1, 'MYCAN device is closed')
+    if (!this.device) throw new CortexCanNativeError(-1, `${CORTEXCAN_NAME} device is closed`)
     return this.device.filter(this.channel, extended, id, mask)
   }
 
@@ -311,10 +316,10 @@ export class MYCAN_CAN extends CanBase {
 
   private async open(): Promise<void> {
     if (process.platform !== 'win32') {
-      throw new Error('MYCAN is only available on Windows x64')
+      throw new Error(`${CORTEXCAN_NAME} is only available on Windows x64`)
     }
-    if (!this.device) throw new Error('MYCAN device is not open')
-    const timing = mycanTiming(this.info)
+    if (!this.device) throw new Error(`${CORTEXCAN_NAME} device is not open`)
+    const timing = cortexcanTiming(this.info)
     const flags = (this.info.silent ? 0x0001 : 0) | (this.info.canfd ? 0x0002 : 0)
     await this.device.start(this.channel, flags, timing)
     if (this.closed) {
@@ -358,10 +363,10 @@ export class MYCAN_CAN extends CanBase {
     return this.releasePromise
   }
 
-  private onDeviceEvent(ev: MycanEvent): void {
+  private onDeviceEvent(ev: CortexCanEvent): void {
     if (this.closed) return
     if (ev.kind === 'DISCONNECT') {
-      this.fail('MYCAN device disconnected')
+      this.fail(`${CORTEXCAN_NAME} device disconnected`)
       return
     }
     // Host-side queue overflow is device-wide, not tied to one channel.
@@ -379,7 +384,7 @@ export class MYCAN_CAN extends CanBase {
     }
   }
 
-  private onRxFrame(ev: Extract<MycanEvent, { kind: 'RX' }>): void {
+  private onRxFrame(ev: Extract<CortexCanEvent, { kind: 'RX' }>): void {
     const msgType: CanMsgType = {
       idType: ev.flags & 0x01 ? CAN_ID_TYPE.EXTENDED : CAN_ID_TYPE.STANDARD,
       brs: (ev.flags & 0x08) !== 0,
@@ -400,7 +405,7 @@ export class MYCAN_CAN extends CanBase {
     this.event.emit(cmdId, message)
   }
 
-  private onStatus(ev: Extract<MycanEvent, { kind: 'STATUS' }>): void {
+  private onStatus(ev: Extract<CortexCanEvent, { kind: 'STATUS' }>): void {
     const flags: string[] = []
     if (ev.state & 0x80) flags.push('BUS_OFF')
     else if (ev.state & 0x20) flags.push('ERROR_PASSIVE')
@@ -411,7 +416,7 @@ export class MYCAN_CAN extends CanBase {
     this.log.error(getTsUs() - this.startTime, `bus status, ${flags.join(' ')}`)
   }
 
-  private onDeviceError(ev: Extract<MycanEvent, { kind: 'ERROR' }>): void {
+  private onDeviceError(ev: Extract<CortexCanEvent, { kind: 'ERROR' }>): void {
     this.errorFrames++
     const now = Date.now()
     if (now - this.lastErrorLog < 1000) return
@@ -437,7 +442,7 @@ export class MYCAN_CAN extends CanBase {
     context: string
   ): CanError {
     const detail = err instanceof Error ? err.message : String(err)
-    if (err instanceof MycanNativeError) {
+    if (err instanceof CortexCanNativeError) {
       if (err.code === -1 || err.code === -100) {
         return new CanError(CAN_ERROR_ID.CAN_BUS_CLOSED, msgType, data, `${context}: ${detail}`)
       }

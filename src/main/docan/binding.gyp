@@ -369,23 +369,23 @@
         ]
     },
     {
-        'target_name': 'mycan',
+        'target_name': 'cortexcan',
         'conditions': [
             ['OS=="win"', {
                 'include_dirs': [
-                    './mycan/api',
+                    './cortexcan/api',
                     "<!@(node -p \"require('node-addon-api').include\")"
                 ],
                 'configurations': { },
                 'defines': [
-                    'MYCAN_STATIC',
+                    'CORTEXCAN_STATIC',
                     '_WIN32_WINNT=0x0601',
                     'WIN32_LEAN_AND_MEAN',
                     'NOMINMAX'
                 ],
                 'sources': [
-                    './mycan/native/mycan_addon.cxx',
-                    './mycan/api/mycan.c'
+                    './cortexcan/native/cortexcan_addon.cxx',
+                    './cortexcan/api/cortexcan.c'
                 ],
                 'libraries': [
                     'winusb.lib',

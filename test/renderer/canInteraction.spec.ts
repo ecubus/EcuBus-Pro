@@ -131,6 +131,42 @@ it('pastes a separate task even for the same CAN ID and clears by panel despite 
   expect(runtime.canPeriods[otherKey]).toBe(true)
 })
 
+it('preserves new, pasted and database rows added while a panel clear awaits confirmation', async () => {
+  const rows = data.ia[panel].action
+  view.popoverIndex = 1
+  view.copyFrame()
+  let confirm!: () => void
+  invoke.mockReturnValueOnce(
+    new Promise<void>((resolve) => {
+      confirm = resolve
+    })
+  )
+  const clearing = view.deleteAllFrames()
+  await nextTick()
+  view.addFrame()
+  view.pasteFrame()
+  view.handleFrameSelect({
+    bindValue: { dbKey: 'db', frameInfo: { id: 0x142, name: 'Status', length: 1, is_fd: false } }
+  })
+  const [added, pasted, fromDb] = rows.slice(2)
+  added.name = 'Keep this edit'
+  view.popoverIndex = 3
+  await view.deleteAllFrames()
+  expect(invoke).toHaveBeenCalledExactlyOnceWith('ipc-stop-panel-can-periods', panel)
+  confirm()
+  await clearing
+
+  expect(rows).toEqual([added, pasted, fromDb])
+  expect(rows[0].name).toBe('Keep this edit')
+  expect(rows[view.popoverIndex]).toBe(pasted)
+  await view.sendFrame(pasted)
+  expect(invoke).toHaveBeenLastCalledWith(
+    'ipc-send-can-period',
+    canPeriodKey(panel, pasted.uuid),
+    pasted
+  )
+})
+
 it('retains the stop action on an unconfirmed stop and ignores a second click while pending', async () => {
   const rows = data.ia[panel].action
   view.popoverIndex = 1
@@ -158,9 +194,10 @@ it('keeps the rows and the main process task state when a panel stop fails', asy
   )
   const clearing = view.deleteAllFrames()
   view.sendFrame(rows[1])
+  view.addFrame()
   expect(invoke).toHaveBeenCalledExactlyOnceWith('ipc-stop-panel-can-periods', panel)
   await clearing
-  expect(rows).toHaveLength(2)
+  expect(rows).toHaveLength(3)
   expect(view.isSending(rows[1])).toBe(true)
   expect(ElMessage.error).toHaveBeenCalledWith(errors)
 })

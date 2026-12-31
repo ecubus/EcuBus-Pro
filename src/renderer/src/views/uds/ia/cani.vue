@@ -879,13 +879,18 @@ async function deleteAllFrames() {
   if (clearing.value) return
   const id = editIndex.value
   const actions = dataBase.ia[id].action
+  // Rows added while the main process confirms the stop belong to the next edit.
+  const idsToClear = new Set(actions.map((row) => row.uuid))
   clearing.value = true
   try {
     await window.electron.ipcRenderer.invoke('ipc-stop-panel-can-periods', id)
     if (dataBase.ia[id]?.action !== actions || editIndex.value !== id) return
-    actions.length = 0
-    popoverIndex.value = -1
-    xGrid.value?.clearCurrentRow()
+    const selected = actions[popoverIndex.value]
+    const remaining = actions.filter((row) => !idsToClear.has(row.uuid))
+    actions.splice(0, actions.length, ...remaining)
+    popoverIndex.value = remaining.indexOf(selected)
+    if (popoverIndex.value < 0) xGrid.value?.clearCurrentRow()
+    else xGrid.value?.setCurrentRow(selected)
   } catch (err) {
     ElMessage.error(ipcErrorMessage(err))
   } finally {

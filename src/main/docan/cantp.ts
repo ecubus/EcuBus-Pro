@@ -380,12 +380,16 @@ export class CAN_TP implements CanTp {
         reject(new TpError(TP_ERROR_ID.TP_TIMEOUT_BS, addr, undefined, `elapsed ${elapseMs}ms`))
         return
       }
-      this.abortAllController.signal.onabort = () => {
+      const closed = this.abortAllController.signal
+      const onClose = () => {
         socket.close()
         reject(new TpError(TP_ERROR_ID.TP_BUS_CLOSED, addr))
       }
+      if (closed.aborted) return onClose()
+      closed.addEventListener('abort', onClose, { once: true })
       socket
-        .read(addr.nBs - elapseMs)
+        .read(timeout)
+        .finally(() => closed.removeEventListener('abort', onClose))
         .then((val) => {
           const t2 = Date.now()
           elapseMs += t2 - t1
@@ -476,12 +480,27 @@ export class CAN_TP implements CanTp {
     })
   }
   async delay(ms: number, addr: CanAddr): Promise<void> {
+    // A timer may wake early. STmin is a lower bound, including after a rearm.
+    const deadlineNs = process.hrtime.bigint() + BigInt(Math.ceil(ms * 1_000_000))
+    const closed = this.abortAllController.signal
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(resolve, ms)
-      this.abortAllController.signal.onabort = () => {
+      let timer: NodeJS.Timeout
+      const onClose = () => {
         clearTimeout(timer)
         reject(new TpError(TP_ERROR_ID.TP_BUS_CLOSED, addr))
       }
+      const wake = () => {
+        const remainingNs = deadlineNs - process.hrtime.bigint()
+        if (remainingNs > 0n) {
+          timer = setTimeout(wake, Math.ceil(Number(remainingNs) / 1_000_000))
+          return
+        }
+        closed.removeEventListener('abort', onClose)
+        resolve()
+      }
+      if (closed.aborted) return onClose()
+      closed.addEventListener('abort', onClose, { once: true })
+      timer = setTimeout(wake, Math.ceil(ms))
     })
   }
   async writeTp(addr: CanAddr, data: Buffer) {
@@ -561,8 +580,8 @@ export class CAN_TP implements CanTp {
             socket.close()
             throw this.lastWriteError
           }
-          if (waitFlowControl) {
-            try {
+          try {
+            if (waitFlowControl) {
               const { stMin, bs, recvTs } = await this.waitFlowControl(socket, addr)
               if (recvTs < lastFrameSentTs) {
                 throw new TpError(
@@ -577,13 +596,12 @@ export class CAN_TP implements CanTp {
               sessionStMin = Math.max(stMin, addr.nCs || 0)
               sessionCurBs = 0
               waitFlowControl = false
-              if (sessionStMin) {
-                await this.delay(sessionStMin, addr)
-              }
-            } catch (e) {
-              socket.close()
-              throw e
             }
+            // Wait once per CF, using the new FC at each block boundary.
+            if (sessionStMin > 0) await this.delay(sessionStMin, addr)
+          } catch (e) {
+            socket.close()
+            throw e
           }
           const snData = Buffer.from([...prefixBuffer, 0x20 | (sn & 0xf)])
           const { sendData, usedLen } = this.getSendData(snData, addr, data.subarray(sendLen))
@@ -611,11 +629,6 @@ export class CAN_TP implements CanTp {
               waitFlowControl = true
               sessionCurBs = 0
             }
-          }
-          // At a block boundary the next FC already applies STmin. The
-          // final CF has no successor and must not delay response handling.
-          if (sendLen < data.length && !waitFlowControl && sessionStMin > 0) {
-            await this.delay(sessionStMin, addr)
           }
         }
         socket.close()

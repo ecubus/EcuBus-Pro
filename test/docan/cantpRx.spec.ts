@@ -1,5 +1,5 @@
-import EventEmitter from 'events'
-import { describe, expect, it } from 'vitest'
+import EventEmitter, { getEventListeners } from 'events'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   addrToId,
   CAN_ADDR_FORMAT,
@@ -10,7 +10,7 @@ import {
   CanMsgType,
   swapAddr
 } from 'src/main/share/can'
-import { CAN_TP, CAN_TP_SOCKET, TpError } from 'src/main/docan/cantp'
+import { CAN_TP, CAN_TP_SOCKET, TP_ERROR_ID, TpError } from 'src/main/docan/cantp'
 
 // Normal Fixed tester: request 18DA00FA, response 18DAFA00
 const testerAddr: CanAddr = {
@@ -127,6 +127,72 @@ async function waitFc(base: ManualConfirmCan, count = 1) {
     await sleep(0)
   }
 }
+
+describe('CAN_TP STmin', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+    vi.useRealTimers()
+  })
+
+  function startTransfer(nCs = 0) {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const clock = vi.spyOn(process.hrtime, 'bigint').mockReturnValue(0n)
+    const base = new ManualConfirmCan()
+    base.writeBase = async (_id, _type, data) => {
+      base.sent.push(data)
+      if (base.sent.length === 1) base.rx(Buffer.of(0x30, 8, 2))
+      return 0
+    }
+    const tp = new CAN_TP(base as any)
+    const transfer = tp.writeTp({ ...testerAddr, nCs }, Buffer.alloc(14))
+    return { clock, base, tp, transfer }
+  }
+
+  it('rechecks the original deadline on early wakeups before each CF', async () => {
+    const { clock, base, tp, transfer } = startTransfer()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(base.sent).toHaveLength(1)
+    clock.mockReturnValue(1_262_000n)
+    await vi.advanceTimersByTimeAsync(2)
+    expect(base.sent).toHaveLength(1)
+    clock.mockReturnValue(1_999_999n)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(base.sent).toHaveLength(1)
+    clock.mockReturnValue(2_000_000n)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(base.sent).toHaveLength(2)
+    clock.mockReturnValue(3_999_999n)
+    await vi.advanceTimersByTimeAsync(2)
+    expect(base.sent).toHaveLength(2)
+    clock.mockReturnValue(4_000_000n)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(base.sent.map((frame) => frame[0])).toEqual([0x10, 0x21, 0x22])
+    await expect(transfer).resolves.toBe(0)
+    expect(vi.getTimerCount()).toBe(0)
+    expect(getEventListeners(tp.abortAllController.signal, 'abort')).toHaveLength(0)
+    tp.close(false)
+  })
+
+  it('honors N_Cs and cancels a rearmed wait inside a block on close', async () => {
+    const { clock, base, tp, transfer } = startTransfer(3)
+    await vi.advanceTimersByTimeAsync(0)
+    clock.mockReturnValue(2_000_000n)
+    await vi.advanceTimersByTimeAsync(2)
+    expect(base.sent).toHaveLength(1)
+    clock.mockReturnValue(3_000_000n)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(base.sent).toHaveLength(2)
+    clock.mockReturnValue(5_500_000n)
+    await vi.advanceTimersByTimeAsync(3)
+    expect(base.sent).toHaveLength(2)
+    const closed = { errorId: TP_ERROR_ID.TP_BUS_CLOSED }
+    tp.close(false)
+    await expect(transfer).rejects.toMatchObject(closed)
+    await expect(tp.delay(2, testerAddr)).rejects.toMatchObject(closed)
+    expect(vi.getTimerCount()).toBe(0)
+    expect(base.event.eventNames()).toHaveLength(0)
+  })
+})
 
 describe('CAN_TP segmented reception', () => {
   it('accepts consecutive frames received before the FC TX confirmation', async () => {

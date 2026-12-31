@@ -45,6 +45,7 @@ import { LinDirection, LinMode, LinMsg } from './share/lin'
 
 import { DOIP, DoipError } from './doip'
 import { CanBase } from './docan/base'
+import { waitForStart } from './startCancellation'
 import { startPeriodicCan, writeCanFrame } from './docan/txScheduler'
 import Transport from 'winston-transport'
 import logo from './logo.html?raw'
@@ -172,6 +173,7 @@ export class NodeClass {
   private periodicCanTasks = new Map<number, ReturnType<typeof startPeriodicCan>>()
   private nextPeriodicCanHandle = 1
   private periodicCanClosed = false
+  private readonly previousTxPending = new Map<CanBase, NodeClass>()
   private xcpMasterMap: Map<
     string,
     {
@@ -269,7 +271,7 @@ export class NodeClass {
         this.testOptions
       )
       this.pool.onExit = () => {
-        this.closePeriodicCanTasks()
+        this.closeCanTransmission()
         this.closeAllXcp()
       }
       if (this.testOptions) {
@@ -288,6 +290,13 @@ export class NodeClass {
     serialBaseMap: Map<string, SerialBase>,
     testers: Record<string, TesterInfo>
   ) {
+    // Plugin workers survive measurement stops and can be initialized again.
+    if (this.canBaseId.length) {
+      this.closeCanTransmission()
+      for (const id of this.canBaseId) this.canBaseMap.get(id)?.detachCanMessage(this.boundCb)
+      this.canBaseId.length = 0
+    }
+    this.periodicCanClosed = false
     this.canBaseMap = canBaseMap
     this.linBaseMap = linBaseMap
     this.doips = doips
@@ -1081,7 +1090,22 @@ export class NodeClass {
       }
     }
   }
-  private closePeriodicCanTasks() {
+  private bindTxPending() {
+    if (this.periodicCanClosed) throw new Error('node is closing')
+    for (const base of this.canBaseMap.values()) {
+      const previous = base.txPendingNode
+      if (previous === this) continue
+      if (previous) {
+        sysLog.warn(
+          `Tx Pending has been registered by ${previous.nodeItem.name}, overwrite it by ${this.nodeItem.name}`
+        )
+        this.previousTxPending.set(base, previous)
+      }
+      base.txPendingNode = this
+    }
+  }
+
+  private closeCanTransmission() {
     this.periodicCanClosed = true
     for (const task of this.periodicCanTasks.values()) {
       try {
@@ -1091,6 +1115,14 @@ export class NodeClass {
       }
     }
     this.periodicCanTasks.clear()
+    // Removing the hook may switch remaining tasks back to native TX. Stop
+    // this node's tasks first and roll back an interrupted startup only.
+    for (const base of this.canBaseMap.values()) {
+      if (base.txPendingNode !== this) continue
+      const previous = this.previousTxPending.get(base)
+      base.txPendingNode = previous?.periodicCanClosed ? undefined : previous
+    }
+    this.previousTxPending.clear()
   }
 
   async canApi(data: any): Promise<any> {
@@ -2032,15 +2064,7 @@ export class NodeClass {
     this.close()
   }
   close() {
-    this.closePeriodicCanTasks()
-    if (this.pool) {
-      //remove can
-      this.canBaseMap.forEach((base) => {
-        if (base.txPendingNode == this) {
-          base.txPendingNode = undefined
-        }
-      })
-    }
+    this.closeCanTransmission()
     for (const c of this.nodeItem.channel) {
       const baseItem = this.canBaseMap.get(c)
       if (baseItem) {
@@ -2109,21 +2133,25 @@ export class NodeClass {
     this.ethBaseId.length = 0
   }
   async start(testControl?: Record<number, boolean>, signal?: AbortSignal) {
-    this.pool?.updateTs(0)
-    if (this.pool) {
-      await this.pool.start(this.projectPath, this.nodeItem.name, testControl, signal)
+    if (!this.pool) return
+    this.pool.updateTs(0)
+    try {
       signal?.throwIfAborted()
-      if (this.pool.methods.includes('__setTxPending')) {
-        //can
-        this.canBaseMap.forEach((base) => {
-          if (base.txPendingNode != undefined) {
-            sysLog.warn(
-              `Tx Pending has been registered by ${base.txPendingNode.nodeItem.name}, overwrite it by ${this.nodeItem.name}`
-            )
-          }
-          base.txPendingNode = this
-        })
-      }
+      await waitForStart(
+        this.pool.start(
+          this.projectPath,
+          this.nodeItem.name,
+          testControl,
+          signal,
+          this.canBaseMap.size ? () => this.bindTxPending() : undefined
+        ),
+        signal
+      )
+      signal?.throwIfAborted()
+      this.previousTxPending.clear()
+    } catch (error) {
+      this.closeCanTransmission()
+      throw error
     }
   }
   async callTxPending(msg: CanMessage): Promise<Buffer | undefined> {

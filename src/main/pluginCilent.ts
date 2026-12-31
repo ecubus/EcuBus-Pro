@@ -46,7 +46,7 @@ export default class PluginClient {
   stop() {
     this.nodeItem.pool?.clearHandlers()
     this.nodeItem.pool?.registerHandler('pluginEvent', this.eventHandler.bind(this))
-    this.nodeItem.pool?.stopEmit()
+    this.nodeItem.pool?.stopEmit().catch((err) => this.log.error(String(err)))
   }
   close() {
     this.log.close()

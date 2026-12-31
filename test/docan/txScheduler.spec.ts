@@ -4,12 +4,14 @@ import type { CanBase } from '../../src/main/docan/base'
 import {
   CAN_ADDR_FORMAT,
   CAN_ADDR_TYPE,
+  CAN_ERROR_ID,
   CAN_ID_TYPE,
   type CanAddr,
   type CanMessage,
   type CanMsgType
 } from '../../src/main/share/can'
-import { CAN_TP } from '../../src/main/docan/cantp'
+import { CAN_TP, TP_ERROR_ID } from '../../src/main/docan/cantp'
+import { PeriodicStopError, recordPeriodicStopError } from '../../src/main/docan/nativePeriod'
 import {
   closeCanScheduler,
   frameTimeUs,
@@ -72,13 +74,269 @@ async function advance(us: number) {
   await new Promise<void>((resolve) => setImmediate(resolve))
 }
 
+async function runUntil(target: number) {
+  while (clock.now < target) {
+    const next = Math.min(target, ...clock.alarms.values())
+    expect(next).toBeGreaterThan(clock.now)
+    await advance(next - clock.now)
+  }
+}
+
 afterEach(() => {
   devices.splice(0).forEach(closeCanScheduler)
+  vi.unstubAllGlobals()
   expect(clock.alarms.size).toBe(0)
   clock.now = 0
 })
 
 describe('CAN TX scheduling', () => {
+  it('warns only when a channel crosses capacity, including padded FD and serial time', () => {
+    const warn = vi.fn()
+    vi.stubGlobal('sysLog', { warn })
+    const { base } = setup()
+    base.transportTimeUs = (_type, length) => length * 100
+    const frame = { ...nm, msgType: { ...type, canfd: true, brs: true } }
+    const task = startPeriodicCan(base, frame, 1200)
+    expect(warn).not.toHaveBeenCalled()
+    task.update(Buffer.alloc(9)) // DLC 9 occupies 12 data bytes.
+    expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/mock.*100\.0%/))
+    task.update(Buffer.alloc(16))
+    const other = startPeriodicCan(base, nm, 5000)
+    other.stop()
+    expect(warn).toHaveBeenCalledOnce()
+    task.update(Buffer.of(1))
+    task.update(Buffer.alloc(16))
+    expect(warn).toHaveBeenCalledTimes(2)
+    expect(warn).toHaveBeenLastCalledWith(expect.stringContaining('133.3%'))
+  })
+
+  it.each([0, 1])(
+    'limits a 197.6%% FIFO load and shares ticks at a %i us offset',
+    async (offset) => {
+      const warn = vi.fn()
+      vi.stubGlobal('sysLog', { warn })
+      const { base, sent } = setup()
+      Object.defineProperty(base, 'txConfirmation', { value: 'queued' })
+      base.info.bitrate.freq = 125000
+      const a = startPeriodicCan(base, nm, 1000)
+      expect(warn).not.toHaveBeenCalled()
+      clock.now = offset
+      const b = startPeriodicCan(base, { ...nm, id: 0x511 }, 1000)
+      expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('197.6%'))
+      await runUntil(1000 + offset)
+      const ordinary = writeCanFrame(base, 0x111, type, nm.data)
+      const cf = writeCanFrame(base, 0x7e0, type, nm.data, {
+        signal: new AbortController().signal,
+        deadlineUs: 30_000
+      })
+      await runUntil(50_000 + offset)
+      expect(sent.map((frame) => frame.id)).toContain(0x111)
+      expect(sent.map((frame) => frame.id)).toContain(0x7e0)
+      await Promise.all([ordinary, cf])
+      const slot = frameTimeUs(base.info, type, 8)
+      let available = 0
+      for (const frame of sent) {
+        expect(available - frame.ts).toBeLessThanOrEqual(1000)
+        available = Math.max(available, frame.ts) + slot
+      }
+      expect(warn).toHaveBeenCalledOnce()
+      b.stop()
+      for (const id of [0x510, 0x511]) {
+        expect(sent.filter((frame) => frame.id === id).length).toBeGreaterThan(15)
+      }
+      const before = sent.length
+      await runUntil(60_000)
+      expect(sent.slice(before).map((frame) => frame.id)).toEqual(Array(10).fill(nm.id))
+      a.stop()
+      a.stop()
+      expect(warn).toHaveBeenCalledTimes(3)
+      for (const [id, count] of [
+        [0x510, 60],
+        [0x511, 50]
+      ]) {
+        const skipped = count - sent.filter((frame) => frame.id === id).length
+        expect(warn).toHaveBeenCalledWith(
+          expect.stringContaining(`0x${id.toString(16)} on mock skipped ${skipped} JS ticks`)
+        )
+      }
+      expect(clock.alarms.size).toBe(0)
+    }
+  )
+
+  it.each([false, true])(
+    'shares overloaded ticks across async hooks (reordered=%s)',
+    async (reordered) => {
+      const { base, sent } = setup()
+      const ids = [0x510, 0x511, 0x512, 0x513, 0x514]
+      base.txPendingNode = {
+        async callTxPending({ id, data }: CanMessage) {
+          if (reordered && id === ids[4]) await Promise.resolve()
+          return data
+        }
+      } as any
+      for (const id of ids) startPeriodicCan(base, { ...nm, id }, 1000)
+      await runUntil(100_000)
+      // At 500 kbit/s the queue admits four 8-byte frames per tick.
+      expect(sent).toHaveLength(400)
+      const counts = ids.map((id) => sent.filter((frame) => frame.id === id).length)
+      expect(Math.min(...counts)).toBeGreaterThan(0)
+      if (!reordered) expect(counts).toEqual([80, 80, 80, 80, 80])
+    }
+  )
+
+  it.each(['slow', 'short'])(
+    'protects a skipped sender with a %s TxPending response',
+    async (mode) => {
+      const { base, sent } = setup()
+      const ids = [0x510, 0x511, 0x512, 0x513, 0x514]
+      base.txPendingNode = {
+        async callTxPending({ id, data }: CanMessage) {
+          if (id !== ids[4]) return data
+          if (mode === 'slow') {
+            return new Promise<Buffer>((resolve) => {
+              clock.alarms.set(() => resolve(data), clock.now + 1100)
+            })
+          }
+          await Promise.resolve()
+          return Buffer.of(42)
+        }
+      } as any
+      for (const id of ids) startPeriodicCan(base, { ...nm, id }, 1000)
+      await runUntil(60_100)
+      for (const id of ids) {
+        expect(sent.filter((m) => m.id === id).length).toBeGreaterThan(10)
+      }
+      let available = 0
+      for (const frame of sent) {
+        const slot = frameTimeUs(base.info, type, frame.data.length)
+        expect(available - frame.ts).toBeLessThanOrEqual(3 * slot)
+        available = Math.max(available, frame.ts) + slot
+      }
+    }
+  )
+
+  it('does not reserve every slot for a skipped sender whose hook stops responding', async () => {
+    const { base, sent } = setup()
+    base.info.bitrate.freq = 125000
+    const stalled = new Set<number>()
+    base.txPendingNode = {
+      async callTxPending({ id, data }: CanMessage) {
+        if (stalled.has(id)) return new Promise<Buffer>(() => {})
+        return data
+      }
+    } as any
+    const ids = [nm.id, 0x511]
+    for (const id of ids) startPeriodicCan(base, { ...nm, id }, 1000)
+    await runUntil(2000)
+    for (const id of ids) {
+      if (!sent.some((m) => m.ts === 2000 && m.id === id)) stalled.add(id)
+    }
+    expect(stalled.size).toBe(1)
+    await runUntil(20_000)
+    expect(sent.filter((m) => m.ts > 3000)).toHaveLength(17)
+  })
+
+  it('gives both classes a turn just below capacity without exceeding the FIFO lead', async () => {
+    const { base, sent } = setup()
+    Object.defineProperty(base, 'txConfirmation', { value: 'queued' })
+    base.info.bitrate.freq = 125000
+    const task = startPeriodicCan(base, nm, 1000)
+    await advance(1000)
+    const cf = writeCanFrame(base, 0x7e0, type, nm.data, {
+      signal: new AbortController().signal,
+      deadlineUs: 40_000
+    })
+    const ordinary = writeCanFrame(base, 0x111, type, nm.data)
+    await runUntil(35_000)
+    expect(sent.filter((m) => m.id !== nm.id).map((m) => m.id)).toEqual([0x111, 0x7e0])
+    await Promise.all([cf, ordinary])
+    let available = 0
+    for (const frame of sent) {
+      if (frame.id !== nm.id) expect(available - frame.ts).toBeLessThanOrEqual(1000)
+      available = Math.max(available, frame.ts) + frameTimeUs(base.info, type, 8)
+    }
+    task.stop()
+  })
+
+  it('discards excess native queue estimates after recovery without counting JS skips', async () => {
+    const warn = vi.fn()
+    vi.stubGlobal('sysLog', { warn })
+    const { base, sent } = setup()
+    Object.defineProperty(base, 'txConfirmation', { value: 'queued' })
+    base.info.bitrate.freq = 125000
+    base.startPeriodSend = (frame) => String(frame.id)
+    base.changePeriodData = vi.fn()
+    base.stopPeriodSend = vi.fn()
+    base.getPeriodDelayUs = () => 1000 - (clock.now % 1000)
+    const a = startPeriodicCan(base, nm, 1000)
+    const b = startPeriodicCan(base, { ...nm, id: 0x511 }, 1000)
+    // Refresh projected deadlines as other scripts attach and detach.
+    for (let tick = 1; tick <= 100; tick++) {
+      clock.now = tick * 1000
+      refreshCanTxHook(base)
+    }
+    b.stop()
+    const next = writeCanFrame(base, 0x111, type, nm.data)
+    await runUntil(115_000)
+    expect(sent.map((frame) => frame.id)).toEqual([0x111])
+    await next
+    a.stop()
+    expect(warn).toHaveBeenCalledOnce()
+  })
+
+  it('expires ordinary requests behind a stalled driver and preserves the in-flight result', async () => {
+    const { base, sent } = setup()
+    base.startPeriodSend = () => 'native'
+    base.changePeriodData = vi.fn()
+    base.stopPeriodSend = vi.fn()
+    const task = startPeriodicCan(base, nm, 200_000)
+    let ack!: (ts: number) => void
+    const original = base.writeBase
+    base.writeBase = () =>
+      new Promise<number>((resolve) => {
+        ack = resolve
+      })
+    const inFlight = writeCanFrame(base, 1, type, nm.data)
+    base.writeBase = original
+    const first = writeCanFrame(base, 2, type, nm.data)
+    const result = expect(first).rejects.toMatchObject({ errorId: CAN_ERROR_ID.CAN_WRITE_TIMEOUT })
+    const diagnostic = writeCanFrame(base, 3, type, nm.data, {
+      signal: new AbortController().signal,
+      deadlineUs: 80_000
+    })
+    await advance(10_000)
+    const last = writeCanFrame(base, 4, type, nm.data)
+    expect([...clock.alarms.values()]).toEqual([50_000])
+    await advance(40_000)
+    await result
+    expect([...clock.alarms.values()]).toEqual([60_000])
+    ack(1)
+    await Promise.all([inFlight, diagnostic, last])
+    expect(sent.map((m) => m.id)).toEqual([3, 4])
+    task.stop()
+  })
+
+  it('paces still-valid traffic after stopping overloaded tasks without replaying expired writes', async () => {
+    const { base, sent } = setup()
+    Object.defineProperty(base, 'txConfirmation', { value: 'queued' })
+    base.info.bitrate.freq = 125000
+    const tasks = [nm.id, 0x511].map((id) => startPeriodicCan(base, { ...nm, id }, 1000))
+    await advance(1000)
+    const expired = expect(
+      writeCanFrame(base, 1, type, nm.data, { deadlineUs: 1500 })
+    ).rejects.toMatchObject({ errorId: CAN_ERROR_ID.CAN_WRITE_TIMEOUT })
+    const pending = Array.from({ length: 8 }, (_, i) => writeCanFrame(base, 2 + i, type, nm.data))
+    clock.now = 1600
+    tasks.forEach((task) => task.stop())
+    await advance(0)
+    await expired
+    expect(sent).toHaveLength(2)
+    await runUntil(15_000)
+    await Promise.all(pending)
+    expect(sent.slice(2).map((frame) => frame.id)).toEqual([2, 3, 4, 5, 6, 7, 8, 9])
+    expect(sent.at(-1)!.ts - sent[2].ts).toBeGreaterThan(5000)
+  })
+
   it('uses one alarm, dispatches the earliest deadline first and skips missed ticks without drift', async () => {
     const { base, sent } = setup()
     const other = startPeriodicCan(base, { ...nm, id: 1 }, 5000)
@@ -139,7 +397,66 @@ describe('CAN TX scheduling', () => {
     refreshCanTxHook(base)
     await advance(1000)
     expect(sent).toHaveLength(0)
-    expect(() => task.update(Buffer.of(1))).toThrow(/stopped/)
+    expect(() => task.update(Buffer.of(1))).toThrow(PeriodicStopError)
+    expect(() => task.stop()).toThrow(PeriodicStopError)
+    expect(() => startPeriodicCan(base, nm, 1000)).toThrow(PeriodicStopError)
+  })
+
+  it.each(['false', 'throw'])('remembers a failed stop (%s) after scheduler disposal', (mode) => {
+    const { base } = setup()
+    base.startPeriodSend = vi.fn(() => 'native')
+    base.changePeriodData = vi.fn()
+    base.stopPeriodSend = vi.fn().mockImplementationOnce(() => {
+      if (mode === 'throw') throw new Error('device disconnected')
+      return false
+    })
+    const task = startPeriodicCan(base, nm, 1000)
+    expect(() => task.stop()).toThrow(/0x510.*reopen/)
+    expect(() => task.stop()).toThrow(PeriodicStopError)
+    expect(() => task.update(Buffer.of(2))).toThrow(PeriodicStopError)
+    expect(() => startPeriodicCan(base, nm, 1000)).toThrow(PeriodicStopError)
+    expect(base.stopPeriodSend).toHaveBeenCalledOnce()
+    expect(base.startPeriodSend).toHaveBeenCalledOnce()
+
+    const extended = { ...type, idType: CAN_ID_TYPE.EXTENDED }
+    startPeriodicCan(base, { ...nm, msgType: extended }, 1000).stop()
+    startPeriodicCan(base, { ...nm, id: 0x511 }, 1000).stop()
+    expect(base.stopPeriodSend).toHaveBeenCalledTimes(3)
+    closeCanScheduler(base)
+    startPeriodicCan(setup().base, nm, 1000).stop()
+  })
+
+  it('does not resume software transmission when enabling a native buffer leaves it active', async () => {
+    const { base, sent } = setup()
+    base.txPendingNode = { callTxPending: async () => Buffer.of(42) } as any
+    base.startPeriodSend = () => {
+      throw recordPeriodicStopError(base, nm)
+    }
+    base.changePeriodData = vi.fn()
+    base.stopPeriodSend = vi.fn()
+    const task = startPeriodicCan(base, nm, 1000)
+    base.txPendingNode = undefined
+    refreshCanTxHook(base)
+    await advance(1000)
+    expect(sent).toHaveLength(0)
+    expect(() => task.stop()).toThrow(PeriodicStopError)
+    expect(() => startPeriodicCan(base, nm, 1000)).toThrow(PeriodicStopError)
+  })
+
+  it('closes remaining native tasks and rejects pending writes despite a failed stop', async () => {
+    const { base } = setup()
+    base.startPeriodSend = (frame) => String(frame.id)
+    base.changePeriodData = vi.fn()
+    base.stopPeriodSend = vi.fn((id) => id !== String(nm.id))
+    base.writeBase = vi.fn(() => new Promise<number>(() => {}))
+    const task = startPeriodicCan(base, nm, 1000)
+    startPeriodicCan(base, { ...nm, id: 0x511 }, 1000)
+    const pending = [1, 2].map((id) => writeCanFrame(base, id, type, nm.data))
+    closeCanScheduler(base)
+    expect(() => task.stop()).toThrow(PeriodicStopError)
+    expect(base.stopPeriodSend).toHaveBeenCalledTimes(2)
+    expect(base.writeBase).toHaveBeenCalledOnce()
+    for (const write of pending) await expect(write).rejects.toThrow()
   })
 
   it('checks adjacent native deadlines without polling the SDK for each download frame', async () => {
@@ -223,6 +540,99 @@ describe('CAN TX scheduling', () => {
     ack(2)
   })
 
+  it('coalesces ticks into the live deadline when TxPending takes longer than the period', async () => {
+    const { base, sent } = setup()
+    const writes = vi.spyOn(base, 'writeBase')
+    let finish!: (data: Buffer) => void
+    const hook = vi.fn(
+      () =>
+        new Promise<Buffer>((resolve) => {
+          finish = resolve
+        })
+    )
+    base.txPendingNode = { callTxPending: hook } as any
+    startPeriodicCan(base, nm, 10_000)
+    for (let i = 0; i < 4; i++) {
+      await runUntil(21_000 + i * 20_000)
+      finish(Buffer.of(i))
+      await advance(0)
+    }
+    expect(hook).toHaveBeenCalledTimes(4)
+    expect(sent.map((m) => m.data[0])).toEqual([0, 1, 2, 3])
+    expect(writes.mock.calls.map((call) => call[3]?.deadlineUs)).toEqual([
+      30_000, 50_000, 70_000, 90_000
+    ])
+  })
+
+  it('coalesces an overdue alarm even when the hook completes before the wake callback', async () => {
+    const { base, sent } = setup()
+    let finish!: (data: Buffer) => void
+    base.txPendingNode = {
+      callTxPending: () =>
+        new Promise<Buffer>((resolve) => {
+          finish = resolve
+        })
+    } as any
+    startPeriodicCan(base, nm, 10_000)
+    await advance(10_000)
+    clock.now = 32_000
+    finish(Buffer.of(1))
+    await Promise.resolve()
+    await advance(0)
+    expect(sent).toHaveLength(1)
+    expect([...clock.alarms.values()]).toEqual([40_000])
+  })
+
+  it('discards hook results superseded by a payload edit or stop', async () => {
+    const { base, sent } = setup()
+    let finish!: () => void
+    base.txPendingNode = {
+      callTxPending: ({ data }: CanMessage) =>
+        new Promise<Buffer>((resolve) => {
+          finish = () => resolve(data)
+        })
+    } as any
+    const task = startPeriodicCan(base, nm, 10_000)
+    await advance(10_000)
+    task.update(Buffer.of(42))
+    finish()
+    await advance(0)
+    await advance(10_000)
+    // Reapplying identical bytes must not invalidate an ongoing script hook.
+    task.update(Buffer.of(42))
+    finish()
+    await advance(0)
+    await advance(10_000)
+    task.stop()
+    finish()
+    await advance(0)
+    expect(sent.map((m) => m.data[0])).toEqual([42])
+  })
+
+  it('ignores a late hook after switching owners and back while a new call is pending', async () => {
+    const { base, sent } = setup()
+    const pending: ((data: Buffer) => void)[] = []
+    const owner = {
+      callTxPending: () => new Promise<Buffer>((resolve) => pending.push(resolve))
+    } as any
+    base.txPendingNode = owner
+    startPeriodicCan(base, nm, 1000)
+    await advance(1000)
+    base.txPendingNode = undefined
+    refreshCanTxHook(base)
+    base.txPendingNode = owner
+    refreshCanTxHook(base)
+    await advance(1000)
+    expect(pending).toHaveLength(2)
+    pending[0](Buffer.of(1))
+    await advance(0)
+    await advance(1000)
+    expect(pending).toHaveLength(2)
+    pending[1](Buffer.of(2))
+    await advance(0)
+    expect(sent.map((m) => m.data[0])).toEqual([2])
+  })
+
   it('reserves a bounded slot for a pending NM hook and shares ordinary and diagnostic traffic', async () => {
     const { base, sent } = setup()
     let finish!: (value: Buffer) => void
@@ -262,6 +672,28 @@ describe('CAN TX scheduling', () => {
     await expect(tp.sendCanFrame(addr, Buffer.of(0x21))).rejects.toThrow(/N_TIMEOUT_A/)
     await advance(1000)
     expect(sent.map((frame) => frame.id)).toEqual([nm.id])
+    tp.close(false)
+  })
+
+  it('drops overdue diagnostic frames when the scheduler wakes before the timeout callback', async () => {
+    const { base, sent } = setup()
+    startPeriodicCan(base, nm, 10000)
+    const tp = new CAN_TP(base)
+    clock.now = 9990
+    const addr = {
+      ...type,
+      canIdTx: '0x7e0',
+      addrFormat: CAN_ADDR_FORMAT.NORMAL,
+      nAs: 100
+    } as CanAddr
+    const expired = expect(tp.sendCanFrame(addr, Buffer.of(0x21))).rejects.toMatchObject({
+      errorId: TP_ERROR_ID.TP_TIMEOUT_A
+    })
+    await advance(100_000)
+    await expired
+    await advance(1000)
+    await writeCanFrame(base, 2, type, nm.data)
+    expect(sent.map((frame) => frame.id)).toEqual([nm.id, nm.id, 2])
     tp.close(false)
   })
 

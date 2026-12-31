@@ -8,6 +8,7 @@ import { useRuntimeStore } from './runtime'
 import i18next from 'i18next'
 import { markRaw } from 'vue'
 import { upgradeLegacyPanels } from './panelCompatibility'
+import { normalizeCanRowIds } from './canInteraction'
 import { normalizeXcpProject } from 'nodeCan/xcpConfig'
 
 export interface ProjectInfo {
@@ -169,6 +170,7 @@ export const useProjectStore = defineStore('project', {
             }
             assign(ss, rdata.data)
             ss.xcp = normalizeXcpProject(ss.xcp)
+            normalizeCanRowIds(ss.ia)
             upgradeLegacyPanels(ss)
           })
           this.project = rdata.project
@@ -248,6 +250,7 @@ export const useProjectStore = defineStore('project', {
 
                 merge(ss, rdata.data)
                 ss.xcp = normalizeXcpProject(ss.xcp)
+                normalizeCanRowIds(ss.ia)
                 upgradeLegacyPanels(ss)
 
                 if (canData) {

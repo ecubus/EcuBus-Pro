@@ -26,6 +26,10 @@ jobs:
       - name: Install dependencies
         run: npm install
 
+      - name: Build CAN timer for the XCP transport
+        working-directory: src/main/docan
+        run: npx node-gyp configure build can_timer
+
       - name: Build Rust A2L N-API addon
         run: npm run a2l
 

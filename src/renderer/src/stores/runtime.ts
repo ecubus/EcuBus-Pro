@@ -48,6 +48,7 @@ export type RunTimeStatus = {
   startedSession: string
   measurementStartMs: number
   globalStart: boolean
+  canPeriodsReady: boolean
   canPeriods: Record<string, boolean>
   someipPeriods: Record<string, boolean>
   rearrangeWindows: boolean
@@ -63,6 +64,7 @@ export const useRuntimeStore = defineStore('useRuntimeStore', {
       tData: [],
       isRunning: {}
     },
+    canPeriodsReady: false,
     canPeriods: {},
     someipPeriods: {},
     signalSession: '',

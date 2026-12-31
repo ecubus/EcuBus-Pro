@@ -1,8 +1,8 @@
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { CanBase } from '../../src/main/docan/base'
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
+import { CanBase } from '../../src/main/docan/base'
 import * as scheduler from '../../src/main/docan/txScheduler'
 import { NodeClass } from '../../src/main/nodeItem'
 import { CAN_ID_TYPE } from '../../src/main/share/can'
@@ -30,9 +30,226 @@ function createNode(channels: string[], script?: string) {
   return { node, bases }
 }
 
+async function createHookNode(source: string) {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'ecb-tx-pending-'))
+  const script = path.join(dir, 'hook.cjs')
+  const bundle = path.resolve(__dirname, '../../resources/lib/js/index.js')
+  await writeFile(
+    script,
+    `const { Util, startPeriodicCan, setTxPending } = require(${JSON.stringify(bundle)})
+const start = () => startPeriodicCan({ id: 0x510, data: [1], periodUs: 10_000, database: '' })
+${source}`
+  )
+  const { node, bases } = createNode(['A'], script)
+  const channel = bases.get('A')!
+  // Use the actual setter so an early unbind would resume native transmission.
+  Object.defineProperty(
+    channel,
+    'txPendingNode',
+    Object.getOwnPropertyDescriptor(CanBase.prototype, 'txPendingNode')!
+  )
+  onTestFinished(async () => {
+    await node.closeAsync()
+    scheduler.closeCanScheduler(channel)
+    await rm(dir, { recursive: true, force: true })
+  })
+  return { node, channel }
+}
+
 describe('periodic CAN script API', () => {
   afterEach(() => {
     vi.restoreAllMocks()
+  })
+
+  it.each(['suppress', 'rewrite'])(
+    'lets a top-level hook %s the first tick during Init',
+    async (mode) => {
+      const { node, channel } = await createHookNode(`
+let seen
+const firstTick = new Promise(resolve => { seen = resolve })
+setTxPending(async msg => {
+  seen()
+  return ${mode === 'suppress' ? 'undefined' : 'Buffer.of(msg.data[0] + 1)'}
+})
+Util.Init(async () => {
+  await start()
+  // Init cannot finish until the worker services a nested TxPending RPC.
+  await Promise.race([firstTick, new Promise((_, reject) => {
+    setTimeout(() => reject(new Error('no hook during Init')), 2000).unref()
+  })])
+})`)
+      const hook = vi.spyOn(node, 'callTxPending')
+      await node.start()
+      expect(channel.txPendingNode).toBe(node)
+      expect(channel.startPeriodSend).not.toHaveBeenCalled()
+      await vi.waitFor(() => expect(hook.mock.calls.length).toBeGreaterThan(1))
+      if (mode === 'suppress') {
+        expect(channel.writeBase).not.toHaveBeenCalled()
+      } else {
+        expect(vi.mocked(channel.writeBase).mock.calls[0][2]).toEqual(Buffer.of(2))
+      }
+      await node.closeAsync()
+      expect(channel.txPendingNode).toBeUndefined()
+      expect(channel.startPeriodSend).not.toHaveBeenCalled()
+    }
+  )
+
+  it('keeps hooks registered inside Init and migrates their existing tasks', async () => {
+    const { node, channel } = await createHookNode(`
+Util.Init(async () => {
+  await start()
+  setTxPending(() => undefined)
+})`)
+    const hook = vi.spyOn(node, 'callTxPending')
+    await node.start()
+    expect(channel.txPendingNode).toBe(node)
+    expect(channel.stopPeriodSend).toHaveBeenCalledExactlyOnceWith('task-1')
+    await vi.waitFor(() => expect(hook).toHaveBeenCalled())
+    expect(channel.writeBase).not.toHaveBeenCalled()
+  })
+
+  it('reports unconfirmed stops through the worker API and blocks a duplicate start', async () => {
+    const { node, channel } = await createHookNode(`
+const assert = require('node:assert/strict')
+Util.Init(async () => {
+  const task = await start()
+  const unconfirmed = /Cannot confirm periodic CAN 0x510 stopped/
+  await assert.rejects(task.stop(), unconfirmed)
+  await assert.rejects(task.stop(), unconfirmed)
+  await assert.rejects(task.update([2]), unconfirmed)
+  await assert.rejects(start(), unconfirmed)
+  const other = await startPeriodicCan({ id: 0x511, data: [1], periodUs: 10_000, database: '' })
+  await other.stop()
+})`)
+    vi.mocked(channel.stopPeriodSend!).mockReturnValueOnce(false)
+    await node.start()
+    await node.closeAsync()
+    expect(channel.startPeriodSend).toHaveBeenCalledTimes(2)
+    expect(channel.stopPeriodSend).toHaveBeenCalledTimes(2)
+    expect(channel.changePeriodData).not.toHaveBeenCalled()
+  })
+
+  it('restores the previous hook when asynchronous Init fails', async () => {
+    const { node, channel } = await createHookNode(`
+setTxPending(() => undefined)
+Util.Init(async () => {
+  await start()
+  throw new Error('init failed')
+})`)
+    const previous = {
+      nodeItem: { name: 'previous' },
+      callTxPending: vi.fn()
+    } as unknown as NodeClass
+    channel.txPendingNode = previous
+    await expect(node.start()).rejects.toThrow('init failed')
+    expect(channel.txPendingNode).toBe(previous)
+    channel.txPendingNode = undefined
+    expect(channel.startPeriodSend).not.toHaveBeenCalled()
+    expect(channel.writeBase).not.toHaveBeenCalled()
+  })
+
+  it('resumes an existing task when a failed plugin leaves TxPending unresolved', async () => {
+    const { node, channel } = await createHookNode(`
+let seen
+const intercepted = new Promise(resolve => { seen = resolve })
+setTxPending(async () => {
+  seen()
+  return new Promise(() => {})
+})
+Util.Init(async () => {
+  await intercepted
+  throw new Error('init failed')
+})`)
+    const previous = {
+      nodeItem: { name: 'previous' },
+      callTxPending: vi.fn().mockResolvedValue(Buffer.of(2))
+    } as unknown as NodeClass
+    channel.txPendingNode = previous
+    scheduler.startPeriodicCan(
+      channel,
+      {
+        id: 0x510,
+        dir: 'OUT',
+        msgType: { idType: CAN_ID_TYPE.STANDARD, canfd: false, brs: false, remote: false },
+        data: Buffer.of(1)
+      },
+      10_000
+    )
+    await vi.waitFor(() => expect(channel.writeBase).toHaveBeenCalled())
+    await expect(node.start()).rejects.toThrow('init failed')
+    expect(channel.txPendingNode).toBe(previous)
+    // The failed plugin's worker stays alive until cleanup. Its pending RPC
+    // must not keep the previous owner's task busy.
+    const writes = vi.mocked(channel.writeBase)
+    writes.mockClear()
+    await vi.waitFor(() => expect(writes).toHaveBeenCalled())
+    expect(writes.mock.calls[0][2]).toEqual(Buffer.of(2))
+    expect(channel.startPeriodSend).not.toHaveBeenCalled()
+  })
+
+  it('releases the hook and tasks if the worker exits during Init', async () => {
+    const { node, channel } = await createHookNode(`
+setTxPending(() => undefined)
+Util.Init(async () => {
+  await start()
+  process.exit(0)
+})`)
+    await expect(node.start()).rejects.toThrow('worker terminated')
+    expect(channel.txPendingNode).toBeUndefined()
+    expect(channel.startPeriodSend).not.toHaveBeenCalled()
+    expect(channel.writeBase).not.toHaveBeenCalled()
+  })
+
+  it('lets a reused plugin node start again after its first Init failed', async () => {
+    const { node, channel } = await createHookNode(`
+let first = true
+setTxPending(() => undefined)
+Util.Init(async () => {
+  await start()
+  if (first) {
+    first = false
+    throw new Error('first Init failed')
+  }
+})`)
+    await expect(node.start()).rejects.toThrow('first Init failed')
+    expect(channel.txPendingNode).toBeUndefined()
+    node.init(
+      node.nodeItem,
+      new Map([['A', channel]]),
+      new Map(),
+      [],
+      new Map(),
+      new Map(),
+      new Map(),
+      new Map(),
+      {}
+    )
+    const hook = vi.spyOn(node, 'callTxPending')
+    await node.start()
+    await vi.waitFor(() => expect(hook).toHaveBeenCalled())
+    expect(channel.txPendingNode).toBe(node)
+    expect(channel.startPeriodSend).not.toHaveBeenCalled()
+    expect(channel.writeBase).not.toHaveBeenCalled()
+  })
+
+  it('cancels a pending Init without unbinding a newer owner', async () => {
+    const { node, channel } = await createHookNode(`
+setTxPending(() => undefined)
+Util.Init(async () => {
+  await start()
+  await new Promise(() => {})
+})`)
+    const controller = new AbortController()
+    const hook = vi.spyOn(node, 'callTxPending')
+    const starting = node.start(undefined, controller.signal)
+    await vi.waitFor(() => expect(hook).toHaveBeenCalled())
+    const newer = { callTxPending: vi.fn() } as unknown as NodeClass
+    channel.txPendingNode = newer
+    controller.abort(new Error('start cancelled'))
+    await expect(starting).rejects.toThrow('start cancelled')
+    expect(channel.txPendingNode).toBe(newer)
+    channel.txPendingNode = undefined
+    expect(channel.startPeriodSend).not.toHaveBeenCalled()
   })
 
   it('runs the bundled worker, updates in place and releases forgotten tasks on exit', async () => {

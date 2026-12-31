@@ -38,7 +38,7 @@
           </el-button>
         </span>
       </template>
-      <template #default_send="{ row, rowIndex }">
+      <template #default_send="{ row }">
         <el-button
           v-if="row.trigger.type == 'manual'"
           type="primary"
@@ -46,20 +46,22 @@
           plain
           style="width: 70px"
           :disabled="!globalStart"
-          @click="sendFrame(rowIndex)"
+          @click="sendFrame(row)"
         >
           <Icon :icon="sendIcon" />
         </el-button>
         <el-button
           v-else
-          :type="periodTimer[rowIndex] ? 'danger' : 'primary'"
+          :type="isSending(row) ? 'danger' : 'primary'"
           size="small"
           plain
           style="width: 70px"
-          :disabled="!globalStart"
-          @click="sendFrame(rowIndex)"
+          :disabled="
+            !canSendPeriod || clearing || pendingPeriods.has(canPeriodKey(editIndex, row.uuid))
+          "
+          @click="sendFrame(row)"
         >
-          <Icon :icon="periodTimer[rowIndex] ? stopIcon : sendIcon" />
+          <Icon :icon="isSending(row) ? stopIcon : sendIcon" />
         </el-button>
       </template>
       <template #default_type="{ row }">
@@ -157,7 +159,7 @@
               <el-button
                 link
                 type="danger"
-                :disabled="popoverIndex < 0 || periodTimer[popoverIndex] == true"
+                :disabled="popoverIndex < 0 || selectedSending"
                 @click="deleteFrame"
               >
                 <Icon :icon="deleteIcon" style="font-size: 18px" />
@@ -186,7 +188,7 @@
         </div>
         <div
           class="context-menu-item"
-          :class="{ disabled: popoverIndex < 0 || periodTimer[popoverIndex] == true }"
+          :class="{ disabled: popoverIndex < 0 || selectedSending }"
           @click="(editFrame(), hideContextMenu())"
         >
           {{ i18next.t('uds.network.cani.tooltips.editFrame') }}
@@ -212,7 +214,7 @@
         <div class="context-menu-separator"></div>
         <div
           class="context-menu-item"
-          :class="{ disabled: popoverIndex < 0 || periodTimer[popoverIndex] == true }"
+          :class="{ disabled: popoverIndex < 0 || selectedSending }"
           @click="(deleteFrame(), hideContextMenu())"
         >
           {{ i18next.t('uds.network.cani.contextMenu.deleteFrame') }}
@@ -292,7 +294,7 @@
         <el-col :span="24">
           <el-radio-group
             v-model="dataBase.ia[editIndex].action[popoverIndex].trigger.type"
-            :disabled="periodTimer[popoverIndex]"
+            :disabled="selectedSending"
           >
             <el-radio value="manual">{{
               i18next.t('uds.network.cani.triggerTypes.manual')
@@ -327,7 +329,7 @@
               :max="2147483647"
               :disabled="
                 dataBase.ia[editIndex].action[popoverIndex].trigger.type != 'periodic' ||
-                periodTimer[popoverIndex]
+                selectedSending
               "
               placeholder="10"
             ></el-input-number>
@@ -389,7 +391,7 @@
           label-width="80"
           size="small"
           class="formH"
-          :disabled="periodTimer[popoverIndex] == true"
+          :disabled="isSending(formData)"
         >
           <el-form-item :label="i18next.t('uds.network.cani.labels.name')">
             <el-input v-model="formData.name" :disabled="formData.database != undefined" />
@@ -500,7 +502,7 @@
 <script lang="ts" setup>
 import { ArrowDown } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
-import { ref, onMounted, onUnmounted, computed, toRef, nextTick, watch } from 'vue'
+import { ref, computed, toRef, nextTick, watch } from 'vue'
 import {
   CAN_ID_TYPE,
   CanBaseInfo,
@@ -509,7 +511,12 @@ import {
   CanMsgType,
   getDlcByLen
 } from 'nodeCan/can'
-import { interactionPayloadLength, rawHexIsPartial, rawPayloadIsBlank } from 'nodeCan/canIaData'
+import {
+  canPeriodKey,
+  interactionPayloadLength,
+  rawHexIsPartial,
+  rawPayloadIsBlank
+} from 'nodeCan/canIaData'
 import { VxeGridProps } from 'vxe-table'
 import { VxeGrid } from 'vxe-table'
 import { Icon } from '@iconify/vue'
@@ -527,6 +534,7 @@ import deleteIcon from '@iconify/icons-material-symbols/delete'
 import editIcon from '@iconify/icons-material-symbols/edit-square-outline'
 import { ServiceItem, Sequence, getTxPduStr, getTxPdu } from 'nodeCan/uds'
 import { useDataStore } from '@r/stores/data'
+import { ipcErrorMessage } from '@r/util/ipcError'
 import { cloneDeep, isEqual } from 'lodash'
 import { onKeyStroke, onKeyUp } from '@vueuse/core'
 import { isEditableKeyEvent, shouldFocusIaRoot, shouldHandleIaShortcut } from './iaKeyGuard'
@@ -614,32 +622,7 @@ const popoverIndex = ref(-1)
 const ppRef = computed(() => buttonRef.value[popoverIndex.value])
 const globalStart = useGlobalStart()
 const runtime = useRuntimeStore()
-const periodTimer = computed({
-  get: () => {
-    const result: Record<number, boolean> = {}
-    for (const [key, value] of Object.entries(runtime.canPeriods)) {
-      const a = key.split('-')
-      const item = a.slice(0, -1).join('-')
-      const index = Number(a[a.length - 1])
-
-      if (item === editIndex.value) {
-        result[index] = value
-      }
-    }
-    return result
-  },
-  set: (val) => {
-    // 当 periodTimer 被设置时，更新 runtime store
-    for (const [index, value] of Object.entries(val)) {
-      const key = `${editIndex.value}-${index}`
-      if (value) {
-        runtime.setCanPeriod(key, true)
-      } else {
-        runtime.removeCanPeriod(key)
-      }
-    }
-  }
-})
+const canSendPeriod = computed(() => globalStart.value && runtime.canPeriodsReady)
 const selectFrameVisible = ref(false)
 const contextMenuVisible = ref(false)
 const contextMenuX = ref(0)
@@ -664,6 +647,16 @@ const props = defineProps<{
 const h = toRef(props, 'height')
 const editIndex = toRef(props, 'editIndex')
 const dataBase = useDataStore()
+const pendingPeriods = ref(new Set<string>())
+const clearing = ref(false)
+function isSending(row?: CanInterAction) {
+  if (!row) return false
+  const key = canPeriodKey(editIndex.value, row.uuid)
+  return pendingPeriods.value.has(key) || !!runtime.canPeriods[key]
+}
+const selectedSending = computed(() =>
+  isSending(dataBase.ia[editIndex.value]?.action[popoverIndex.value])
+)
 const gridOptions = computed(() => {
   const v: VxeGridProps<CanInterAction> = {
     border: true,
@@ -685,8 +678,8 @@ const gridOptions = computed(() => {
       trigger: 'click',
       mode: 'cell',
       showIcon: false,
-      beforeEditMethod({ rowIndex, column, row }) {
-        if (periodTimer.value[rowIndex] == true) {
+      beforeEditMethod({ column, row }) {
+        if (isSending(row)) {
           return false
         }
         if (column.field == 'name' && row.database != undefined) {
@@ -780,16 +773,6 @@ function addFrame() {
     data: []
   })
 }
-watch(globalStart, (v) => {
-  if (v == false) {
-    // 当全局停止时，清除所有周期发送状态
-    for (const key of Object.keys(runtime.canPeriods)) {
-      if (key.startsWith(editIndex.value + '-')) {
-        runtime.removeCanPeriod(key)
-      }
-    }
-  }
-})
 const dlcToLen = computed(() => {
   if (formData.value == undefined) {
     return 0
@@ -877,7 +860,7 @@ function handleDataChange(data: Buffer) {
 }
 
 function deleteFrame() {
-  if (popoverIndex.value >= 0) {
+  if (popoverIndex.value >= 0 && !selectedSending.value) {
     const deletedIndex = popoverIndex.value
     dataBase.ia[editIndex.value].action.splice(deletedIndex, 1)
     const actions = dataBase.ia[editIndex.value].action
@@ -892,20 +875,26 @@ function deleteFrame() {
   }
 }
 
-function deleteAllFrames() {
-  const actions = dataBase.ia[editIndex.value].action
-  if (actions.length > 0) {
-    // Clear all periodic sends first
-    for (let i = 0; i < actions.length; i++) {
-      const key = `${editIndex.value}-${i}`
-      if (runtime.canPeriods[key]) {
-        runtime.removeCanPeriod(key)
-        window.electron.ipcRenderer.send('ipc-stop-can-period', key)
-      }
-    }
-    actions.length = 0
-    popoverIndex.value = -1
-    xGrid.value?.clearCurrentRow()
+async function deleteAllFrames() {
+  if (clearing.value) return
+  const id = editIndex.value
+  const actions = dataBase.ia[id].action
+  // Rows added while the main process confirms the stop belong to the next edit.
+  const idsToClear = new Set(actions.map((row) => row.uuid))
+  clearing.value = true
+  try {
+    await window.electron.ipcRenderer.invoke('ipc-stop-panel-can-periods', id)
+    if (dataBase.ia[id]?.action !== actions || editIndex.value !== id) return
+    const selected = actions[popoverIndex.value]
+    const remaining = actions.filter((row) => !idsToClear.has(row.uuid))
+    actions.splice(0, actions.length, ...remaining)
+    popoverIndex.value = remaining.indexOf(selected)
+    if (popoverIndex.value < 0) xGrid.value?.clearCurrentRow()
+    else xGrid.value?.setCurrentRow(selected)
+  } catch (err) {
+    ElMessage.error(ipcErrorMessage(err))
+  } finally {
+    clearing.value = false
   }
 }
 
@@ -933,15 +922,12 @@ function pasteFrame() {
 
 function onContextMenu(event: MouseEvent) {
   const target = event.target as HTMLElement
-  // Locate row by VxeGrid CSS class instead of relying on data-row-index attribute
-  const row = target.closest('.vxe-body--row') as HTMLElement | null
-  if (row?.parentElement) {
-    const allRows = Array.from(row.parentElement.querySelectorAll('.vxe-body--row'))
-    const rowIndex = allRows.indexOf(row)
-    if (rowIndex >= 0) {
-      popoverIndex.value = rowIndex
-      xGrid.value?.setCurrentRow(dataBase.ia[editIndex.value].action[rowIndex])
-    }
+  // Virtual scrolling renders only a slice of the rows.
+  const row = target.closest('.vxe-body--row')
+  const node = row && xGrid.value?.getRowNode(row)
+  if (node) {
+    popoverIndex.value = node.index
+    xGrid.value.setCurrentRow(node.item)
   }
   contextMenuVisible.value = true
   // Keep menu within viewport bounds
@@ -974,14 +960,14 @@ onKeyStroke(true, (e) => {
   if (globalStart.value) {
     const key = e.key
     pressedKey.value = key.toLocaleUpperCase()
-    for (const [index, v] of dataBase.ia[editIndex.value].action.entries()) {
+    for (const v of dataBase.ia[editIndex.value].action) {
       if (
         v.trigger.type == 'manual' &&
         v.trigger.onKey &&
         v.trigger.onKey.toLocaleLowerCase() == key
       ) {
         animate.value = true
-        sendFrame(index)
+        sendFrame(v)
       }
     }
   }
@@ -1047,7 +1033,7 @@ onKeyStroke(
   'Delete',
   (e) => {
     if (iaDialogOpen() || !shouldHandleIaShortcut(e, rootEl.value)) return
-    if (popoverIndex.value >= 0 && !periodTimer.value[popoverIndex.value]) {
+    if (popoverIndex.value >= 0 && !selectedSending.value) {
       e.preventDefault()
       deleteFrame()
     }
@@ -1055,26 +1041,27 @@ onKeyStroke(
   iaShortcutListener
 )
 
-function sendFrame(index: number) {
-  const frame = dataBase.ia[editIndex.value]?.action[index]
-  if (frame) {
-    if (frame.trigger.type == 'manual') {
-      window.electron.ipcRenderer.send('ipc-send-can', cloneDeep(frame))
+async function sendFrame(frame: CanInterAction) {
+  if (frame.trigger.type === 'manual') {
+    window.electron.ipcRenderer.send('ipc-send-can', cloneDeep(frame))
+    return
+  }
+  const key = canPeriodKey(editIndex.value, frame.uuid)
+  if (!canSendPeriod.value || clearing.value || pendingPeriods.value.has(key)) return
+  pendingPeriods.value.add(key)
+  try {
+    if (runtime.canPeriods[key]) {
+      await window.electron.ipcRenderer.invoke('ipc-stop-can-period', key)
+      runtime.removeCanPeriod(key)
     } else {
-      const key = `${editIndex.value}-${index}`
-      if (runtime.canPeriods[key]) {
-        runtime.removeCanPeriod(key)
-        window.electron.ipcRenderer.send('ipc-stop-can-period', key)
-      } else {
-        runtime.setCanPeriod(key, true)
-        window.electron.ipcRenderer
-          .invoke('ipc-send-can-period', key, cloneDeep(frame))
-          .catch((err) => {
-            runtime.removeCanPeriod(key)
-            ElMessage.error(err.message)
-          })
-      }
+      await window.electron.ipcRenderer.invoke('ipc-send-can-period', key, cloneDeep(frame))
+      if (canSendPeriod.value) runtime.setCanPeriod(key, true)
     }
+  } catch (err) {
+    // The main process publishes the surviving tasks even on partial failure.
+    ElMessage.error(ipcErrorMessage(err))
+  } finally {
+    pendingPeriods.value.delete(key)
   }
 }
 
@@ -1158,16 +1145,16 @@ function mirrorCanonicalToRows(dbKey: string, id: number, editingUuid?: string) 
   if (!message) return
   for (const [iaId, inter] of Object.entries(dataBase.ia)) {
     if (inter.type !== 'can') continue
-    inter.action.forEach((action, index) => {
+    inter.action.forEach((action) => {
       if (action.database !== dbKey || parseInt(action.id, 16) !== id) return
-      if (editingUuid && action.uuid === editingUuid) return
+      if (iaId === editIndex.value && editingUuid && action.uuid === editingUuid) return
       const hex = messagePayloadHex(
         message,
         interactionPayloadLength(action.dlc, action.type.includes('fd'))
       )
       if (isEqual(action.data, hex)) return
       action.data = hex
-      const periodKey = `${iaId}-${index}`
+      const periodKey = canPeriodKey(iaId, action.uuid)
       if (globalStart.value && runtime.canPeriods[periodKey]) {
         window.electron.ipcRenderer.send('ipc-update-can-period', periodKey, cloneDeep(action))
       }
@@ -1206,15 +1193,16 @@ watch(
   formData,
   (frame) => {
     if (!frame || popoverIndex.value == -1) return
+    const stored = dataBase.ia[editIndex.value]?.action.find((row) => row.uuid === frame.uuid)
+    if (!stored) return
     if (frame.database) syncDatabaseFrame(frame, false)
     const snapshot = cloneDeep(frame)
-    const stored = dataBase.ia[editIndex.value].action[popoverIndex.value]
-    if (stored && !isEqual(stored, snapshot)) {
+    if (!isEqual(stored, snapshot)) {
       Object.assign(stored, snapshot)
-      if (globalStart.value) {
+      if (globalStart.value && isSending(stored)) {
         window.electron.ipcRenderer.send(
           'ipc-update-can-period',
-          `${editIndex.value}-${popoverIndex.value}`,
+          canPeriodKey(editIndex.value, stored.uuid),
           snapshot
         )
       }
@@ -1226,10 +1214,6 @@ watch(
 )
 
 const fh = computed(() => Math.ceil((h.value * 2) / 3) + 'px')
-
-onMounted(async () => {
-  // 不再需要从 IPC 获取状态
-})
 
 function handleFrameSelect(frame: GraphNode<GraphBindFrameValue>) {
   if (frame.bindValue.frameInfo) {

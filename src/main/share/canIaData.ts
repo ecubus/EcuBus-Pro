@@ -1,5 +1,16 @@
 import type { CanInterAction } from './can'
 
+/** Row IDs are unique within a panel. Both IDs may contain hyphens. */
+export function canPeriodKey(panelId: string, rowId: string): string {
+  return `${encodeURIComponent(panelId)}:${rowId}`
+}
+
+export function isPanelCanPeriod(key: string, panelId: string): boolean {
+  if (key.includes(':')) return key.startsWith(canPeriodKey(panelId, ''))
+  // Older send-only IPC clients use "<panelId>-<numeric row index>".
+  return key.startsWith(panelId + '-') && /^\d+$/.test(key.slice(panelId.length + 1))
+}
+
 /**
  * Byte length shown in the CAN interaction raw editor and sent on the wire.
  * Classic CAN DLC 0..8 is the length; DLC 9..15 stays 8. CAN FD uses the ISO length map.

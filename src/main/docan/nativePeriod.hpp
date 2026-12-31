@@ -45,12 +45,18 @@ public:
         }));
         api.Set("stop", Napi::Function::New(env, [weak](const Napi::CallbackInfo& args) {
             bool stopped = true;
+            uint64_t missed = 0;
             if (auto owner = weak.lock()) {
                 auto it = owner->tasks_.find(args[0].As<Napi::String>().Utf8Value());
                 if (it != owner->tasks_.end()) {
                     stopped = it->second.task->stop();
+                    missed = it->second.task->missed();
                     owner->tasks_.erase(it);
                 }
+            }
+            // Report the final worker count without changing the legacy boolean result.
+            if (args.Length() > 1 && args[1].IsObject()) {
+                args[1].As<Napi::Object>().Set("missed", Napi::Number::New(args.Env(), static_cast<double>(missed)));
             }
             return Napi::Boolean::New(args.Env(), stopped);
         }));

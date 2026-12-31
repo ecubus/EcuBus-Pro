@@ -125,8 +125,8 @@ class CanTxScheduler {
     }
   }
 
-  // Nodes register TxPending after their Init callback, which can already
-  // have started tasks. Switch those tasks too, keeping their live handles.
+  // Hooks can also be registered during Init or by a different node.
+  // Switch existing tasks too, keeping their live handles.
   refreshHook() {
     for (const task of this.periods) {
       if (this.base.txPendingNode && task.nativeId !== undefined) {

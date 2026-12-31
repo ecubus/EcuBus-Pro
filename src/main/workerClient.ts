@@ -313,16 +313,15 @@ export default class UdsTester {
     })
 
     this.worker.on('exit', (code) => {
+      // An interrupted Init or TxPending call can no longer receive an RPC reply.
+      for (const request of this.pendingRequests.values()) {
+        request.reject(new Error('worker terminated'))
+      }
+      this.pendingRequests.clear()
       if (code !== 0 && !this.selfStop) {
         this.log.systemMsg(`worker terminated with code ${code}`, this.ts, 'error')
-        this.stop(true)
-      } else if (!this.selfStop && !this.stopping) {
-        try {
-          this.onExit?.()
-        } catch {
-          /* ignore */
-        }
       }
+      if (!this.selfStop && !this.stopping) void this.stop(true)
     })
 
     this.worker.stdout.on('data', (data: any) => {
@@ -623,8 +622,10 @@ export default class UdsTester {
     projectPath: string,
     testerName?: string,
     testControl?: Record<number, boolean>,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    onTxPending?: () => void
   ) {
+    this.readyForEvents = false
     this.pendingVarUpdates.length = 0
     await this.exec('__start', [
       cloneDeep(global.dataSet),
@@ -633,6 +634,16 @@ export default class UdsTester {
       testControl
     ])
     signal?.throwIfAborted()
+    // The script's top-level registrations are available before queued variable
+    // events and Util.Init can start transmitting. Keep older bundles supported.
+    if (onTxPending) {
+      const registered: string[] = await this.exec('methods', [])
+      signal?.throwIfAborted()
+      if (registered.includes('__setTxPending')) {
+        onTxPending()
+        onTxPending = undefined
+      }
+    }
     if (!this.testOptions?.testOnly) {
       this.readyForEvents = true
       while (this.pendingVarUpdates.length > 0) {
@@ -646,6 +657,8 @@ export default class UdsTester {
     const methods = await this.exec('methods', [])
     signal?.throwIfAborted()
     this.methods = methods
+    // Some scripts register their handler inside Init.
+    if (this.methods.includes('__setTxPending')) onTxPending?.()
   }
   async stopEmit() {
     if (this.selfStop) {

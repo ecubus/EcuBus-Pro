@@ -57,7 +57,7 @@
           plain
           style="width: 70px"
           :disabled="
-            !globalStart || clearing || pendingPeriods.has(canPeriodKey(editIndex, row.uuid))
+            !canSendPeriod || clearing || pendingPeriods.has(canPeriodKey(editIndex, row.uuid))
           "
           @click="sendFrame(row)"
         >
@@ -622,6 +622,7 @@ const popoverIndex = ref(-1)
 const ppRef = computed(() => buttonRef.value[popoverIndex.value])
 const globalStart = useGlobalStart()
 const runtime = useRuntimeStore()
+const canSendPeriod = computed(() => globalStart.value && runtime.canPeriodsReady)
 const selectFrameVisible = ref(false)
 const contextMenuVisible = ref(false)
 const contextMenuX = ref(0)
@@ -1041,7 +1042,7 @@ async function sendFrame(frame: CanInterAction) {
     return
   }
   const key = canPeriodKey(editIndex.value, frame.uuid)
-  if (clearing.value || pendingPeriods.value.has(key)) return
+  if (!canSendPeriod.value || clearing.value || pendingPeriods.value.has(key)) return
   pendingPeriods.value.add(key)
   try {
     if (runtime.canPeriods[key]) {
@@ -1049,7 +1050,7 @@ async function sendFrame(frame: CanInterAction) {
       runtime.removeCanPeriod(key)
     } else {
       await window.electron.ipcRenderer.invoke('ipc-send-can-period', key, cloneDeep(frame))
-      runtime.setCanPeriod(key, true)
+      if (canSendPeriod.value) runtime.setCanPeriod(key, true)
     }
   } catch (err) {
     // The main process publishes the surviving tasks even on partial failure.

@@ -11,16 +11,22 @@ export interface PeriodicCanTask {
   stop(): void
 }
 
+type PeriodAttempt = {
+  owner: CanBase['txPendingNode']
+  startedUs: number
+  hookUntil: number
+}
+
 type Period = {
   frame: CanMessage
   periodUs: number
   nativeId?: string
   stopError?: PeriodicStopError
   due: number
-  busy: boolean
+  active?: PeriodAttempt
+  lastGrant: number
   skipped: number
   cancel: AbortController
-  hookUntil?: number
   logAfter: number
 }
 
@@ -42,6 +48,12 @@ const fdLengths = [12, 16, 20, 24, 32, 48, 64]
 
 function queueLeadUs(slotUs: number) {
   return Math.min(3 * slotUs, 1000)
+}
+
+function advanceDue(task: Period, now: number) {
+  const ticks = Math.floor((now - task.due) / task.periodUs) + 1
+  task.due += ticks * task.periodUs
+  return ticks
 }
 
 function wireLength(length: number) {
@@ -84,7 +96,8 @@ class CanTxScheduler {
   private hookUntil = 0
   private queuedUntil = 0
   private overloaded = false
-  private waitingPeriods = new Set<Period>()
+  private grantOrder = 0
+  private waitingPeriods = new Map<Period, { delayUs: number; leadUs: number }>()
   private draining = false
   private closed = false
   private pumping = false
@@ -101,7 +114,7 @@ class CanTxScheduler {
       frame,
       periodUs,
       due: getTsUs() + periodUs,
-      busy: false,
+      lastGrant: 0,
       skipped: 0,
       cancel: new AbortController(),
       logAfter: 0
@@ -164,6 +177,12 @@ class CanTxScheduler {
   // Switch existing tasks too, keeping their live handles.
   refreshHook() {
     for (const task of this.periods) {
+      // A failed plugin may leave its RPC pending forever. Detach only the
+      // hook, never a write already handed to the transport.
+      if (task.active?.hookUntil && task.active.owner !== this.base.txPendingNode) {
+        task.active = undefined
+        this.waitingPeriods.delete(task)
+      }
       if (this.base.txPendingNode && task.nativeId !== undefined) {
         const delay = this.base.getPeriodDelayUs?.(task.nativeId)
         if (delay !== undefined && Number.isFinite(delay)) task.due = getTsUs() + delay
@@ -293,53 +312,70 @@ class CanTxScheduler {
     this.overloaded = overloaded
   }
 
-  private reservePeriodic(task: Period, now: number, slot: number) {
+  private reservePeriodic(task: Period, now: number, slot: number, delayUs: number) {
     const start = Math.max(this.queuedUntil, now)
     if (this.overloaded || this.base.txConfirmation === 'queued') {
-      // Reserve a place for the oldest skipped sender if this frame would fill
-      // the FIFO at its next tick. Phase offsets must not starve the later ID.
-      const first = this.waitingPeriods.size ? this.waitingPeriods.values().next().value : undefined
       const crowded = start - now > queueLeadUs(slot)
-      const preempts =
-        first &&
-        first !== task &&
-        !first.busy &&
-        start + slot >
-          first.due + queueLeadUs(this.slotUs(first.frame.msgType, first.frame.data.length))
-      if ((crowded && (this.overloaded || start >= task.due)) || preempts) {
-        if (this.overloaded) this.waitingPeriods.add(task)
+      if (
+        (crowded && (this.overloaded || start >= task.due)) ||
+        this.displacesWaiter(task, start + slot, now)
+      ) {
+        if (this.overloaded) {
+          this.waitingPeriods.set(task, { delayUs, leadUs: queueLeadUs(slot) })
+        }
         return false
       }
       this.waitingPeriods.delete(task)
+      if (this.overloaded) task.lastGrant = ++this.grantOrder
     }
     this.queuedUntil = start + slot
     return true
   }
 
+  private displacesWaiter(task: Period, end: number, now: number) {
+    // Predict when an older waiter can submit from its last response time
+    // and actual payload size. A hook may span ticks or change the DLC.
+    for (const [other, { delayUs, leadUs }] of this.waitingPeriods) {
+      if (other === task) break
+      const active = other.active
+      // Allow one frame of slack after the estimate. A stalled callback
+      // cannot keep reserving bandwidth while other senders are ready.
+      if (active && now > active.hookUntil + delayUs) continue
+      const ready = (active ? active.startedUs : other.due) + delayUs
+      if (end > Math.max(now, ready) + leadUs) return true
+    }
+    return false
+  }
+
   private async tick(task: Period) {
     // Coalesce ticks while a slow serial/network write is outstanding.
-    if (task.busy) {
+    if (task.active) {
       task.skipped++
       return
     }
-    task.busy = true
-    const deadlineUs = task.due
+    const hook = this.base.txPendingNode
+    const active = { owner: hook, startedUs: hook ? getTsUs() : 0, hookUntil: 0 }
+    task.active = active
     try {
       const { id, msgType, database, name } = task.frame
       let data = task.frame.data
-      if (this.base.txPendingNode) {
-        const hook = this.base.txPendingNode
-        task.hookUntil = getTsUs() + this.slotUs(msgType, data.length)
+      if (hook) {
+        active.hookUntil = active.startedUs + this.slotUs(msgType, data.length)
         const changed = await hook.callTxPending({ ...task.frame, device: this.base.info.name })
-        if (!changed || !this.periods.has(task) || hook !== this.base.txPendingNode) {
+        if (task.active !== active || !this.periods.has(task)) return
+        if (!changed || hook !== this.base.txPendingNode || !data.equals(task.frame.data)) {
           this.waitingPeriods.delete(task)
           return
         }
         data = changed
       }
       const now = getTsUs()
+      // Coalesce a slow hook into the current period. If its reply beats an
+      // overdue alarm, consume those ticks here so the alarm cannot replay them.
+      if (hook && now >= task.due) task.skipped += advanceDue(task, now)
       const slot = this.slotUs(msgType, data.length)
-      if (now >= deadlineUs || !this.reservePeriodic(task, now, slot)) {
+      const delayUs = hook ? now - active.startedUs : 0
+      if (now >= task.due || !this.reservePeriodic(task, now, slot, delayUs)) {
         task.skipped++
         return
       }
@@ -347,13 +383,13 @@ class CanTxScheduler {
         database,
         name,
         kind: 'periodic',
-        deadlineUs,
+        deadlineUs: task.due,
         signal: task.cancel.signal
       })
-      this.releaseHook(task)
+      this.releaseHook(active)
       await sent
     } catch (err) {
-      if (task.cancel.signal.aborted) return
+      if (task.active !== active || task.cancel.signal.aborted) return
       if (err instanceof CanError && err.errorId === CAN_ERROR_ID.CAN_WRITE_TIMEOUT) {
         task.skipped++
         return
@@ -368,14 +404,16 @@ class CanTxScheduler {
         )
       }
     } finally {
-      this.releaseHook(task)
-      task.busy = false
+      if (task.active === active) {
+        this.releaseHook(active)
+        task.active = undefined
+      }
     }
   }
 
-  private releaseHook(task: Period) {
-    if (task.hookUntil === undefined) return
-    task.hookUntil = undefined
+  private releaseHook(active: PeriodAttempt) {
+    if (!active.hookUntil) return
+    active.hookUntil = 0
     this.deadline = 0
     if (this.normal.length || this.diagnostics.length) this.pump()
   }
@@ -391,15 +429,16 @@ class CanTxScheduler {
   private advancePeriods(now: number) {
     if (now < this.deadline) return
     const due = [...this.periods].filter((task) => task.due <= now)
-    due.sort((a, b) => a.due - b.due)
+    // Rotate equal-deadline senders under overload instead of always
+    // dispatching their hooks in registration order.
+    due.sort((a, b) => a.due - b.due || (this.overloaded ? a.lastGrant - b.lastGrant : 0))
     for (const task of due) {
       if (task.nativeId !== undefined && this.base.getPeriodDelayUs) {
         // A nonpositive delay means the native worker has not finished this tick.
         task.due = now + this.base.getPeriodDelayUs(task.nativeId)
       } else {
-        const missed = Math.floor((now - task.due) / task.periodUs)
-        if (task.nativeId === undefined) task.skipped += missed
-        task.due += (1 + missed) * task.periodUs
+        const ticks = advanceDue(task, now)
+        if (task.nativeId === undefined) task.skipped += ticks - 1
       }
       if (task.nativeId === undefined) {
         void this.tick(task)
@@ -416,7 +455,7 @@ class CanTxScheduler {
     for (const task of this.periods) {
       this.deadline = Math.min(this.deadline, task.due)
       if (task.nativeId === undefined) this.nextTick = Math.min(this.nextTick, task.due)
-      this.hookUntil = Math.max(this.hookUntil, task.hookUntil ?? 0)
+      this.hookUntil = Math.max(this.hookUntil, task.active?.hookUntil ?? 0)
     }
   }
 

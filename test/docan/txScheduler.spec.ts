@@ -163,6 +163,79 @@ describe('CAN TX scheduling', () => {
     }
   )
 
+  it.each([false, true])(
+    'shares overloaded ticks across async hooks (reordered=%s)',
+    async (reordered) => {
+      const { base, sent } = setup()
+      const ids = [0x510, 0x511, 0x512, 0x513, 0x514]
+      base.txPendingNode = {
+        async callTxPending({ id, data }: CanMessage) {
+          if (reordered && id === ids[4]) await Promise.resolve()
+          return data
+        }
+      } as any
+      for (const id of ids) startPeriodicCan(base, { ...nm, id }, 1000)
+      await runUntil(100_000)
+      // At 500 kbit/s the queue admits four 8-byte frames per tick.
+      expect(sent).toHaveLength(400)
+      const counts = ids.map((id) => sent.filter((frame) => frame.id === id).length)
+      expect(Math.min(...counts)).toBeGreaterThan(0)
+      if (!reordered) expect(counts).toEqual([80, 80, 80, 80, 80])
+    }
+  )
+
+  it.each(['slow', 'short'])(
+    'protects a skipped sender with a %s TxPending response',
+    async (mode) => {
+      const { base, sent } = setup()
+      const ids = [0x510, 0x511, 0x512, 0x513, 0x514]
+      base.txPendingNode = {
+        async callTxPending({ id, data }: CanMessage) {
+          if (id !== ids[4]) return data
+          if (mode === 'slow') {
+            return new Promise<Buffer>((resolve) => {
+              clock.alarms.set(() => resolve(data), clock.now + 1100)
+            })
+          }
+          await Promise.resolve()
+          return Buffer.of(42)
+        }
+      } as any
+      for (const id of ids) startPeriodicCan(base, { ...nm, id }, 1000)
+      await runUntil(60_100)
+      for (const id of ids) {
+        expect(sent.filter((m) => m.id === id).length).toBeGreaterThan(10)
+      }
+      let available = 0
+      for (const frame of sent) {
+        const slot = frameTimeUs(base.info, type, frame.data.length)
+        expect(available - frame.ts).toBeLessThanOrEqual(3 * slot)
+        available = Math.max(available, frame.ts) + slot
+      }
+    }
+  )
+
+  it('does not reserve every slot for a skipped sender whose hook stops responding', async () => {
+    const { base, sent } = setup()
+    base.info.bitrate.freq = 125000
+    const stalled = new Set<number>()
+    base.txPendingNode = {
+      async callTxPending({ id, data }: CanMessage) {
+        if (stalled.has(id)) return new Promise<Buffer>(() => {})
+        return data
+      }
+    } as any
+    const ids = [nm.id, 0x511]
+    for (const id of ids) startPeriodicCan(base, { ...nm, id }, 1000)
+    await runUntil(2000)
+    for (const id of ids) {
+      if (!sent.some((m) => m.ts === 2000 && m.id === id)) stalled.add(id)
+    }
+    expect(stalled.size).toBe(1)
+    await runUntil(20_000)
+    expect(sent.filter((m) => m.ts > 3000)).toHaveLength(17)
+  })
+
   it('gives both classes a turn just below capacity without exceeding the FIFO lead', async () => {
     const { base, sent } = setup()
     Object.defineProperty(base, 'txConfirmation', { value: 'queued' })
@@ -465,6 +538,99 @@ describe('CAN TX scheduling', () => {
     await advance(1000)
     expect(base.writeBase).toHaveBeenCalledTimes(2)
     ack(2)
+  })
+
+  it('coalesces ticks into the live deadline when TxPending takes longer than the period', async () => {
+    const { base, sent } = setup()
+    const writes = vi.spyOn(base, 'writeBase')
+    let finish!: (data: Buffer) => void
+    const hook = vi.fn(
+      () =>
+        new Promise<Buffer>((resolve) => {
+          finish = resolve
+        })
+    )
+    base.txPendingNode = { callTxPending: hook } as any
+    startPeriodicCan(base, nm, 10_000)
+    for (let i = 0; i < 4; i++) {
+      await runUntil(21_000 + i * 20_000)
+      finish(Buffer.of(i))
+      await advance(0)
+    }
+    expect(hook).toHaveBeenCalledTimes(4)
+    expect(sent.map((m) => m.data[0])).toEqual([0, 1, 2, 3])
+    expect(writes.mock.calls.map((call) => call[3]?.deadlineUs)).toEqual([
+      30_000, 50_000, 70_000, 90_000
+    ])
+  })
+
+  it('coalesces an overdue alarm even when the hook completes before the wake callback', async () => {
+    const { base, sent } = setup()
+    let finish!: (data: Buffer) => void
+    base.txPendingNode = {
+      callTxPending: () =>
+        new Promise<Buffer>((resolve) => {
+          finish = resolve
+        })
+    } as any
+    startPeriodicCan(base, nm, 10_000)
+    await advance(10_000)
+    clock.now = 32_000
+    finish(Buffer.of(1))
+    await Promise.resolve()
+    await advance(0)
+    expect(sent).toHaveLength(1)
+    expect([...clock.alarms.values()]).toEqual([40_000])
+  })
+
+  it('discards hook results superseded by a payload edit or stop', async () => {
+    const { base, sent } = setup()
+    let finish!: () => void
+    base.txPendingNode = {
+      callTxPending: ({ data }: CanMessage) =>
+        new Promise<Buffer>((resolve) => {
+          finish = () => resolve(data)
+        })
+    } as any
+    const task = startPeriodicCan(base, nm, 10_000)
+    await advance(10_000)
+    task.update(Buffer.of(42))
+    finish()
+    await advance(0)
+    await advance(10_000)
+    // Reapplying identical bytes must not invalidate an ongoing script hook.
+    task.update(Buffer.of(42))
+    finish()
+    await advance(0)
+    await advance(10_000)
+    task.stop()
+    finish()
+    await advance(0)
+    expect(sent.map((m) => m.data[0])).toEqual([42])
+  })
+
+  it('ignores a late hook after switching owners and back while a new call is pending', async () => {
+    const { base, sent } = setup()
+    const pending: ((data: Buffer) => void)[] = []
+    const owner = {
+      callTxPending: () => new Promise<Buffer>((resolve) => pending.push(resolve))
+    } as any
+    base.txPendingNode = owner
+    startPeriodicCan(base, nm, 1000)
+    await advance(1000)
+    base.txPendingNode = undefined
+    refreshCanTxHook(base)
+    base.txPendingNode = owner
+    refreshCanTxHook(base)
+    await advance(1000)
+    expect(pending).toHaveLength(2)
+    pending[0](Buffer.of(1))
+    await advance(0)
+    await advance(1000)
+    expect(pending).toHaveLength(2)
+    pending[1](Buffer.of(2))
+    await advance(0)
+    expect(sent.map((m) => m.data[0])).toEqual([2])
   })
 
   it('reserves a bounded slot for a pending NM hook and shares ordinary and diagnostic traffic', async () => {

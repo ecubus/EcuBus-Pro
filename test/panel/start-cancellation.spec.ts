@@ -47,6 +47,8 @@ it('keeps unconfirmed tasks, rejects replacement and stops other rows in the sam
     logQ: { mainWin: { isDestroyed: () => false, webContents: { send: notify } } },
     isPanelCanPeriod,
     timerMap,
+    measurementRunning: true,
+    globalStopPromise: undefined,
     canBaseMap: new Map([['A', {}]]),
     createPanelCanPeriod: vi.fn()
   }
@@ -58,7 +60,7 @@ it('keeps unconfirmed tasks, rejects replacement and stops other rows in the sam
   expect(success).toHaveBeenCalledOnce()
   expect(other).not.toHaveBeenCalled()
   expect([...timerMap.keys()]).toEqual(['ia:one', 'ia-copy:one'])
-  expect(notify).toHaveBeenLastCalledWith('ipc-can-periods', ['ia:one', 'ia-copy:one'])
+  expect(notify).toHaveBeenLastCalledWith('ipc-can-periods', ['ia:one', 'ia-copy:one'], true)
 })
 
 it.each([
@@ -214,13 +216,20 @@ it.each([
     }
   })
   context.timerMap.set('ia:row', { task: { stop: stopPeriod } })
-  await context.exports.globalStop()
+  context.createPanelCanPeriod = vi.fn()
+  const stopping = context.exports.globalStop()
+  // The removed row is visible as stopped before node cleanup releases the CAN device.
+  expect(closeCan).not.toHaveBeenCalled()
+  expect(context.timerMap.has('ia:row')).toBe(false)
+  expect(() => context.startPanelCanPeriod('ia:row', { channel: 'A' })).toThrow(/measurement/i)
+  expect(context.createPanelCanPeriod).not.toHaveBeenCalled()
+  await stopping
   expect(closeCan).toHaveBeenCalledOnce()
   expect(context.sysLog.error).toHaveBeenCalledWith(expect.stringContaining('unconfirmed'))
   expect(stopPeriod).toHaveBeenCalledOnce()
   expect(context.timerMap.size).toBe(0)
-  expect(notify).toHaveBeenCalledWith('ipc-can-periods', ['ia:failed'])
-  expect(notify).toHaveBeenLastCalledWith('ipc-can-periods', [])
+  expect(notify).toHaveBeenCalledWith('ipc-can-periods', ['ia:failed'], false)
+  expect(notify).toHaveBeenLastCalledWith('ipc-can-periods', [], false)
   expect(context.clearA2lBindings).toHaveBeenCalledOnce()
   await expect(starting).rejects.toThrow()
   if (phase.startsWith('node')) expect(nodeClose).toHaveBeenCalledOnce()

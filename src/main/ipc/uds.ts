@@ -866,6 +866,7 @@ export async function requestGlobalStart(
     await prepareA2lBindings(projectInfo.path, data)
     await globalStart(data, projectInfo, controller.signal)
     measurementRunning = true
+    publishCanPeriods()
     const measurementStartMs = getMeasurementStartMs()
     // keep the renderer's start/stop UI in sync (esp. the 停止 button guard)
     for (const win of BrowserWindow.getAllWindows()) {
@@ -1435,11 +1436,13 @@ ipcMain.on('ipc-update-can-period', (event, ...arg) => {
   }
 })
 
-// Detached IA windows receive runtime state from the main renderer. Publish only
-// on task changes, never on periodic ticks or payload edits.
+// Detached IA windows receive runtime state from the main renderer. Publish the
+// measurement state with the task list so shutdown never exposes a restart window.
 function publishCanPeriods() {
   const win = logQ.mainWin
-  if (win && !win.isDestroyed()) win.webContents.send('ipc-can-periods', [...timerMap.keys()])
+  if (win && !win.isDestroyed()) {
+    win.webContents.send('ipc-can-periods', [...timerMap.keys()], measurementRunning)
+  }
 }
 
 function stopPanelCanPeriod(id: string) {
@@ -1468,6 +1471,8 @@ function stopPanelCanPeriods(panelId?: string) {
 
 function startPanelCanPeriod(id: string, ia: CanInterAction) {
   try {
+    // Devices stay open while script nodes flush logs and run Util.End().
+    if (!measurementRunning || globalStopPromise) throw new Error('Measurement is not running')
     const base = canBaseMap.get(ia.channel)
     if (!base) throw new Error('CAN device not found')
     timerMap.get(id)?.task.stop()

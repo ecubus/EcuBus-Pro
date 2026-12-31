@@ -148,6 +148,45 @@ Util.Init(async () => {
     expect(channel.writeBase).not.toHaveBeenCalled()
   })
 
+  it('resumes an existing task when a failed plugin leaves TxPending unresolved', async () => {
+    const { node, channel } = await createHookNode(`
+let seen
+const intercepted = new Promise(resolve => { seen = resolve })
+setTxPending(async () => {
+  seen()
+  return new Promise(() => {})
+})
+Util.Init(async () => {
+  await intercepted
+  throw new Error('init failed')
+})`)
+    const previous = {
+      nodeItem: { name: 'previous' },
+      callTxPending: vi.fn().mockResolvedValue(Buffer.of(2))
+    } as unknown as NodeClass
+    channel.txPendingNode = previous
+    scheduler.startPeriodicCan(
+      channel,
+      {
+        id: 0x510,
+        dir: 'OUT',
+        msgType: { idType: CAN_ID_TYPE.STANDARD, canfd: false, brs: false, remote: false },
+        data: Buffer.of(1)
+      },
+      10_000
+    )
+    await vi.waitFor(() => expect(channel.writeBase).toHaveBeenCalled())
+    await expect(node.start()).rejects.toThrow('init failed')
+    expect(channel.txPendingNode).toBe(previous)
+    // The failed plugin's worker stays alive until cleanup. Its pending RPC
+    // must not keep the previous owner's task busy.
+    const writes = vi.mocked(channel.writeBase)
+    writes.mockClear()
+    await vi.waitFor(() => expect(writes).toHaveBeenCalled())
+    expect(writes.mock.calls[0][2]).toEqual(Buffer.of(2))
+    expect(channel.startPeriodSend).not.toHaveBeenCalled()
+  })
+
   it('releases the hook and tasks if the worker exits during Init', async () => {
     const { node, channel } = await createHookNode(`
 setTxPending(() => undefined)

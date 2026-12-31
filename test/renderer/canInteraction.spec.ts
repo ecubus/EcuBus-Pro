@@ -62,6 +62,7 @@ beforeEach(() => {
   app.provide(ssrContextKey, {})
   runtime = useRuntimeStore(pinia)
   runtime.globalStart = true
+  runtime.canPeriodsReady = true
   view = (app.mount({}).$ as any).setupState
   unmount = () => app.unmount()
 })
@@ -70,6 +71,21 @@ afterEach(() => {
   unmount()
   vi.unstubAllGlobals()
   vi.clearAllMocks()
+})
+
+it('ignores late start replies and blocks restarts while the measurement is stopping', async () => {
+  const row = data.ia[panel].action[1]
+  const starting = view.sendFrame(row)
+  runtime.canPeriodsReady = false
+  runtime.canPeriods = {}
+  await starting
+  expect(view.isSending(row)).toBe(false)
+  await view.sendFrame(row)
+  expect(invoke).toHaveBeenCalledTimes(1)
+  runtime.canPeriodsReady = true
+  await view.sendFrame(row)
+  expect(invoke).toHaveBeenCalledTimes(2)
+  expect(view.isSending(row)).toBe(true)
 })
 
 it('updates and stops the original task after deleting the preceding manual row', async () => {

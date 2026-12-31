@@ -41,7 +41,8 @@ export class NativePeriodChannel {
   constructor(
     private readonly base: CanBase,
     // Only for devices that return a timestamp directly instead of an echo.
-    private readonly txTime?: (timestamp: number) => number
+    private readonly txTime?: (timestamp: number) => number,
+    private readonly publish?: (frame: CanMessage) => void
   ) {}
 
   attach() {
@@ -120,6 +121,7 @@ export class NativePeriodChannel {
       database: msg.database,
       name: msg.name
     }
+    if (this.publish) return this.publish(frame)
     this.base.log.canBase(frame)
     this.base.event.emit(this.base.getReadBaseId(frame.id, frame.msgType), frame)
   }

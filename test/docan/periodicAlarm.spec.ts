@@ -1,8 +1,33 @@
+import { EventEmitter, once } from 'node:events'
 import { expect, it } from 'vitest'
 import { CAN_SOCKET } from '../../src/main/docan/base'
+import timers from '../../src/main/docan/build/Release/can_timer.node'
 import { SIMULATE_CAN } from '../../src/main/docan/simulate'
 import { startPeriodicCan } from '../../src/main/docan/txScheduler'
 import { CAN_ID_TYPE, type CanMessage } from '../../src/main/share/can'
+
+it('rearms an idle alarm and replaces long waits without duplicate callbacks', async () => {
+  let count = 0
+  const events = new EventEmitter()
+  const alarm = new timers.CanAlarm(() => {
+    count++
+    events.emit('tick')
+  })
+  try {
+    for (const us of [2500, 0, 1000, 0, 2500]) {
+      const tick = once(events, 'tick', { signal: AbortSignal.timeout(1000) })
+      const before = process.hrtime.bigint()
+      alarm.arm(60_000_000)
+      alarm.arm(us)
+      await tick
+      expect(process.hrtime.bigint() - before).toBeGreaterThanOrEqual(BigInt(us * 1000))
+    }
+    alarm.arm(60_000_000)
+  } finally {
+    alarm.close()
+  }
+  expect(count).toBe(5)
+})
 
 // Exercise the actual N-API one-shot alarm and transport, including an earlier
 // deadline interrupting a pending long wait. No host jitter threshold in CI.

@@ -3,12 +3,14 @@ import assert from 'node:assert/strict'
 import '../../setup'
 import { getCanDevices, openCanDevice } from '../../../src/main/docan/can'
 import { CAN_TP, CAN_TP_SOCKET } from '../../../src/main/docan/cantp'
+import { startPeriodicCan } from '../../../src/main/docan/txScheduler'
 import {
   CAN_ID_TYPE,
   CAN_ADDR_FORMAT,
   CAN_ADDR_TYPE,
   type CanAddr,
   type CanMessage,
+  getTsUs,
   swapAddr
 } from '../../../src/main/share/can'
 
@@ -86,6 +88,40 @@ for (const canfd of [false, true]) {
       )
       assert(local.every((m) => m.database === 'dbc' + i && m.msgType.canfd === canfd))
     }
+
+    // Hold the JS event loop across multiple deadlines. The mock records the
+    // actual submissions, so the peer must see several pre-update frames too.
+    const [tx, rx] = channels
+    assert(tx.startPeriodSend)
+    const msgType = { idType: CAN_ID_TYPE.EXTENDED, canfd, brs: canfd, remote: false }
+    const id = 0x18daf110
+    const data = Buffer.alloc(canfd ? 12 : 8, 1)
+    const updated = Buffer.alloc(data.length, 2)
+    trace.length = 0
+    const before = getTsUs()
+    tx.resetStartTs?.()
+    const task = startPeriodicCan(tx, { id, dir: 'OUT', data, msgType }, 10000)
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100)
+    task.update(updated)
+    const blockedUs = getTsUs() - before
+    const waitForUpdate = async (channel: typeof tx) => {
+      const deadline = getTsUs() + 1000000
+      while (getTsUs() < deadline) {
+        const frame = await channel.readBase(id, msgType, 1000)
+        if (frame.data.equals(updated)) return
+      }
+      assert.fail('Timed out waiting for updated CAN data')
+    }
+    await Promise.all([waitForUpdate(tx), waitForUpdate(rx)])
+    task.stop()
+    const original = trace.filter((m) => m.id === id && m.data.equals(data))
+    const sent = original.filter((m) => m.dir === 'OUT')
+    assert(sent.length >= 2)
+    assert(original.filter((m) => m.dir === 'IN').length >= 2)
+    assert(sent.every((m) => m.ts! >= 0 && m.database === 'dbc0'))
+    assert(sent[1].ts! <= blockedUs)
+    assert(sent[0].ts! < sent[1].ts!)
+    assert.throws(() => task.update(data), /stopped/)
   } finally {
     sockets.forEach((socket) => socket.close())
     tp.forEach((transport) => transport.close(false))

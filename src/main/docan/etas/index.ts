@@ -15,6 +15,7 @@ import {
 import { waitForStart } from '../../startCancellation'
 import { CanBase, type CanTxOptions } from '../base'
 import ETAS from '../build/Release/etas.node'
+import { NativePeriodChannel } from '../nativePeriod'
 import { boaFramework } from './runtime'
 
 // BOA can also list other vendors' virtual and J2534 devices. Keep the full USB
@@ -94,6 +95,7 @@ const boa: {
     sjw: number
   ): Promise<number>
   getTiming(channel: number): { requested: string; actual?: string; adapted: boolean } | undefined
+  bindPeriods?(channel: number, api: NativePeriodChannel['api']): void
   send(channel: number, id: number, flags: number, data: Buffer): void
   close(channel: number): void
 } = ETAS
@@ -142,7 +144,7 @@ export class ETAS_CAN extends CanBase {
   private channel?: number
   private startTime = getTsUs()
   private timestampOffset?: number
-  private lastErrorTime = new Map<Flag, number>()
+  private lastErrorTime = new Map<Flag | 'periodic', number>()
   private errors = new Map<number, { count: number; last: number }>()
   private actualTiming?: string
 
@@ -227,6 +229,17 @@ export class ETAS_CAN extends CanBase {
         // A stop or timeout during the native search can precede its result.
         if (this.stop.signal.aborted) return boa.close(channel)
         this.channel = channel
+        if (!silent && boa.bindPeriods) {
+          // Use the host submission time even when the JS thread processes
+          // several confirmations together. RX has its own device clock.
+          const periods = new NativePeriodChannel(
+            this,
+            (ts) => ts - this.startTime,
+            (frame) => this.publishPeriodic(frame)
+          )
+          boa.bindPeriods(channel, periods.api)
+          periods.attach()
+        }
         const timing = boa.getTiming(channel)
         if (!timing) return
         this.actualTiming = timing.actual
@@ -317,7 +330,7 @@ export class ETAS_CAN extends CanBase {
       dir: 'OUT',
       data: payload,
       ts,
-      database: extra?.database ?? this.info.database,
+      database: extra?.database,
       name: extra?.name
     })
     return ts
@@ -360,12 +373,28 @@ export class ETAS_CAN extends CanBase {
         brs: !!(flags & Flag.BRS)
       }
       if (flags & Flag.ESI) msgType.esi = true
-      this.publish({ id, msgType, dir: 'IN', data, ts, database: this.info.database })
+      this.publish({ id, msgType, dir: 'IN', data, ts })
+    }
+  }
+
+  private publishPeriodic(frame: CanMessage) {
+    // A queued confirmation can predate resetStartTs() at measurement start.
+    const ts = frame.ts!
+    if (this.stop.signal.aborted || ts < 0) return
+    try {
+      this.publish(frame)
+    } catch (error) {
+      // Keep listener errors inside the callback, as on the JS scheduler.
+      if (ts - (this.lastErrorTime.get('periodic') ?? -Infinity) >= 1_000_000) {
+        this.lastErrorTime.set('periodic', ts)
+        this.log.error(ts, `ETAS periodic CAN 0x${frame.id.toString(16)}: ${error}`)
+      }
     }
   }
 
   private publish(message: CanMessage) {
     message.device = this.info.name
+    message.database ??= this.info.database
     if (message.msgType.remote) {
       // The binding uses buffer length for the requested RTR length.
       message.dlc = message.data.length

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CAN_TP, CAN_TP_SOCKET } from '../../src/main/docan/cantp'
 import { ETAS_CAN } from '../../src/main/docan/etas'
 import * as runtime from '../../src/main/docan/etas/runtime'
+import { startPeriodicCan } from '../../src/main/docan/txScheduler'
 import {
   CAN_ADDR_FORMAT,
   CAN_ADDR_TYPE,
@@ -9,13 +10,15 @@ import {
   CAN_ID_TYPE,
   type CanAddr,
   type CanBaseInfo,
-  type CanMessage
+  type CanMessage,
+  getTsUs
 } from '../../src/main/share/can'
 
 const boa = vi.hoisted(() => ({
   getVersion: vi.fn(),
   enumerate: vi.fn(),
   open: vi.fn(),
+  bindPeriods: vi.fn(),
   getTiming: vi.fn(),
   send: vi.fn(),
   close: vi.fn()
@@ -45,6 +48,20 @@ function adapter(channel = 1, options: Partial<CanBaseInfo> = {}) {
 
 function frame(id: number, data: number[], flags = 0, timestamp = 1_000_000) {
   return { id, data: Buffer.from(data), flags, timestamp }
+}
+
+async function periodicAdapter() {
+  const start = vi.fn(() => 'task')
+  const change = vi.fn()
+  const stop = vi.fn()
+  boa.bindPeriods.mockImplementationOnce((_, api) => {
+    Object.assign(api, { start, change, stop, delayUs: () => 10000 })
+  })
+  const device = adapter()
+  await device.ready
+  const [channel, api] = boa.bindPeriods.mock.calls[0]
+  expect(channel).toBe(1)
+  return { device, api, start, change, stop }
 }
 
 beforeEach(() => {
@@ -194,6 +211,57 @@ describe('ETAS ES582', () => {
     })
     expect(boa.send).toHaveBeenCalledOnce()
     expect(trace).toHaveBeenCalledOnce()
+  })
+
+  it('preserves periodic RTR snapshots and stops the native task before closing BOA', async () => {
+    const { device, api, start, change, stop } = await periodicAdapter()
+    const trace: CanMessage[] = []
+    device.attachCanMessage((msg) => trace.push(msg))
+    const msgType = { ...classic, remote: true, uuid: 'script' }
+    const msg: CanMessage = { id: 1, dir: 'OUT', data: Buffer.alloc(4), msgType, name: 'query' }
+    const task = startPeriodicCan(device, msg, 10000)
+    expect(start).toHaveBeenCalledWith(expect.objectContaining({ remoteFrame: true }), 0.01)
+    task.update(Buffer.alloc(6))
+    expect(change).toHaveBeenCalledWith('task', Buffer.alloc(6))
+    const ts = getTsUs()
+    api.notify('task', null, msg.data, ts)
+    api.notify('task', null, Buffer.alloc(6), ts + 10000)
+    expect(trace[0]).toMatchObject({
+      ...msg,
+      data: Buffer.alloc(0),
+      dlc: 4,
+      device: 'ETAS_1',
+      database: 'dbc-1'
+    })
+    expect(trace[1].dlc).toBe(6)
+    expect(trace[1].ts! - trace[0].ts!).toBe(10000)
+    device.close()
+    expect(stop).toHaveBeenCalledExactlyOnceWith('task')
+    expect(stop).toHaveBeenCalledBefore(boa.close)
+    api.notify('task', null, msg.data, ts + 20000)
+    expect(trace).toHaveLength(2)
+    expect(boa.send).not.toHaveBeenCalled()
+  })
+
+  it('ignores old periodic timestamps and contains listener errors in the native callback', async () => {
+    const { device, api } = await periodicAdapter()
+    const errors = vi.spyOn(device.log, 'error').mockImplementation(() => undefined)
+    device.attachCanMessage(() => {
+      throw new Error('listener failed')
+    })
+    const msg: CanMessage = { id: 1, dir: 'OUT', data: Buffer.of(1), msgType: classic }
+    startPeriodicCan(device, msg, 10000)
+    const old = getTsUs() - 1
+    device.resetStartTs()
+    api.notify('task', null, msg.data, old)
+    expect(errors).not.toHaveBeenCalled()
+    const now = getTsUs()
+    api.notify('task', null, msg.data, now)
+    api.notify('task', null, msg.data, now + 10000)
+    expect(errors).toHaveBeenCalledExactlyOnceWith(
+      expect.any(Number),
+      expect.stringContaining('listener failed')
+    )
   })
 
   it('closes a failed receive callback without throwing into the native receiver', async () => {

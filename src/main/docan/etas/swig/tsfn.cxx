@@ -1,7 +1,10 @@
 #include "adapter.h"
+#include "../../nativePeriod.hpp"
 #include <napi.h>
+#include <uv.h>
 #include <atomic>
 #include <chrono>
+#include <mutex>
 #include <stdexcept>
 #include <thread>
 #include <unordered_map>
@@ -47,10 +50,13 @@ using Dispatch = Napi::TypedThreadSafeFunction<Callbacks, Batch, deliver>;
 struct Receiver;
 // Handles are local to the JS thread, never addresses passed through JS numbers.
 thread_local std::unordered_map<unsigned, std::unique_ptr<Receiver>> receivers;
-thread_local unsigned nextId = 0;
+// Native timer keys must be unique across JS environments.
+std::atomic_uint nextId{0};
 
 struct Receiver {
   std::unique_ptr<Channel> channel;
+  std::mutex txMutex;
+  std::shared_ptr<NativePeriodChannel> periods;
   Dispatch dispatch;
   Callbacks* callbacks;
   std::thread reader;
@@ -61,6 +67,10 @@ struct Receiver {
     auto self = static_cast<Receiver*>(data);
     self->env = nullptr;
     close(self->id);
+  }
+
+  static void cleanupPeriods(void* data) {
+    static_cast<Receiver*>(data)->periods.reset();
   }
 
   Receiver(std::unique_ptr<Channel> opened, Napi::Function onFrames, Napi::Function onError)
@@ -82,11 +92,24 @@ struct Receiver {
   }
 
   ~Receiver() {
-    if (env) napi_remove_env_cleanup_hook(env, cleanup, this);
+    if (env) {
+      if (periods) napi_remove_env_cleanup_hook(env, cleanupPeriods, this);
+      napi_remove_env_cleanup_hook(env, cleanup, this);
+    }
     callbacks->stopped = true;
+    periods.reset(); // Fence all periodic writes before releasing the BOA queues.
     reader.join();
     dispatch.Release();
     // The channel (queues, controller and DLL references) is destroyed last.
+  }
+
+  double transmit(unsigned id, unsigned flags, const void* data, size_t length) {
+    // Single writes and the timer thread share one OCI TX queue. Stamp the
+    // submission on the same clock as process.hrtime(), after acquiring it.
+    std::lock_guard<std::mutex> lock(txMutex);
+    const auto ts = uv_hrtime() / 1000;
+    channel->write(id, flags, data, length);
+    return static_cast<double>(ts);
   }
 
   void receive() {
@@ -115,6 +138,44 @@ struct Receiver {
     }
   }
 };
+
+class PeriodicBus final : public BusABC {
+  Receiver& receiver;
+  NativePeriodChannel::Confirm confirm;
+
+ public:
+  PeriodicBus(Receiver& owner, NativePeriodChannel::Confirm notify)
+      : receiver(owner), confirm(std::move(notify)) {}
+
+  void send(const CanMessage& msg) override {
+    const unsigned flags = (msg.extendId ? Extended : 0) | (msg.remoteFrame ? Remote : 0) |
+                           (msg.canfd ? FD : 0) | (msg.brs ? BRS : 0);
+    const auto ts = receiver.transmit(msg.arbitration_id, flags, msg.data.data(), msg.data.size());
+    // Self-reception is disabled. Only a successful enqueue produces OUT.
+    confirm(msg, ts);
+  }
+};
+
+void bindPeriods(const Napi::CallbackInfo& info) {
+  if (!info[0].IsNumber() || !info[1].IsObject() ||
+      !info[1].As<Napi::Object>().Get("notify").IsFunction())
+    throw Napi::TypeError::New(info.Env(), "Invalid ETAS periodic API");
+  const auto it = receivers.find(info[0].As<Napi::Number>().Uint32Value());
+  if (it == receivers.end()) throw Napi::Error::New(info.Env(), "ETAS channel is closed");
+  auto* owner = it->second.get();
+  if (owner->periods) throw Napi::Error::New(info.Env(), "ETAS periodic API already bound");
+  owner->periods = NativePeriodChannel::bind(
+      info, 1, "ETAS:" + std::to_string(owner->id),
+      [owner](const CanMessage&, NativePeriodChannel::Confirm confirm) {
+        return std::make_unique<PeriodicBus>(*owner, std::move(confirm));
+      });
+  // Environment hooks run in reverse order. Stop the sender before its
+  // notification TSFN is torn down, even on forced worker termination.
+  if (napi_add_env_cleanup_hook(info.Env(), Receiver::cleanupPeriods, owner) != napi_ok) {
+    owner->periods.reset();
+    throw Napi::Error::New(info.Env(), "Could not register ETAS periodic cleanup");
+  }
+}
 
 // Discovery and opening may involve a hardware search. Neither runs on
 // Electron's event loop. JS references are touched only on the JS thread.
@@ -179,7 +240,7 @@ class OpenChannel final : public Discovery {
 void send(unsigned channel, unsigned id, unsigned flags, const void* data, size_t length) {
   auto it = receivers.find(channel);
   if (it == receivers.end()) throw std::runtime_error("ETAS channel is closed");
-  it->second->channel->write(id, flags, data, length);
+  it->second->transmit(id, flags, data, length);
 }
 
 void close(unsigned channel) { receivers.erase(channel); }
@@ -198,6 +259,7 @@ Napi::Value getTiming(const Napi::CallbackInfo& info) {
 } // namespace etas
 
 void RegisterEtasAsync(Napi::Env env, Napi::Object exports) {
+  exports.Set("bindPeriods", Napi::Function::New(env, etas::bindPeriods));
   exports.Set("getTiming", Napi::Function::New(env, etas::getTiming));
   exports.Set("enumerate", Napi::Function::New(env, [](const Napi::CallbackInfo& info) {
     if (!info[0].IsString()) throw Napi::TypeError::New(info.Env(), "Missing ETAS framework path");

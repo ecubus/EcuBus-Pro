@@ -46,13 +46,34 @@ using Clock = std::chrono::steady_clock;
 using Us = std::chrono::microseconds;
 using Time = Clock::time_point;
 
+inline void configureTimerThread() {
+#ifdef _WIN32
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+#endif
+}
+
 // Interruptible one-shot wait. The same monotonic deadline is used for the
 // first tick, rescheduling, and the ISO-TP guard, even after a missed tick.
 class Wake {
 #ifdef _WIN32
     HANDLE changed_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     HANDLE timer_ = CreateWaitableTimerExW(nullptr, nullptr,
-        CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+        CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_MODIFY_STATE | SYNCHRONIZE);
+    Time armedFor_ = (Time::max)();
+
+    // The owner's mutex protects both the deadline and the timer state.
+    // An unrelated control command need not restart an existing countdown.
+    bool arm(Time deadline) {
+        if (deadline == armedFor_) return true;
+        const auto left = deadline - Clock::now();
+        if (left <= Clock::duration::zero()) return false;
+        using Tick = std::chrono::duration<LONGLONG, std::ratio<1, 10000000>>;
+        LARGE_INTEGER due;
+        due.QuadPart = -std::chrono::ceil<Tick>(left).count();
+        if (!SetWaitableTimerEx(timer_, &due, 0, nullptr, nullptr, nullptr, 0)) return false;
+        armedFor_ = deadline;
+        return true;
+    }
 #else
     std::condition_variable changed_;
 #endif
@@ -80,25 +101,34 @@ public:
         changed_.notify_one();
 #endif
     }
+    // The alarm caller already knows the new deadline. On Windows it can
+    // program the timer directly while the worker remains blocked on it.
+    void reschedule([[maybe_unused]] Time deadline) {
+#ifdef _WIN32
+        if (arm(deadline)) return;
+#endif
+        signal();
+    }
     void wait(std::unique_lock<std::mutex>& lock, Time deadline) {
 #ifdef _WIN32
-        lock.unlock();
+        DWORD timeout = INFINITE;
         if (deadline == (Time::max)()) {
-            WaitForSingleObject(changed_, INFINITE);
-        } else {
-            auto left = deadline - Clock::now();
-            if (left > Clock::duration::zero()) {
-                LARGE_INTEGER due;
-                due.QuadPart = -1 - std::chrono::duration_cast<std::chrono::nanoseconds>(left).count() / 100;
-                HANDLE handles[] = {changed_, timer_};
-                if (SetWaitableTimer(timer_, &due, 0, nullptr, nullptr, FALSE)) {
-                    WaitForMultipleObjects(2, handles, FALSE, INFINITE);
-                } else {
-                    WaitForSingleObject(changed_, 1);
-                }
+            if (armedFor_ != (Time::max)()) {
+                CancelWaitableTimer(timer_);
+                armedFor_ = (Time::max)();
             }
+        } else if (!arm(deadline)) {
+            if (deadline <= Clock::now()) return;
+            // Retry after a failed arm, still accepting a new deadline or stop.
+            timeout = 1;
         }
+        // Include the timer even when idle so reschedule() needs no wakeup
+        // just to arm it. Always recheck the latest deadline under the lock.
+        HANDLE handles[] = {changed_, timer_};
+        lock.unlock();
+        const auto result = WaitForMultipleObjects(2, handles, FALSE, timeout);
         lock.lock();
+        if (result == WAIT_OBJECT_0 + 1) armedFor_ = (Time::max)();
 #else
         if (deadline == (Time::max)()) changed_.wait(lock);
         else changed_.wait_until(lock, deadline);
@@ -136,9 +166,7 @@ class Channel {
     // All queue mutations and bus access run here. A control command completes
     // synchronously, so stop() is a fence before the driver can free its handle.
     void run() {
-#ifdef _WIN32
-        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
-#endif
+        configureTimerThread();
         std::unique_lock<std::mutex> lock(mutex_);
         while (!closing_) {
             if (!commands_.empty()) {
@@ -307,10 +335,11 @@ public:
     uint64_t missed() const { return entry_.skipped; }
 private:
     void send() noexcept {
-        if (!enabled_) return;
         try {
             {
                 std::lock_guard<std::mutex> lock(dataLock_);
+                // start() can still be publishing the handle at the first tick.
+                if (!enabled_) return;
                 snapshot_ = message_;
             }
             bus_->send(snapshot_);

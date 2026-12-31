@@ -12,6 +12,7 @@ class CanAlarm : public Napi::ObjectWrap<CanAlarm> {
     std::thread thread_;
 
     void run() {
+        can_timer::configureTimerThread();
         std::unique_lock<std::mutex> lock(mutex_);
         while (!closed_) {
             if (due_ > can_timer::Clock::now()) {
@@ -35,8 +36,9 @@ class CanAlarm : public Napi::ObjectWrap<CanAlarm> {
     void arm(const Napi::CallbackInfo& info) {
         auto delay = info[0].As<Napi::Number>().Int64Value();
         std::lock_guard<std::mutex> lock(mutex_);
+        if (closed_) return;
         due_ = can_timer::Clock::now() + can_timer::Us(delay);
-        wake_.signal();
+        wake_.reschedule(due_);
     }
     void close(const Napi::CallbackInfo&) { stop(); }
 public:

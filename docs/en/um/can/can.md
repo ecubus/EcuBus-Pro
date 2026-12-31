@@ -27,8 +27,15 @@ EcuBus-Pro and the standalone CLI for Windows x64 include the BOA runtime for ES
 1. Before connecting the adapter, install the ES582 USB driver from the supplied media or [ETAS HSP](https://www.etas.com/en/downloads/software-downloads-overview/hsp-hardware-service-pack/).
 2. Connect the adapter, open **Hardware → ETAS → CAN**, then choose the device serial number and CAN 1 or CAN 2. Add a second entry to use both channels. The project saves the BOA channel URI.
 3. Set the arbitration bit rate and sample point. Enable CAN FD to configure the data phase. Each channel can use its own DBC. Silent mode disables transmission, including diagnostic requests.
+4. For classic CAN, set the synchronization jump width (SJW) in time quanta. The default is 1 and the adapter requests 10 quanta per bit. Click **Save Device** for each channel before starting measurement.
 
-If no channels appear, check that Windows Device Manager recognizes the adapter and refresh the list. To use an existing BOA installation, set `ECUBUS_BOA_DIR` to the absolute path of its trusted x64 framework folder before launch, such as `C:\Program Files\ETAS\BOA_V2\Bin\x64\Dll\Framework`. Unset the variable to restore the bundled runtime.
+At startup the system log shows each channel's requested nominal timing and the values read back from BOA (`actual`). If readback fails, the log shows `unavailable`. The `samples` field indicates samples per bit, independently of the synchronization edge. In Trace, `0x10 (CRC)` indicates a CRC error reported by the controller. Trace shows at most one entry per error type per second and counts all reports. When measurement stops, the system log summarizes received frames, queued transmissions and errors for each affected channel.
+
+If no ES582 channels appear, check that Windows Device Manager recognizes the adapter and refresh the list. The desktop app calls BOA directly in the main process. A native driver crash can terminate the app. The bundled BOA 2.51 includes its matching runtime. If the app reports an outdated runtime, update the [Microsoft Visual C++ x64 Redistributable](https://aka.ms/vc14/vc_redist.x64.exe) and restart the app.
+
+**ETAS virtual channels** require a local ETAS provider. Start the simulation or configure VirtualOCD, then refresh **ETAS → CAN → Device**. The desktop app checks standard x64 BOA installation folders and lists the simulation and VLoopBack CAN channels that BOA reports. The provider must support OCI CAN 1.4. CAN FD availability depends on the provider.
+
+Each process uses one BOA installation. When the desktop app detects an installed virtual device provider, it uses that installation for all ETAS channels. Otherwise it uses the bundled runtime. To use ES582 and virtual channels simultaneously, choose a BOA installation that provides both. For a custom BOA installation or virtual channels in the CLI, set `ECUBUS_BOA_DIR` to the absolute path of a trusted x64 framework folder before launch, such as `C:\Program Files\ETAS\BOA_V2\Bin\x64\Dll\Framework`. Unset the variable and restart the app to restore the defaults.
 
 Trace shows outgoing frames when BOA accepts them into the transmit queue. Check reception on a second node to verify physical transmission. Incoming timestamps use the controller clock relative to the project.
 

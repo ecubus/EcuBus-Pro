@@ -27,8 +27,15 @@ Windows x64 版 EcuBus-Pro 和独立 CLI 已内置 ES582 所需的 BOA 运行库
 1. 在接入设备前，使用随设备提供的安装程序或 [ETAS HSP](https://www.etas.com/en/downloads/software-downloads-overview/hsp-hardware-service-pack/) 安装 ES582 USB 驱动。
 2. 连接设备，打开**硬件 → ETAS → CAN**，按设备序列号选择 CAN 1 或 CAN 2。如需同时使用两路，请分别添加。工程会保存每路的 BOA 通道标识。
 3. 设置仲裁段比特率和采样点。启用 CAN FD 后可配置数据段。两个通道可以分别绑定 DBC。静默模式下无法发送报文或诊断请求。
+4. 经典 CAN 可设置同步跳转宽度（SJW），单位为时间量子。默认值为 1，每位请求 10 个时间量子。每路修改后点击 **Save Device** 保存设备，再启动测量。
 
-如果没有发现通道，请确认 Windows 设备管理器能识别设备，再刷新列表。若要改用已安装的 BOA，请在启动前将 `ECUBUS_BOA_DIR` 设为受信任的 x64 框架目录的绝对路径，如 `C:\Program Files\ETAS\BOA_V2\Bin\x64\Dll\Framework`。清除此环境变量即可恢复内置版本。
+启动时，系统日志为每路记录请求的仲裁段位时序（`requested`）和 BOA 回读值（`actual`）。`unavailable` 表示驱动没有提供回读值。`samples` 是每位采样次数，与同步边沿不同。Trace 中的 `0x10 (CRC)` 表示控制器检测到 CRC 校验错误。每类错误每秒最多显示一次，计数包含未逐条显示的错误。停止时，系统日志会汇总出错通道的接收帧、发送入队帧和各类错误。
+
+如果没有发现 ES582 通道，请确认 Windows 设备管理器能识别设备，再刷新列表。桌面版在主进程内直接调用 BOA，原生驱动崩溃可能导致应用退出。内置 BOA 2.51 随附匹配的运行库。若提示运行库过旧，请更新 [Microsoft Visual C++ x64 运行库](https://aka.ms/vc14/vc_redist.x64.exe) 并重启软件。
+
+**ETAS 虚拟通道**需要本机的 ETAS 虚拟设备提供程序。启动仿真或配置 VirtualOCD 后，在 **ETAS → CAN → Device** 中刷新。桌面版会在标准安装目录查找 x64 BOA，列出 BOA 实际返回的仿真和 VLoopBack 通道。虚拟通道需要支持 OCI CAN 1.4，能否启用 CAN FD 取决于提供程序。
+
+同一进程使用一套 BOA。桌面版检测到本机安装的虚拟设备提供程序时，会优先用该安装枚举并打开所有 ETAS 通道。否则使用内置版本。若同时使用 ES582 和虚拟通道，请确认所选 BOA 同时支持这两种设备。若 BOA 安装在其他位置，或需要在 CLI 中使用虚拟通道，请在启动前将 `ECUBUS_BOA_DIR` 设为受信任的 x64 框架目录的绝对路径，如 `C:\Program Files\ETAS\BOA_V2\Bin\x64\Dll\Framework`。清除此环境变量并重启软件即可恢复默认行为。
 
 BOA 将报文放入发送队列后，Trace 就会记录发送帧。请在另一节点检查收帧情况，确认报文已上总线。接收时间戳使用控制器时钟，并换算为相对工程启动的时间。
 

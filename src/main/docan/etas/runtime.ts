@@ -7,7 +7,17 @@ import csi from '../../../../resources/lib/etas/Framework/dll-csiBind.dll?asset&
 // Discovery alone does not exercise the receive queue. Keep OSM and its
 // dependencies alongside the device plugin for OCI_ReadCANDataEx.
 const runtimeDirs = {
-  Framework: ['dll-csiBind.dll', 'dll-ocdProxy.dll', 'dll-logging.dll', 'dll-boaUtils.dll'],
+  // BOA 2.51 was built with MSVC 14.44. Resolve its C++ runtime next to
+  // csiBind before an older system MSVCP140 can be used by the receive DLL.
+  Framework: [
+    'dll-csiBind.dll',
+    'dll-ocdProxy.dll',
+    'dll-logging.dll',
+    'dll-boaUtils.dll',
+    'msvcp140.dll',
+    'vcruntime140.dll',
+    'vcruntime140_1.dll'
+  ],
   OCDs: ['ES582_1_OCD_CAN.dll', 'dll-OSM.dll', 'dll-quickFilter.dll']
 }
 const runtimeFiles = Object.entries(runtimeDirs).flatMap(([dir, names]) =>
@@ -58,5 +68,28 @@ export function boaFramework(): string {
     return override
   }
   if ('pkg' in process) return (cliFramework ??= unpackCliRuntime())
+  // CSI can remain loaded after destroying its discovery tree. Select the
+  // provider before the first scan and use the same one for all channels.
+  if (process.type === 'browser') return installedVirtualFramework() ?? path.dirname(csi)
   return path.dirname(csi)
+}
+
+// VirtualOCD and the simulation service belong to the local ETAS installation.
+// Never search a project directory or put an installed DLL on the global PATH.
+export function installedVirtualFramework(): string | undefined {
+  if (process.platform !== 'win32' || process.env.ECUBUS_BOA_DIR) return
+  for (const root of [process.env.ProgramFiles, process.env['ProgramFiles(x86)']]) {
+    if (!root || !path.isAbsolute(root)) continue
+    const dll = path.join(root, 'ETAS', 'BOA_V2', 'Bin', 'x64', 'Dll')
+    const framework = path.join(dll, 'Framework')
+    if (
+      fs.existsSync(path.join(framework, 'dll-csiBind.dll')) &&
+      fs.existsSync(path.join(framework, 'dll-ocdProxy.dll')) &&
+      ['VirtualOcd.dll', 'dll-csiEss2Simulations.dll'].some((name) =>
+        fs.existsSync(path.join(dll, 'OCDs', name))
+      )
+    )
+      return framework
+  }
+  return undefined
 }

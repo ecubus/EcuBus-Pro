@@ -19,6 +19,12 @@ struct Settings {
   unsigned samplePoint, dataSamplePoint; // per mille
   bool silent;
   std::string framework;
+  unsigned sjw = 1;
+};
+
+struct Timing {
+  std::string requested, actual;
+  bool adapted = false;
 };
 
 enum FrameFlags : unsigned {
@@ -30,6 +36,7 @@ struct Frame {
   unsigned id, flags;
   double timestamp; // device microseconds
   std::vector<uint8_t> data;
+  unsigned errorFrameId = 0xffffffffu; // OCI's sentinel, CAN ID 0 is valid
 };
 
 std::vector<std::string> enumerate(const std::string& framework);
@@ -40,6 +47,7 @@ class Channel {
   ~Channel();
   void write(unsigned id, unsigned flags, const void* data, size_t length);
   void read(std::vector<Frame>& frames);
+  const Timing& timing() const;
 
  private:
   struct Impl;

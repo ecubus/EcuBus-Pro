@@ -318,6 +318,19 @@
             />
           </template>
         </el-table-column>
+        <el-table-column v-if="!data.canfd" label="SJW" width="100">
+          <template #default="{ row }">
+            <el-input-number
+              v-model="row.sjw"
+              :value-on-clear="1"
+              :min="1"
+              :max="etasMaxSjw(samplePoint(row))"
+              :precision="0"
+              controls-position="right"
+              style="width: 100%"
+            />
+          </template>
+        </el-table-column>
       </el-table>
       <vxe-grid v-else v-bind="gridOptions" style="width: 100%">
         <template #edit_freq="{ row }"
@@ -422,7 +435,8 @@ import {
   onUnmounted,
   ref,
   toRef,
-  watch
+  watch,
+  watchEffect
 } from 'vue'
 import { v4 } from 'uuid'
 import {
@@ -431,6 +445,7 @@ import {
   CanDevice,
   CanBitrate,
   bitrateMismatch,
+  etasMaxSjw,
   isValidBitrateHz,
   nominalBitrateHz,
   planNominalUpdate,
@@ -493,6 +508,12 @@ const tableList = computed(() => {
 function samplePoint(row: CanBitrate) {
   return Math.round((100 * (row.timeSeg1 + 1)) / (row.timeSeg1 + row.timeSeg2 + 1))
 }
+
+watchEffect(() => {
+  if (props.vendor !== 'etas' || data.value.canfd) return
+  const row = data.value.bitrate
+  row.sjw = Math.max(1, Math.min(row.sjw ?? 1, etasMaxSjw(samplePoint(row))))
+})
 
 function setSamplePoint(row: CanBitrate, percent?: number) {
   if (percent == null) return

@@ -6,8 +6,10 @@
 #include <array>
 #include <cstring>
 #include <filesystem>
+#include <mutex>
 #include <sstream>
 #include <stdexcept>
+#include <utility>
 
 namespace etas {
 using namespace boa;
@@ -40,10 +42,14 @@ class Library {
   Library& operator=(const Library&) = delete;
   ~Library() { FreeLibrary(module); }
 
+  template<class Function> Function find(const char* name) const {
+    return reinterpret_cast<Function>(GetProcAddress(module, name));
+  }
+
   template<class Function> Function resolve(const char* name) const {
-    auto p = GetProcAddress(module, name);
+    auto p = find<Function>(name);
     if (!p) throw std::runtime_error(std::string("Incompatible BOA x64: missing ") + name);
-    return reinterpret_cast<Function>(p);
+    return p;
   }
 };
 
@@ -54,6 +60,56 @@ void check(BOA_ResultCode code, const char* operation) {
   throw std::runtime_error(message.str());
 }
 
+std::pair<DWORD, DWORD> fileVersion(const fs::path& file) {
+  DWORD ignored;
+  auto size = GetFileVersionInfoSizeW(file.c_str(), &ignored);
+  std::vector<uint8_t> bytes(size);
+  VS_FIXEDFILEINFO* info = nullptr;
+  UINT length = 0;
+  if (!size || !GetFileVersionInfoW(file.c_str(), 0, size, bytes.data()) ||
+      !VerQueryValueW(bytes.data(), L"\\", reinterpret_cast<void**>(&info), &length) ||
+      length < sizeof(VS_FIXEDFILEINFO)) return {};
+  return {info->dwFileVersionMS, info->dwFileVersionLS};
+}
+
+// An already loaded MSVCP140 can take precedence over the local redist.
+// BOA 2.51's OSM uses the new std::mutex layout and faults in old _Mtx_lock.
+// Match Library's search order before running any of the vendor DLL initializers.
+fs::path checkedCsi(const fs::path& dir) {
+  const auto csi = dir / csiName;
+  constexpr wchar_t name[] = L"msvcp140.dll";
+  auto runtime = dir / name;
+  if (auto loaded = GetModuleHandleW(name)) {
+    std::vector<wchar_t> filename(32768);
+    auto length = GetModuleFileNameW(loaded, filename.data(), static_cast<DWORD>(filename.size()));
+    if (length && length < filename.size()) runtime = filename.data();
+  } else if (GetFileAttributesW(runtime.c_str()) == INVALID_FILE_ATTRIBUTES) {
+    wchar_t system[MAX_PATH];
+    auto length = GetSystemDirectoryW(system, MAX_PATH);
+    if (length && length < MAX_PATH) runtime = fs::path(system) / name;
+  }
+  auto version = fileVersion(runtime).first;
+  if (version && version < MAKELONG(44, 14) && fileVersion(csi).first >= MAKELONG(51, 2)) {
+    throw std::runtime_error(
+        "ETAS BOA requires Microsoft Visual C++ x64 Redistributable 14.44 or newer. Update and restart.");
+  }
+  return csi;
+}
+
+// The proxy imports csiBind by basename. Do not bind it to a different
+// installation while another channel or asynchronous scan still owns it.
+Library loadCsi(const fs::path& dir) {
+  static std::mutex loading;
+  const std::lock_guard<std::mutex> lock(loading);
+  const auto csi = checkedCsi(dir);
+  if (GetModuleHandleW(csiName) && !GetModuleHandleW(csi.c_str())) {
+    throw std::runtime_error(
+        "Cannot use two ETAS BOA installations at once. Set ECUBUS_BOA_DIR to a single "
+        "x64 Framework supporting all selected channels.");
+  }
+  return Library(csi);
+}
+
 // Keep the tree and its library alive until the last controller created from it
 // is destroyed. Each LoadLibraryEx owns a separate reference, even on CAN 2.
 struct Tree {
@@ -61,7 +117,7 @@ struct Tree {
   CSI_DestroyProtocolTreeFn destroy = csi.resolve<CSI_DestroyProtocolTreeFn>("CSI_DestroyProtocolTree");
   CSI_Tree* root = nullptr;
 
-  explicit Tree(const fs::path& dir) : csi(dir / csiName) {
+  explicit Tree(const fs::path& dir) : csi(loadCsi(dir)) {
     auto create = csi.resolve<CSI_CreateProtocolTreeFn>("CSI_CreateProtocolTree");
     auto result = create("", {CSI_NODE_MIN, CSI_NODE_MAX}, &root);
     if (result != OCI_ERR_HW_NOT_PRESENT) check(result, "CSI_CreateProtocolTree");
@@ -87,7 +143,7 @@ OCI_CANConfiguration configuration(const Settings& settings) {
   cfg.samplePoint = (settings.samplePoint + 5) / 10;
   cfg.samplesPerBit = OCI_CAN_THREE_SAMPLES_PER_BIT;
   cfg.BTL_Cycles = 10;
-  cfg.SJW = 1;
+  cfg.SJW = settings.dataBitrate ? 1 : settings.sjw;
   cfg.syncEdge = OCI_CAN_SINGLE_SYNC_EDGE;
   cfg.physicalMedia = OCI_CAN_MEDIA_HIGH_SPEED;
   cfg.selfReceptionMode = OCI_SELF_RECEPTION_OFF;
@@ -105,6 +161,16 @@ OCI_CANConfiguration configuration(const Settings& settings) {
   }
   return cfg;
 }
+
+std::string nominalTiming(const OCI_CANConfiguration& cfg) {
+  std::ostringstream text;
+  text << cfg.baudrate << " bit/s SP=" << cfg.samplePoint << "% BTL=" << cfg.BTL_Cycles
+       << " SJW=" << cfg.SJW << " samples=";
+  if (cfg.samplesPerBit == OCI_CAN_ONE_SAMPLE_PER_BIT) text << 1;
+  else if (cfg.samplesPerBit == OCI_CAN_THREE_SAMPLES_PER_BIT) text << 3;
+  else text << '?';
+  return text.str();
+}
 } // namespace
 
 std::string getVersion(const std::string& framework) {
@@ -115,18 +181,10 @@ std::string getVersion(const std::string& framework) {
   if (GetFileAttributesW(file.c_str()) == INVALID_FILE_ATTRIBUTES ||
       GetFileAttributesW((dir / csiName).c_str()) == INVALID_FILE_ATTRIBUTES)
     return "Not installed";
-  DWORD ignored;
-  auto size = GetFileVersionInfoSizeW(file.c_str(), &ignored);
-  std::vector<uint8_t> bytes(size);
-  VS_FIXEDFILEINFO* info = nullptr;
-  UINT length = 0;
-  if (!size || !GetFileVersionInfoW(file.c_str(), 0, size, bytes.data()) ||
-      !VerQueryValueW(bytes.data(), L"\\", reinterpret_cast<void**>(&info), &length) ||
-      length < sizeof(VS_FIXEDFILEINFO)) return "BOA x64";
-  return std::to_string(HIWORD(info->dwFileVersionMS)) + "." +
-         std::to_string(LOWORD(info->dwFileVersionMS)) + "." +
-         std::to_string(HIWORD(info->dwFileVersionLS)) + "." +
-         std::to_string(LOWORD(info->dwFileVersionLS));
+  const auto [high, low] = fileVersion(file);
+  if (!high) return "BOA x64";
+  return std::to_string(HIWORD(high)) + "." + std::to_string(LOWORD(high)) + "." +
+         std::to_string(HIWORD(low)) + "." + std::to_string(LOWORD(low));
 }
 
 std::vector<std::string> enumerate(const std::string& framework) {
@@ -144,6 +202,7 @@ struct Channel::Impl {
   OCI_QueueHandle rx = OCI_NO_HANDLE, tx = OCI_NO_HANDLE;
   bool running = false, fd = false, silent = false;
   uint32_t frequency = 0;
+  Timing timing;
 
   // Resolve teardown functions before obtaining any handles. A partially
   // installed runtime must not leave resources behind or throw in a destructor.
@@ -195,11 +254,19 @@ Channel::Channel(const Settings& settings)
   check(create(settings.uri.c_str(), &version, s.tree.root, &s.controller),
         "OCI_CreateCANControllerNoSearch");
   auto cfg = configuration(settings);
+  s.timing.requested = nominalTiming(cfg);
   OCI_CANControllerProperties props{OCI_CONTROLLER_MODE_RUNNING};
   auto open = s.oci.resolve<OCI_OpenCANControllerFn>("OCI_OpenCANController");
   auto result = open(s.controller, &cfg, &props);
   if (result != OCI_WARN_PARAM_ADAPTED) check(result, "OCI_OpenCANController (check channel availability and timing)");
   s.running = true;
+  // A shared controller or the hardware may adapt the request. Read once
+  // before starting the receiver. Older providers may not offer readback.
+  s.timing.adapted = result == OCI_WARN_PARAM_ADAPTED;
+  if (auto get = s.oci.find<OCI_GetCANConfigurationFn>("OCI_GetCANConfiguration")) {
+    OCI_CANConfiguration actual{};
+    if (get(s.controller, &actual) == OCI_SUCCESS) s.timing.actual = nominalTiming(actual);
+  }
   s.fd = settings.dataBitrate != 0;
   s.silent = settings.silent;
 
@@ -229,6 +296,8 @@ Channel::Channel(const Settings& settings)
 }
 
 Channel::~Channel() = default;
+
+const Timing& Channel::timing() const { return impl->timing; }
 
 void Channel::write(unsigned id, unsigned flags, const void* data, size_t length) {
   const bool fd = flags & FD;
@@ -270,10 +339,10 @@ void Channel::read(std::vector<Frame>& frames) {
   std::array<OCI_CANMessageEx, limit> messages{};
   std::array<OCI_CANMessageEx*, limit> pointers;
   for (size_t i = 0; i < limit; ++i) pointers[i] = &messages[i];
-  uint32_t count = 0;
+  uint32_t count = 0, remaining = 0;
   // Finite waits let close() stop the receiver even on an idle bus.
   const OCI_Time wait = std::max(1u, impl->frequency / 1000);
-  check(impl->read(impl->rx, wait, pointers.data(), limit, &count, nullptr), "OCI_ReadCANDataEx");
+  check(impl->read(impl->rx, wait, pointers.data(), limit, &count, &remaining), "OCI_ReadCANDataEx");
   if (count > limit) throw std::runtime_error("Invalid BOA receive count");
   if (!count) return;
   frames.reserve(count);
@@ -288,7 +357,10 @@ void Channel::read(std::vector<Frame>& frames) {
     frames.push_back({src.frameID, flags, micros(src.timeStamp), {src.data, src.data + length}});
   };
   for (uint32_t i = 0; i < count; ++i) {
-    const auto& msg = *pointers[i];
+    // OCI fills caller-owned slots. Never dereference a replacement pointer
+    // returned by a faulty driver, even when it reports a successful read.
+    if (pointers[i] != &messages[i]) throw std::runtime_error("Invalid BOA receive buffer");
+    const auto& msg = messages[i];
     const auto& data = msg.data;
     switch (msg.type) {
       case OCI_CAN_RX_MESSAGE:
@@ -299,9 +371,11 @@ void Channel::read(std::vector<Frame>& frames) {
       case OCI_CANFDRX_MESSAGE:
         receive(data.canFDRxMessage, data.canFDRxMessage.size, FD);
         break;
-      case OCI_CAN_ERROR_FRAME:
-        frames.push_back({data.errorFrameMessage.type, ErrorFrame, micros(data.errorFrameMessage.timeStamp), {}});
+      case OCI_CAN_ERROR_FRAME: {
+        const auto& error = data.errorFrameMessage;
+        frames.push_back({error.type, ErrorFrame, micros(error.timeStamp), {}, error.frameID});
         break;
+      }
       case OCI_CAN_BUS_EVENT: {
         const auto& event = data.canEventMessage;
         const auto flag = (event.eventCode & OCI_CAN_STATE_BUSOFF) ? BusOff : BusEvent;

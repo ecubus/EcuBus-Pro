@@ -33,6 +33,7 @@ API CSI_DestroyProtocolTree(CSI_Tree* tree) {
 // and a TX handle (21,22). Tests exchange one frame at a time.
 struct Port {
     bool created, open, fd, rx, tx, filter, busEvents, errorFrames, queueEvents;
+    OCI_CANConfiguration config;
     OCI_CANMessageEx pending;
 };
 static Port ports[3]{};
@@ -53,7 +54,9 @@ API OCI_CreateCANControllerNoSearch(const char* uri, const BOA_Version* v, CSI_T
 
 API OCI_OpenCANController(OCI_ControllerHandle id, OCI_CANConfiguration* cfg,
                           OCI_CANControllerProperties* props) {
-    if (cfg->baudrate != 500000 || cfg->samplePoint != 80 ||
+    bool classic1M = !cfg->canFDEnabled && cfg->baudrate == 1000000 && cfg->samplePoint == 70;
+    if ((!classic1M && (cfg->baudrate != 500000 || cfg->samplePoint != 80)) ||
+        cfg->BTL_Cycles != 10 || cfg->SJW != (classic1M ? 2u : 1u) ||
         props->mode != OCI_CONTROLLER_MODE_RUNNING || !ports[id].created) return invalid;
     const auto& fd = cfg->canFDConfig;
     if (cfg->canFDEnabled && (fd.dataBitRate != 2000000 || fd.dataSamplePoint != 75 ||
@@ -62,6 +65,19 @@ API OCI_OpenCANController(OCI_ControllerHandle id, OCI_CANConfiguration* cfg,
         return invalid;
     ports[id].open = true;
     ports[id].fd = cfg->canFDEnabled != 0;
+    ports[id].config = *cfg;
+    if (classic1M) {
+        ports[id].config.samplesPerBit = OCI_CAN_ONE_SAMPLE_PER_BIT;
+        return OCI_WARN_PARAM_ADAPTED;
+    }
+    return OCI_SUCCESS;
+}
+
+API OCI_GetCANConfiguration(OCI_ControllerHandle id, OCI_CANConfiguration* cfg) {
+    if (!ports[id].open) return invalid;
+    if (ports[id].config.busParticipationMode == OCI_BUSMODE_PASSIVE)
+        return OCI_ERR_NOT_IMPLEMENTED;
+    *cfg = ports[id].config;
     return OCI_SUCCESS;
 }
 
@@ -84,7 +100,7 @@ API OCI_GetTimerCapabilities(OCI_ControllerHandle, OCI_TimerCapabilities* timer)
 
 API OCI_GetCANControllerCapabilities(OCI_ControllerHandle, OCI_CANControllerCapabilities* caps) {
     caps->busEvents = OCI_CAN_STATE_ACTIVE | OCI_CAN_STATE_BUSOFF;
-    caps->errorFrames = 4; // ACK
+    caps->errorFrames = 4 | 16; // ACK, CRC
     return OCI_SUCCESS;
 }
 
@@ -130,7 +146,7 @@ API OCI_AddCANBusEventFilter(OCI_QueueHandle queue, OCI_CANEventFilter* filter, 
 }
 
 API OCI_AddCANErrorFrameFilter(OCI_QueueHandle queue, OCI_CANErrorFrameFilter* filter, uint32_t count) {
-    if (count != 1 || filter->destination != 1 || filter->errorFrame != 4) return invalid;
+    if (count != 1 || filter->destination != 1 || filter->errorFrame != (4 | 16)) return invalid;
     ports[queue - 10].errorFrames = true;
     return OCI_SUCCESS;
 }
@@ -182,7 +198,9 @@ API OCI_WriteCANDataEx(OCI_QueueHandle queue, OCI_Time, OCI_CANMessageEx** messa
                 out.data.queueEventMessage = {stamp, 0, OCI_QUEUE_OVERFLOW, 1};
             } else if (tx.frameID == 0x702 && dst.errorFrames) {
                 out.type = OCI_CAN_ERROR_FRAME;
-                out.data.errorFrameMessage = {stamp, 0, 0, 0, 0, 0, 4, 1};
+                // Vary the error with the test channel configuration.
+                const bool crc = dst.config.baudrate == 1000000;
+                out.data.errorFrameMessage = {stamp, 0, crc ? 0u : 0xffffffffu, 0, 0, 0, crc ? 16u : 4u, 1};
             }
         }
     } else if (msg.type == OCI_CANFDTX_MESSAGE) {
@@ -200,14 +218,18 @@ API OCI_WriteCANDataEx(OCI_QueueHandle queue, OCI_Time, OCI_CANMessageEx** messa
 
 API OCI_ReadCANDataEx(OCI_QueueHandle queue, OCI_Time, OCI_CANMessageEx** messages,
                       uint32_t capacity, uint32_t* count, uint32_t* remaining) {
-    if ((queue != 11 && queue != 12) || !capacity) return invalid;
+    if ((queue != 11 && queue != 12) || !capacity || !remaining) return invalid;
     std::unique_lock<std::mutex> guard(lock);
     auto& slot = ports[queue - 10].pending;
     ready.wait_for(guard, std::chrono::milliseconds(5), [&] { return slot.type != 0; });
     *count = slot.type ? 1 : 0;
-    if (remaining) *remaining = 0;
+    *remaining = 0;
     if (*count) {
-        *messages[0] = slot;
+        if (slot.type == OCI_CAN_RX_MESSAGE && !slot.data.rxMessage.dlc &&
+            slot.data.rxMessage.frameID == 0x705)
+            messages[0] = nullptr;
+        else
+            *messages[0] = slot;
         slot = {};
     }
     return OCI_SUCCESS;

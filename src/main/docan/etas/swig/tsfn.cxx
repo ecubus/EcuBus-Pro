@@ -34,6 +34,7 @@ void deliver(Napi::Env env, Napi::Function onFrames, Callbacks* callbacks, Batch
     obj.Set("id", frame.id);
     obj.Set("flags", frame.flags);
     obj.Set("timestamp", frame.timestamp);
+    if (frame.errorFrameId != 0xffffffffu) obj.Set("errorFrameId", frame.errorFrameId);
     obj.Set("data", frame.data.empty()
         ? Napi::Buffer<uint8_t>::New(env, 0)
         : Napi::Buffer<uint8_t>::Copy(env, frame.data.data(), frame.data.size()));
@@ -151,7 +152,8 @@ class OpenChannel final : public Discovery {
         settings{info[0].As<Napi::String>().Utf8Value(), info[1].As<Napi::Number>().Uint32Value(),
                  info[2].As<Napi::Number>().Uint32Value(), info[3].As<Napi::Number>().Uint32Value(),
                  info[4].As<Napi::Number>().Uint32Value(), info[5].As<Napi::Boolean>().Value(),
-                 info[8].As<Napi::String>().Utf8Value()},
+                 info[8].As<Napi::String>().Utf8Value(),
+                 info.Length() == 10 ? info[9].As<Napi::Number>().Uint32Value() : 1u},
         onFrames(Napi::Persistent(info[6].As<Napi::Function>())),
         onError(Napi::Persistent(info[7].As<Napi::Function>())) {}
 
@@ -181,16 +183,30 @@ void send(unsigned channel, unsigned id, unsigned flags, const void* data, size_
 }
 
 void close(unsigned channel) { receivers.erase(channel); }
+
+Napi::Value getTiming(const Napi::CallbackInfo& info) {
+  if (!info[0].IsNumber()) throw Napi::TypeError::New(info.Env(), "Missing ETAS channel");
+  const auto it = receivers.find(info[0].As<Napi::Number>().Uint32Value());
+  if (it == receivers.end()) return info.Env().Undefined();
+  const auto& timing = it->second->channel->timing();
+  auto result = Napi::Object::New(info.Env());
+  result.Set("requested", timing.requested);
+  result.Set("adapted", timing.adapted);
+  if (!timing.actual.empty()) result.Set("actual", timing.actual);
+  return result;
+}
 } // namespace etas
 
 void RegisterEtasAsync(Napi::Env env, Napi::Object exports) {
+  exports.Set("getTiming", Napi::Function::New(env, etas::getTiming));
   exports.Set("enumerate", Napi::Function::New(env, [](const Napi::CallbackInfo& info) {
     if (!info[0].IsString()) throw Napi::TypeError::New(info.Env(), "Missing ETAS framework path");
     return (new etas::Discovery(info.Env(), info[0].As<Napi::String>().Utf8Value()))->start();
   }));
   exports.Set("open", Napi::Function::New(env, [](const Napi::CallbackInfo& info) {
-    if (info.Length() != 9 || !info[0].IsString() || !info[1].IsNumber() ||
+    if ((info.Length() != 9 && info.Length() != 10) || !info[0].IsString() || !info[1].IsNumber() ||
         !info[2].IsNumber() || !info[3].IsNumber() || !info[4].IsNumber() ||
+        (info.Length() == 10 && !info[9].IsNumber()) ||
         !info[5].IsBoolean() || !info[6].IsFunction() || !info[7].IsFunction() || !info[8].IsString())
       throw Napi::TypeError::New(info.Env(), "Invalid ETAS open arguments");
     return (new etas::OpenChannel(info))->start();

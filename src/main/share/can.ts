@@ -13,6 +13,11 @@ export interface CanBitrate {
   zlgSpec?: string
 }
 
+/** ETAS classic CAN uses 10 quanta per bit, including one sync quantum before TSEG1. */
+export function etasMaxSjw(percent: number) {
+  return Math.max(1, Math.min(4, Math.floor(percent / 10) - 1, Math.floor((100 - percent) / 10)))
+}
+
 /**
  * Bit rate shown in the device table:
  * clock / (prescaler * (tseg1 + tseg2 + 1)).

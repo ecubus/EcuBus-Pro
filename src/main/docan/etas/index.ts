@@ -9,6 +9,7 @@ import {
   CanError,
   CanMessage,
   CanMsgType,
+  etasMaxSjw,
   getTsUs
 } from '../../share/can'
 import { waitForStart } from '../../startCancellation'
@@ -19,6 +20,22 @@ import { boaFramework } from './runtime'
 // BOA can also list other vendors' virtual and J2534 devices. Keep the full USB
 // URI as the project handle so unplugging another adapter cannot change it.
 const ES582_CHANNEL = /^ETAS:\/\/USB\/(ES582(?:\.[12])?):([^/]+)\/CAN:([12])$/i
+// VirtualOCD can present loopback ports under USB or ETH. The simulation
+// service uses a separate SIM subtree. Keep the full path as the identity.
+function virtualLabel(handle: string) {
+  const match = /^ETAS:\/\/([^/]+(?:\/[^/]+)*)\/CAN:([1-9]\d*)$/i.exec(handle)
+  if (!match) return
+  const [, device, channel] = match
+  const root = device.split('/')[0]
+  if (/^VIRTUAL:VXL$/i.test(root)) return // Vector XL has its own vendor entry.
+  if (
+    /^(?:SIM|SIMULATION|VNET|VIRTUAL)(?::|$)/i.test(root) ||
+    /^(?:USB|ETH)\/[^/]+:VLoopBack$/i.test(device)
+  ) {
+    return `Virtual ${device} CAN ${channel}`
+  }
+  return undefined
+}
 const START_TIMEOUT_MS = 10000
 const FD_LENGTHS = [12, 16, 20, 24, 32, 48, 64]
 
@@ -36,10 +53,21 @@ enum Flag {
 }
 
 const eventLabels: Partial<Record<number, string>> = {
-  [Flag.Error]: 'bus error',
   [Flag.BusEvent]: 'bus event',
   [Flag.QueueEvent]: 'queue event',
   [Flag.BusOff]: 'bus off'
+}
+
+// OCI_CANErrorFrameMessage.type is an ETAS error code, not a CAN ID.
+const busErrors: Record<number, string> = {
+  1: 'stuff',
+  2: 'format',
+  4: 'ACK',
+  8: 'bit',
+  0x10: 'CRC',
+  0x20: 'expected recessive, read dominant',
+  0x40: 'expected dominant, read recessive',
+  0x80: 'overload'
 }
 
 interface NativeFrame {
@@ -47,6 +75,7 @@ interface NativeFrame {
   flags: number
   data: Buffer
   timestamp: number
+  errorFrameId?: number
 }
 
 const boa: {
@@ -61,8 +90,10 @@ const boa: {
     silent: boolean,
     onFrames: (frames: NativeFrame[]) => void,
     onError: (message: string) => void,
-    framework: string
+    framework: string,
+    sjw: number
   ): Promise<number>
+  getTiming(channel: number): { requested: string; actual?: string; adapted: boolean } | undefined
   send(channel: number, id: number, flags: number, data: Buffer): void
   close(channel: number): void
 } = ETAS
@@ -102,7 +133,7 @@ async function waitForBoa<T>(action: string, operation: Promise<T>, stop?: Abort
   }
 }
 
-/** One ES582 CAN controller, addressed by its BOA URI rather than an enumeration index. */
+/** One ETAS CAN controller addressed by its BOA URI. */
 export class ETAS_CAN extends CanBase {
   readonly event = new EventEmitter()
   readonly log: CanLOG
@@ -112,6 +143,8 @@ export class ETAS_CAN extends CanBase {
   private startTime = getTsUs()
   private timestampOffset?: number
   private lastErrorTime = new Map<Flag, number>()
+  private errors = new Map<number, { count: number; last: number }>()
+  private actualTiming?: string
 
   constructor(readonly info: CanBaseInfo) {
     super()
@@ -132,11 +165,11 @@ export class ETAS_CAN extends CanBase {
 
   static override async getValidDevices(): Promise<CanDevice[]> {
     requireBoaSupport()
-    const uris = await waitForBoa('device search', boa.enumerate(boaFramework()))
+    const uris = new Set(await waitForBoa('device search', boa.enumerate(boaFramework())))
     const devices: CanDevice[] = []
-    for (const handle of new Set(uris)) {
+    for (const handle of uris) {
       const match = ES582_CHANNEL.exec(handle)
-      if (!match) continue
+      if (!match || virtualLabel(handle)) continue
       const [, model, serialNumber, channel] = match
       devices.push({
         id: handle,
@@ -144,6 +177,10 @@ export class ETAS_CAN extends CanBase {
         label: `${model} (${serialNumber}) CAN ${channel}`,
         serialNumber
       })
+    }
+    for (const handle of uris) {
+      const label = virtualLabel(handle)
+      if (label) devices.push({ id: handle, handle, label })
     }
     return devices
   }
@@ -156,27 +193,49 @@ export class ETAS_CAN extends CanBase {
   private async open(): Promise<void> {
     requireBoaSupport()
     const { handle, bitrate, canfd, bitratefd, silent } = this.info
-    if (typeof handle !== 'string' || !ES582_CHANNEL.test(handle)) {
+    if (typeof handle !== 'string') throw new Error('Invalid ES582 channel')
+    if (!virtualLabel(handle) && !ES582_CHANNEL.test(handle)) {
       throw new Error('Invalid ES582 channel')
     }
     const fd = canfd ? bitratefd : undefined
     if (canfd && !fd) throw new Error('Missing CAN FD data bitrate')
+    const nominal = samplePoint(bitrate)
+    const sjw = canfd ? 1 : (bitrate.sjw ?? 1)
+    if (!Number.isInteger(sjw) || sjw < 1 || sjw > etasMaxSjw(Math.round(nominal / 10))) {
+      throw new Error('Invalid ETAS CAN SJW for this sample point')
+    }
     const opening = boa
       .open(
         handle,
         bitrate.freq,
         fd?.freq ?? 0,
-        samplePoint(bitrate),
+        nominal,
         fd ? samplePoint(fd) : 0,
         !!silent,
-        (frames) => this.receive(frames),
+        (frames) => {
+          try {
+            this.receive(frames)
+          } catch (error) {
+            this.shutdown(new Error(`ETAS receive failed: ${error}`))
+          }
+        },
         (message) => this.shutdown(new Error(message)),
-        boaFramework()
+        boaFramework(),
+        sjw
       )
       .then((channel) => {
         // A stop or timeout during the native search can precede its result.
-        if (this.stop.signal.aborted) boa.close(channel)
-        else this.channel = channel
+        if (this.stop.signal.aborted) return boa.close(channel)
+        this.channel = channel
+        const timing = boa.getTiming(channel)
+        if (!timing) return
+        this.actualTiming = timing.actual
+        const report = `ETAS ${this.info.name} nominal timing requested ${timing.requested}, actual ${timing.actual ?? 'unavailable'}`
+        if (timing.adapted || timing.actual !== timing.requested) {
+          global.sysLog?.warn(`${report}${timing.adapted ? ' (OCI_WARN_PARAM_ADAPTED)' : ''}`)
+        } else {
+          global.sysLog?.info(report)
+        }
       })
     await waitForBoa('channel open', opening, this.stop.signal)
   }
@@ -185,6 +244,7 @@ export class ETAS_CAN extends CanBase {
     this.startTime = getTsUs()
     this.timestampOffset = undefined
     this.lastErrorTime.clear()
+    this.errors.clear()
   }
 
   setOption(cmd: string, val: unknown) {
@@ -264,11 +324,27 @@ export class ETAS_CAN extends CanBase {
   }
 
   private receive(frames: NativeFrame[]) {
-    for (const { id, flags, data, timestamp } of frames) {
+    for (const { id, flags, data, timestamp, errorFrameId } of frames) {
       if (this.stop.signal.aborted) return
       // Keep the device's microsecond spacing, relative to the project start.
       this.timestampOffset ??= timestamp - (getTsUs() - this.startTime)
       const ts = timestamp - this.timestampOffset
+      if (flags === Flag.Error) {
+        // Count every report. Rate-limit each error type separately so a
+        // burst of CRC errors cannot hide a simultaneous ACK error.
+        const stat = this.errors.get(id) ?? { count: 0, last: -Infinity }
+        stat.count++
+        this.errors.set(id, stat)
+        if (ts - stat.last >= 1_000_000) {
+          stat.last = ts
+          const frameId = errorFrameId === undefined ? '' : ` ID=0x${errorFrameId.toString(16)}`
+          this.log.error(
+            ts,
+            `ETAS bus error 0x${id.toString(16)} (${busErrors[id] ?? 'unknown'}) ${this.info.name}${frameId} count=${stat.count} actual=${this.actualTiming ?? 'unavailable'}`
+          )
+        }
+        continue
+      }
       const event = eventLabels[flags]
       if (event) {
         if (ts - (this.lastErrorTime.get(flags) ?? -Infinity) >= 1_000_000) {
@@ -314,6 +390,15 @@ export class ETAS_CAN extends CanBase {
     const channel = this.channel
     this.channel = undefined
     try {
+      if (this.errors.size) {
+        const counts = [...this.errors].map(
+          ([code, stat]) => `${busErrors[code] ?? '0x' + code.toString(16)}=${stat.count}`
+        )
+        const { sentCnt, recvCnt } = this.getBusLoading(0)
+        global.sysLog?.warn(
+          `ETAS ${this.info.name} RX=${recvCnt} TX queued=${sentCnt} ${counts.join(' ')}`
+        )
+      }
       if (channel !== undefined) boa.close(channel)
     } finally {
       if (error) this.event.emit('close', error.message)

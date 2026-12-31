@@ -1268,7 +1268,7 @@ ipcMain.on('ipc-pwm-set-duty', async (event, ...arg) => {
   }
 })
 
-ipcMain.on('ipc-send-can', (event, ...arg) => {
+ipcMain.on('ipc-send-can', async (event, ...arg) => {
   const ia = arg[0] as CanInterAction
 
   const canBase = canBaseMap.get(ia.channel)
@@ -1286,7 +1286,7 @@ ipcMain.on('ipc-send-can', (event, ...arg) => {
       parseInt(ia.id, 16),
       {
         idType: ia.type.includes('e') ? CAN_ID_TYPE.EXTENDED : CAN_ID_TYPE.STANDARD,
-        brs: ia.brs || false,
+        brs: fd && !!ia.brs,
         canfd: fd,
         remote: ia.remote || false
       },
@@ -1295,15 +1295,14 @@ ipcMain.on('ipc-send-can', (event, ...arg) => {
         name: ia.name
       }
     )
-    // Decode the row into DBC signals, then send the encode so the bus matches both editors.
-    const b = linkedPayload(ia)
-
-    socket
-      .write(b)
-      .catch(null)
-      .finally(() => {
-        socket.close()
-      })
+    try {
+      // Decode the row into DBC signals, then send the encode so the bus matches both editors.
+      await socket.write(linkedPayload(ia))
+    } catch (err) {
+      sysLog.error(`Failed to send CAN 0x${ia.id} on ${canBase.info.name}: ${err}`)
+    } finally {
+      socket.close()
+    }
   } else {
     sysLog.error(`can device not found`)
   }

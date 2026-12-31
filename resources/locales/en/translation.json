@@ -1291,8 +1291,8 @@
         },
         "messages": {
           "dontCare": "(Don't care)",
-          "etasEmpty": "No ES582 channels found. Install the ES582 USB driver, check the USB connection and refresh the device list.",
-          "etasScanFailed": "Cannot list ES582 channels. Check the USB driver and the ETAS files bundled with EcuBus-Pro.",
+          "etasEmpty": "No ETAS CAN channels found. Check the ES582 USB connection or start the ETAS virtual network, then refresh.",
+          "etasScanFailed": "Cannot list ETAS CAN channels. Check the BOA installation and the Microsoft Visual C++ x64 runtime.",
           "zlgCheckCalculator": "ZLG (check the ZLG Baud Calculator)"
         }
       },

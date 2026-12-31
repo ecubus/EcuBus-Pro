@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CAN_TP, CAN_TP_SOCKET } from '../../src/main/docan/cantp'
 import { ETAS_CAN } from '../../src/main/docan/etas'
+import * as runtime from '../../src/main/docan/etas/runtime'
 import {
   CAN_ADDR_FORMAT,
   CAN_ADDR_TYPE,
@@ -15,6 +16,7 @@ const boa = vi.hoisted(() => ({
   getVersion: vi.fn(),
   enumerate: vi.fn(),
   open: vi.fn(),
+  getTiming: vi.fn(),
   send: vi.fn(),
   close: vi.fn()
 }))
@@ -51,13 +53,14 @@ beforeEach(() => {
 
 afterEach(() => {
   for (const device of devices.splice(0)) device.close()
+  vi.unstubAllGlobals()
   vi.useRealTimers()
   vi.restoreAllMocks()
   vi.resetAllMocks()
 })
 
 describe('ETAS ES582', () => {
-  it('reads the version without scanning, then enumerates only ES582 USB channels', async () => {
+  it('reads the version without scanning and filters unrelated hardware and Vector XL', async () => {
     boa.getVersion.mockReturnValue('2.35.0')
     expect(ETAS_CAN.getLibVersion()).toBe('2.35.0')
     expect(boa.enumerate).not.toHaveBeenCalled()
@@ -79,6 +82,41 @@ describe('ETAS ES582', () => {
     expect(await ETAS_CAN.getValidDevices()).toEqual([])
     boa.enumerate.mockRejectedValueOnce(new Error('BOA not installed'))
     await expect(ETAS_CAN.getValidDevices()).rejects.toThrow('BOA not installed')
+  })
+
+  it('uses the same native BOA for desktop USB and virtual channels', async () => {
+    vi.stubGlobal('process', Object.create(process, { type: { value: 'browser' } }))
+    vi.spyOn(runtime, 'boaFramework').mockReturnValue('installed')
+    const virtual = 'ETAS://ETH/ES523:VLoopBack/CAN:1'
+    boa.enumerate.mockResolvedValueOnce([usb + 1, virtual])
+    expect((await ETAS_CAN.getValidDevices()).map((d) => d.handle)).toEqual([usb + 1, virtual])
+    expect(boa.enumerate.mock.calls).toEqual([['installed']])
+    await adapter(1).ready
+    await adapter(2, { handle: virtual }).ready
+    expect(boa.open.mock.calls.map((args) => args[8])).toEqual(['installed', 'installed'])
+  })
+
+  it('lists ETAS loopback and simulation channels and opens the original BOA URI', async () => {
+    const virtual = [
+      'ETAS://ETH/ES523:VLoopBack/CAN:4',
+      'ETAS://USB/ES581:VLoopBack/CAN:1',
+      'ETAS://SIM/SimPeer:Demo:1/CAN:3',
+      'ETAS://VIRTUAL:ETAS/Network:2/CAN:1'
+    ]
+    boa.enumerate.mockResolvedValue([
+      ...virtual,
+      virtual[0],
+      usb + 1,
+      'ETAS://ETH/ES523:12345/CAN:4',
+      'ETAS://SIM/SimPeer:Demo:1/LIN:1'
+    ])
+    const devices = await ETAS_CAN.getValidDevices()
+    expect(devices.map((device) => device.handle)).toEqual([usb + 1, ...virtual])
+    for (const [index, handle] of virtual.entries()) {
+      expect(devices[index + 1].label).toContain('Virtual')
+      await adapter(index, { handle }).ready
+      expect(boa.open.mock.calls[index][0]).toBe(handle)
+    }
   })
 
   it('isolates timing, traffic, databases and teardown for channels on the same device', async () => {
@@ -141,6 +179,37 @@ describe('ETAS ES582', () => {
     expect(trace).toHaveBeenCalledOnce()
   })
 
+  it('publishes TX synchronously after the native queue accepts a frame', async () => {
+    const device = adapter()
+    await device.ready
+    const trace = vi.fn()
+    device.attachCanMessage(trace)
+    boa.send.mockImplementationOnce(() => expect(trace).not.toHaveBeenCalled())
+    const first = device.writeBase(0x123, classic, Buffer.of(1))
+    expect(trace).toHaveBeenCalledOnce()
+    await first
+    device.close()
+    await expect(device.writeBase(0x123, classic, Buffer.of(2))).rejects.toMatchObject({
+      errorId: CAN_ERROR_ID.CAN_BUS_CLOSED
+    })
+    expect(boa.send).toHaveBeenCalledOnce()
+    expect(trace).toHaveBeenCalledOnce()
+  })
+
+  it('closes a failed receive callback without throwing into the native receiver', async () => {
+    const device = adapter()
+    await device.ready
+    const onClose = vi.fn()
+    device.event.on('close', onClose)
+    device.attachCanMessage(() => {
+      throw new Error('listener failed')
+    })
+    const receive = boa.open.mock.calls[0][6]
+    expect(() => receive([frame(0x123, [1])])).not.toThrow()
+    expect(onClose).toHaveBeenCalledExactlyOnceWith('ETAS receive failed: Error: listener failed')
+    expect(boa.close).toHaveBeenCalledOnce()
+  })
+
   it('routes low extended IDs separately and retains all 64 CAN FD bytes and ESI', async () => {
     const device = adapter(1, { canfd: true })
     await device.ready
@@ -183,11 +252,53 @@ describe('ETAS ES582', () => {
       frame(3, [], 256)
     ])
     expect(errors.mock.calls.map(([, message]) => message)).toEqual([
-      'ETAS bus error 0x1',
+      'ETAS bus error 0x1 (stuff) ETAS_1 count=1 actual=unavailable',
       'ETAS queue event 0x2',
       'ETAS bus off 0x3'
     ])
     expect(trace).not.toHaveBeenCalled()
+  })
+
+  it('reports the applied nominal timing and counts CRC independently from ACK', async () => {
+    const warn = vi.spyOn(global.sysLog, 'warn')
+    const requested = '1000000 bit/s SP=70% BTL=10 SJW=2 samples=3'
+    const actual = '1000000 bit/s SP=70% BTL=10 SJW=2 samples=1'
+    boa.getTiming.mockReturnValue({ requested, actual, adapted: true })
+    const dev = adapter(1, {
+      bitrate: { freq: 1000000, timeSeg1: 139, timeSeg2: 60, sjw: 2, preScaler: 1 }
+    })
+    await dev.ready
+    const args = boa.open.mock.calls[0]
+    expect(args.slice(1, 5)).toEqual([1000000, 0, 700, 0])
+    expect(args[9]).toBe(2)
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining(`requested ${requested}, actual ${actual} (OCI_WARN_PARAM_ADAPTED)`)
+    )
+    const errors = vi.spyOn(dev.log, 'error').mockImplementation(() => undefined)
+    args[6]([
+      frame(0x123, [0]),
+      { ...frame(16, [], 16), errorFrameId: 0 },
+      frame(16, [], 16),
+      frame(4, [], 16),
+      frame(16, [], 16, 2_000_001),
+      frame(16, [], 16, 2_000_002)
+    ])
+    expect(errors.mock.calls.map(([, msg]) => msg)).toEqual([
+      `ETAS bus error 0x10 (CRC) ETAS_1 ID=0x0 count=1 actual=${actual}`,
+      `ETAS bus error 0x4 (ACK) ETAS_1 count=1 actual=${actual}`,
+      `ETAS bus error 0x10 (CRC) ETAS_1 count=3 actual=${actual}`
+    ])
+    dev.close()
+    expect(warn).toHaveBeenCalledWith('ETAS ETAS_1 RX=1 TX queued=0 CRC=4 ACK=1')
+  })
+
+  it('rejects an invalid classic CAN SJW and preserves FD and legacy defaults', async () => {
+    const bitrate = { freq: 1000000, timeSeg1: 7, timeSeg2: 2, sjw: 3, preScaler: 1 }
+    await expect(adapter(1, { bitrate }).ready).rejects.toThrow('SJW')
+    expect(boa.open).not.toHaveBeenCalled()
+    await adapter(1, { bitrate, canfd: true }).ready
+    await adapter(2).ready
+    expect(boa.open.mock.calls.map((args) => args[9])).toEqual([1, 1])
   })
 
   it('rejects bad handles and invalid FD configurations before attempting to open BOA', async () => {

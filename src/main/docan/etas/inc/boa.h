@@ -121,6 +121,7 @@ constexpr OCI_CANBusParticipationMode OCI_BUSMODE_ACTIVE = 2;
 using OCI_CANBusTransmissionPolicies = uint32_t;
 constexpr OCI_CANBusTransmissionPolicies OCI_CANTX_DONTCARE = 0;
 constexpr OCI_CANBusTransmissionPolicies OCI_CANTX_FIFO = 1;
+constexpr uint32_t OCI_CAN_ONE_SAMPLE_PER_BIT = 1;
 constexpr uint32_t OCI_CAN_THREE_SAMPLES_PER_BIT = 2;
 constexpr uint32_t OCI_CAN_SINGLE_SYNC_EDGE = 1;
 constexpr uint32_t OCI_CAN_MEDIA_HIGH_SPEED = 1;
@@ -329,6 +330,7 @@ using OCI_CreateCANControllerNoSearchFn = OCI_ErrorCode (*)(
     const char*, const BOA_Version*, CSI_Tree*, OCI_ControllerHandle*);
 using OCI_OpenCANControllerFn = OCI_ErrorCode (*)(
     OCI_ControllerHandle, OCI_CANConfiguration*, OCI_CANControllerProperties*);
+using OCI_GetCANConfigurationFn = OCI_ErrorCode (*)(OCI_ControllerHandle, OCI_CANConfiguration*);
 using OCI_CloseCANControllerFn = OCI_ErrorCode (*)(OCI_ControllerHandle);
 using OCI_DestroyCANControllerFn = OCI_ErrorCode (*)(OCI_ControllerHandle);
 using OCI_GetCANControllerCapabilitiesFn = OCI_ErrorCode (*)(

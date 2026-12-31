@@ -1,5 +1,5 @@
 import { EventEmitter } from 'events'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { Candle_CAN } from '../../src/main/docan/candle'
 import {
   getPeriodicStopError,
@@ -48,6 +48,32 @@ function fixture(device: Candle_CAN | ZLG_CAN | TOOMOSS_CAN) {
 }
 
 describe('native CAN periods', () => {
+  it.each([true, false])('reports skipped worker ticks once even when stop returns %s', (ok) => {
+    const warn = vi.fn()
+    vi.stubGlobal('sysLog', { warn })
+    onTestFinished(() => {
+      vi.unstubAllGlobals()
+    })
+    const device = Object.create(TOOMOSS_CAN.prototype) as TOOMOSS_CAN
+    const { start, stop } = fixture(device)
+    const id = device.startPeriodSend!(msg, 10)
+    stop.mockImplementationOnce((_id, stats) => {
+      stats.missed = 7
+      return ok
+    })
+    expect(device.stopPeriodSend!(id)).toBe(ok)
+    expect(device.stopPeriodSend!(id)).toBe(ok)
+    expect(stop).toHaveBeenCalledOnce()
+    expect(warn).toHaveBeenCalledExactlyOnceWith(
+      'Periodic CAN 0x502 on mock skipped 7 native ticks'
+    )
+    // A legacy binding returns void and ignores the stats object.
+    start.mockReturnValueOnce('legacy')
+    const other = device.startPeriodSend!({ ...msg, id: 0x503 }, 10)
+    expect(device.stopPeriodSend!(other)).toBe(true)
+    expect(warn).toHaveBeenCalledOnce()
+  })
+
   it('retains failed stops and echoes until the channel is reopened', () => {
     const device = Object.create(TOOMOSS_CAN.prototype) as TOOMOSS_CAN
     const { start, stop, change, error, periods, canBase } = fixture(device)
@@ -57,7 +83,7 @@ describe('native CAN periods', () => {
     stop.mockReturnValueOnce(false)
     expect(device.stopPeriodSend!(id)).toBe(false)
     expect(device.stopPeriodSend!(id)).toBe(false)
-    expect(stop).toHaveBeenCalledExactlyOnceWith('first')
+    expect(stop).toHaveBeenCalledExactlyOnceWith('first', { missed: 0 })
     expect(error).toHaveBeenCalledExactlyOnceWith(
       expect.any(Number),
       new PeriodicStopError(msg.id).message
@@ -67,7 +93,7 @@ describe('native CAN periods', () => {
     expect(() => device.startPeriodSend!(msg, 10)).toThrow(PeriodicStopError)
     expect(start).toHaveBeenCalledTimes(2)
     expect(device.stopPeriodSend!(sibling)).toBe(true)
-    expect(stop).toHaveBeenLastCalledWith('second')
+    expect(stop).toHaveBeenLastCalledWith('second', { missed: 0 })
     expect(periods.emitEcho(msg.id, msgType, msg.data, 123)).toBe(true)
     expect(canBase.mock.calls[0][0]).toMatchObject({ ...msg, ts: 123 })
     const extended = { ...msg, msgType: { ...msgType, idType: CAN_ID_TYPE.EXTENDED } }

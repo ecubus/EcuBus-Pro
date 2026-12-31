@@ -18,6 +18,8 @@ type Period = {
   stopError?: PeriodicStopError
   due: number
   busy: boolean
+  skipped: number
+  cancel: AbortController
   hookUntil?: number
   logAfter: number
 }
@@ -34,7 +36,13 @@ type Pending = {
 
 const channels = new WeakMap<CanBase, CanTxScheduler>()
 const closedChannels = new WeakSet<CanBase>()
+// Bound software queueing only. Driver confirmations and ISO-TP keep their own timeouts.
+const normalWaitUs = 50_000
 const fdLengths = [12, 16, 20, 24, 32, 48, 64]
+
+function queueLeadUs(slotUs: number) {
+  return Math.min(3 * slotUs, 1000)
+}
 
 function wireLength(length: number) {
   return length <= 8 ? length : (fdLengths.find((len) => len >= length) ?? length)
@@ -75,6 +83,9 @@ class CanTxScheduler {
   private nextTick = Infinity
   private hookUntil = 0
   private queuedUntil = 0
+  private overloaded = false
+  private waitingPeriods = new Set<Period>()
+  private draining = false
   private closed = false
   private pumping = false
   private inFlight?: Pending
@@ -91,11 +102,14 @@ class CanTxScheduler {
       periodUs,
       due: getTsUs() + periodUs,
       busy: false,
+      skipped: 0,
+      cancel: new AbortController(),
       logAfter: 0
     }
     this.periods.add(task)
     try {
       this.startNative(task)
+      this.updateLoad()
       this.deadline = 0
       this.pump()
     } catch (err) {
@@ -108,7 +122,9 @@ class CanTxScheduler {
         if (!this.periods.has(task)) throw new Error('Periodic CAN task has stopped')
         const bytes = payload(data, frame.msgType.canfd)
         if (task.nativeId !== undefined) base.changePeriodData!(task.nativeId, bytes)
+        const resized = bytes.length !== task.frame.data.length
         task.frame.data = bytes
+        if (resized) this.updateLoad()
       },
       stop: () => {
         this.remove(task)
@@ -139,6 +155,7 @@ class CanTxScheduler {
       !base.txPendingNode
     ) {
       task.nativeId = base.startPeriodSend(task.frame, task.periodUs / 1000)
+      this.waitingPeriods.delete(task)
       task.due = getTsUs() + (base.getPeriodDelayUs?.(task.nativeId) ?? task.periodUs)
     }
   }
@@ -151,7 +168,7 @@ class CanTxScheduler {
         const delay = this.base.getPeriodDelayUs?.(task.nativeId)
         if (delay !== undefined && Number.isFinite(delay)) task.due = getTsUs() + delay
         this.stopNative(task)
-        if (task.stopError) this.periods.delete(task)
+        if (task.stopError) this.retire(task)
       } else if (!this.base.txPendingNode && task.nativeId === undefined) {
         try {
           this.startNative(task)
@@ -159,29 +176,43 @@ class CanTxScheduler {
           // A failed enable may leave the board transmitting. Never fall back to JS then.
           if (err instanceof PeriodicStopError) {
             task.stopError = err
-            this.periods.delete(task)
+            this.retire(task)
           } else {
             this.base.log?.error(getTsUs() - (global.startTs || 0), String(err))
           }
         }
       }
     }
+    this.updateLoad()
     this.deadline = 0
     this.pump()
   }
 
-  private remove(task: Period) {
-    if (!this.periods.delete(task)) return
+  private retire(task: Period) {
+    this.periods.delete(task)
+    this.waitingPeriods.delete(task)
+    task.cancel.abort()
     this.stopNative(task)
+    if (task.skipped) {
+      global.sysLog?.warn(
+        `Periodic CAN 0x${task.frame.id.toString(16)} on ${this.base.info.name} skipped ${task.skipped} JS ticks`
+      )
+    }
+  }
+
+  private remove(task: Period) {
+    if (!this.periods.has(task)) return
+    this.retire(task)
+    this.updateLoad()
     this.deadline = 0
-    if (!this.closed) this.pump()
+    this.pump()
   }
 
   close() {
     this.closed = true
     this.alarm?.close()
     this.alarm = undefined
-    for (const task of this.periods) this.remove(task)
+    for (const task of this.periods) this.retire(task)
     if (this.inFlight) {
       this.inFlight.reject(new CanError(CAN_ERROR_ID.CAN_BUS_CLOSED, this.inFlight.type))
       this.inFlight = undefined
@@ -196,7 +227,7 @@ class CanTxScheduler {
   write(id: number, type: CanMsgType, data: Buffer, extra?: CanTxOptions) {
     if (extra?.kind === 'flowControl') {
       // Flow control bypasses the data queues but still consumes a wire slot.
-      this.accountFrame(type, getTsUs(), data.length)
+      this.queuedUntil = Math.max(this.queuedUntil, getTsUs()) + this.slotUs(type, data.length)
       return this.base.writeBase(id, type, data, extra)
     }
     return new Promise<number>((resolve, reject) => {
@@ -222,6 +253,10 @@ class CanTxScheduler {
           reject(err)
         }
       } else {
+        item.extra = {
+          ...extra,
+          deadlineUs: Math.min(extra?.deadlineUs ?? Infinity, getTsUs() + normalWaitUs)
+        }
         this.normal.push(item)
       }
       this.pump()
@@ -236,16 +271,59 @@ class CanTxScheduler {
     )
   }
 
-  private accountFrame(type: CanMsgType, at: number, length: number) {
-    // Even with TX acknowledgements a due periodic frame can still occupy
-    // the bus when the next periodic deadline is only a few bits away.
-    this.queuedUntil = Math.max(this.queuedUntil, at) + this.slotUs(type, length)
+  // Configuration estimate only. Hooks can suppress frames and actual bit stuffing varies.
+  private updateLoad() {
+    let load = 0
+    for (const { frame, periodUs } of this.periods) {
+      load += this.slotUs(frame.msgType, frame.data.length) / periodUs
+    }
+    // Account for rounding when fractional shares add up to exactly 100%.
+    const overloaded = load >= 1 - Number.EPSILON * this.periods.size
+    if (overloaded && !this.overloaded) {
+      global.sysLog?.warn(
+        `Estimated periodic CAN load on ${this.base.info.name} is ${(load * 100).toFixed(1)}%. ` +
+          'Frames may be delayed or skipped. Increase periods or stop some tasks.'
+      )
+    }
+    // Keep pacing pending writes if all overloaded tasks stop at once.
+    if (this.overloaded && !overloaded && this.base.txConfirmation === 'queued') {
+      this.draining = this.normal.length + this.diagnostics.length > 0
+    }
+    if (!overloaded) this.waitingPeriods.clear()
+    this.overloaded = overloaded
+  }
+
+  private reservePeriodic(task: Period, now: number, slot: number) {
+    const start = Math.max(this.queuedUntil, now)
+    if (this.overloaded || this.base.txConfirmation === 'queued') {
+      // Reserve a place for the oldest skipped sender if this frame would fill
+      // the FIFO at its next tick. Phase offsets must not starve the later ID.
+      const first = this.waitingPeriods.size ? this.waitingPeriods.values().next().value : undefined
+      const crowded = start - now > queueLeadUs(slot)
+      const preempts =
+        first &&
+        first !== task &&
+        !first.busy &&
+        start + slot >
+          first.due + queueLeadUs(this.slotUs(first.frame.msgType, first.frame.data.length))
+      if ((crowded && (this.overloaded || start >= task.due)) || preempts) {
+        if (this.overloaded) this.waitingPeriods.add(task)
+        return false
+      }
+      this.waitingPeriods.delete(task)
+    }
+    this.queuedUntil = start + slot
+    return true
   }
 
   private async tick(task: Period) {
     // Coalesce ticks while a slow serial/network write is outstanding.
-    if (task.busy) return
+    if (task.busy) {
+      task.skipped++
+      return
+    }
     task.busy = true
+    const deadlineUs = task.due
     try {
       const { id, msgType, database, name } = task.frame
       let data = task.frame.data
@@ -253,18 +331,34 @@ class CanTxScheduler {
         const hook = this.base.txPendingNode
         task.hookUntil = getTsUs() + this.slotUs(msgType, data.length)
         const changed = await hook.callTxPending({ ...task.frame, device: this.base.info.name })
-        if (!changed || !this.periods.has(task) || hook !== this.base.txPendingNode) return
+        if (!changed || !this.periods.has(task) || hook !== this.base.txPendingNode) {
+          this.waitingPeriods.delete(task)
+          return
+        }
         data = changed
       }
-      this.accountFrame(msgType, getTsUs(), data.length)
+      const now = getTsUs()
+      const slot = this.slotUs(msgType, data.length)
+      if (now >= deadlineUs || !this.reservePeriodic(task, now, slot)) {
+        task.skipped++
+        return
+      }
       const sent = this.base.writeBase(id, msgType, data, {
         database,
         name,
-        kind: 'periodic'
+        kind: 'periodic',
+        deadlineUs,
+        signal: task.cancel.signal
       })
       this.releaseHook(task)
       await sent
     } catch (err) {
+      if (task.cancel.signal.aborted) return
+      if (err instanceof CanError && err.errorId === CAN_ERROR_ID.CAN_WRITE_TIMEOUT) {
+        task.skipped++
+        return
+      }
+      this.waitingPeriods.delete(task)
       const now = getTsUs()
       if (!this.closed && now >= task.logAfter) {
         task.logAfter = now + 1000000
@@ -303,12 +397,18 @@ class CanTxScheduler {
         // A nonpositive delay means the native worker has not finished this tick.
         task.due = now + this.base.getPeriodDelayUs(task.nativeId)
       } else {
-        task.due += (1 + Math.floor((now - task.due) / task.periodUs)) * task.periodUs
+        const missed = Math.floor((now - task.due) / task.periodUs)
+        if (task.nativeId === undefined) task.skipped += missed
+        task.due += (1 + missed) * task.periodUs
       }
       if (task.nativeId === undefined) {
         void this.tick(task)
       } else if (task.due > now && Number.isFinite(task.due)) {
-        this.accountFrame(task.frame.msgType, task.due - task.periodUs, task.frame.data.length)
+        // Native deadlines are observations, not acknowledgements. Do not
+        // accumulate unlimited predicted debt while the adapter is saturated.
+        const slot = this.slotUs(task.frame.msgType, task.frame.data.length)
+        const start = Math.max(this.queuedUntil, task.due - task.periodUs)
+        if (!this.overloaded || start - now <= queueLeadUs(slot)) this.queuedUntil = start + slot
       }
     }
     this.deadline = this.nextTick = Infinity
@@ -320,7 +420,18 @@ class CanTxScheduler {
     }
   }
 
-  private sendWhenReady(now: number) {
+  private sendWhenReady() {
+    if (!this.normal.length && !this.diagnostics.length) {
+      this.draining = false
+      return Infinity
+    }
+    // Native queries and hooks may have used up part of the queue budget.
+    const now = getTsUs()
+    // The ordinary FIFO must expire even behind a stalled write or a diagnostic head.
+    while ((this.normal[0]?.extra?.deadlineUs ?? Infinity) <= now) {
+      const item = this.normal.shift()!
+      item.reject(new CanError(CAN_ERROR_ID.CAN_WRITE_TIMEOUT, item.type, item.data))
+    }
     if (this.inFlight || (!this.normal.length && !this.diagnostics.length)) return Infinity
     const diagnostic = this.diagnostics.length && (this.preferDiagnostic || !this.normal.length)
     const queue = diagnostic ? this.diagnostics : this.normal
@@ -330,18 +441,22 @@ class CanTxScheduler {
       item.reject(new CanError(CAN_ERROR_ID.CAN_WRITE_TIMEOUT, item.type, item.data))
       return this.normal.length || this.diagnostics.length ? now : Infinity
     }
-    if (this.periods.size) {
+    if (this.periods.size || this.draining) {
       const wireUs = this.slotUs(item.type, item.data.length)
       const queued = this.base.txConfirmation === 'queued'
       const earliest = Math.max(now, this.queuedUntil)
       // An enqueue acknowledgement can arrive long before the wire is free.
       // Keep a short pipeline to absorb host wake latency. Never prefill past
       // the next deadline, even when the ECU permits BS=0 and STmin=0.
-      const lead = Math.min(3 * wireUs, 1000)
+      const lead = queueLeadUs(wireUs)
       if (queued && earliest - now > lead) {
+        // At high load the next tick can repeatedly refill the FIFO before
+        // the half-empty wake. After four slots wake for the first free place.
+        const retry = earliest - Math.floor(lead / 2)
+        if (retry >= this.deadline) item.deferLimit ??= now + 4 * wireUs
         return Math.min(
           this.deadline > now ? this.deadline : Infinity,
-          earliest - Math.floor(lead / 2)
+          now >= (item.deferLimit ?? Infinity) ? earliest - lead : retry
         )
       }
 
@@ -380,9 +495,9 @@ class CanTxScheduler {
     if (this.closed || this.pumping) return
     this.pumping = true
     try {
-      const now = getTsUs()
-      this.advancePeriods(now)
-      const next = Math.min(this.nextTick, this.sendWhenReady(now))
+      this.advancePeriods(getTsUs())
+      const retry = this.sendWhenReady()
+      const next = Math.min(this.nextTick, retry, this.normal[0]?.extra?.deadlineUs ?? Infinity)
       if (next < this.armedFor) {
         this.alarm ??= new timers.CanAlarm(this.wake) as Alarm
         this.armedFor = next

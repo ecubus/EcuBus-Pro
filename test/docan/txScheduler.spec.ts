@@ -4,6 +4,7 @@ import type { CanBase } from '../../src/main/docan/base'
 import {
   CAN_ADDR_FORMAT,
   CAN_ADDR_TYPE,
+  CAN_ERROR_ID,
   CAN_ID_TYPE,
   type CanAddr,
   type CanMessage,
@@ -73,13 +74,196 @@ async function advance(us: number) {
   await new Promise<void>((resolve) => setImmediate(resolve))
 }
 
+async function runUntil(target: number) {
+  while (clock.now < target) {
+    const next = Math.min(target, ...clock.alarms.values())
+    expect(next).toBeGreaterThan(clock.now)
+    await advance(next - clock.now)
+  }
+}
+
 afterEach(() => {
   devices.splice(0).forEach(closeCanScheduler)
+  vi.unstubAllGlobals()
   expect(clock.alarms.size).toBe(0)
   clock.now = 0
 })
 
 describe('CAN TX scheduling', () => {
+  it('warns only when a channel crosses capacity, including padded FD and serial time', () => {
+    const warn = vi.fn()
+    vi.stubGlobal('sysLog', { warn })
+    const { base } = setup()
+    base.transportTimeUs = (_type, length) => length * 100
+    const frame = { ...nm, msgType: { ...type, canfd: true, brs: true } }
+    const task = startPeriodicCan(base, frame, 1200)
+    expect(warn).not.toHaveBeenCalled()
+    task.update(Buffer.alloc(9)) // DLC 9 occupies 12 data bytes.
+    expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/mock.*100\.0%/))
+    task.update(Buffer.alloc(16))
+    const other = startPeriodicCan(base, nm, 5000)
+    other.stop()
+    expect(warn).toHaveBeenCalledOnce()
+    task.update(Buffer.of(1))
+    task.update(Buffer.alloc(16))
+    expect(warn).toHaveBeenCalledTimes(2)
+    expect(warn).toHaveBeenLastCalledWith(expect.stringContaining('133.3%'))
+  })
+
+  it.each([0, 1])(
+    'limits a 197.6%% FIFO load and shares ticks at a %i us offset',
+    async (offset) => {
+      const warn = vi.fn()
+      vi.stubGlobal('sysLog', { warn })
+      const { base, sent } = setup()
+      Object.defineProperty(base, 'txConfirmation', { value: 'queued' })
+      base.info.bitrate.freq = 125000
+      const a = startPeriodicCan(base, nm, 1000)
+      expect(warn).not.toHaveBeenCalled()
+      clock.now = offset
+      const b = startPeriodicCan(base, { ...nm, id: 0x511 }, 1000)
+      expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('197.6%'))
+      await runUntil(1000 + offset)
+      const ordinary = writeCanFrame(base, 0x111, type, nm.data)
+      const cf = writeCanFrame(base, 0x7e0, type, nm.data, {
+        signal: new AbortController().signal,
+        deadlineUs: 30_000
+      })
+      await runUntil(50_000 + offset)
+      expect(sent.map((frame) => frame.id)).toContain(0x111)
+      expect(sent.map((frame) => frame.id)).toContain(0x7e0)
+      await Promise.all([ordinary, cf])
+      const slot = frameTimeUs(base.info, type, 8)
+      let available = 0
+      for (const frame of sent) {
+        expect(available - frame.ts).toBeLessThanOrEqual(1000)
+        available = Math.max(available, frame.ts) + slot
+      }
+      expect(warn).toHaveBeenCalledOnce()
+      b.stop()
+      for (const id of [0x510, 0x511]) {
+        expect(sent.filter((frame) => frame.id === id).length).toBeGreaterThan(15)
+      }
+      const before = sent.length
+      await runUntil(60_000)
+      expect(sent.slice(before).map((frame) => frame.id)).toEqual(Array(10).fill(nm.id))
+      a.stop()
+      a.stop()
+      expect(warn).toHaveBeenCalledTimes(3)
+      for (const [id, count] of [
+        [0x510, 60],
+        [0x511, 50]
+      ]) {
+        const skipped = count - sent.filter((frame) => frame.id === id).length
+        expect(warn).toHaveBeenCalledWith(
+          expect.stringContaining(`0x${id.toString(16)} on mock skipped ${skipped} JS ticks`)
+        )
+      }
+      expect(clock.alarms.size).toBe(0)
+    }
+  )
+
+  it('gives both classes a turn just below capacity without exceeding the FIFO lead', async () => {
+    const { base, sent } = setup()
+    Object.defineProperty(base, 'txConfirmation', { value: 'queued' })
+    base.info.bitrate.freq = 125000
+    const task = startPeriodicCan(base, nm, 1000)
+    await advance(1000)
+    const cf = writeCanFrame(base, 0x7e0, type, nm.data, {
+      signal: new AbortController().signal,
+      deadlineUs: 40_000
+    })
+    const ordinary = writeCanFrame(base, 0x111, type, nm.data)
+    await runUntil(35_000)
+    expect(sent.filter((m) => m.id !== nm.id).map((m) => m.id)).toEqual([0x111, 0x7e0])
+    await Promise.all([cf, ordinary])
+    let available = 0
+    for (const frame of sent) {
+      if (frame.id !== nm.id) expect(available - frame.ts).toBeLessThanOrEqual(1000)
+      available = Math.max(available, frame.ts) + frameTimeUs(base.info, type, 8)
+    }
+    task.stop()
+  })
+
+  it('discards excess native queue estimates after recovery without counting JS skips', async () => {
+    const warn = vi.fn()
+    vi.stubGlobal('sysLog', { warn })
+    const { base, sent } = setup()
+    Object.defineProperty(base, 'txConfirmation', { value: 'queued' })
+    base.info.bitrate.freq = 125000
+    base.startPeriodSend = (frame) => String(frame.id)
+    base.changePeriodData = vi.fn()
+    base.stopPeriodSend = vi.fn()
+    base.getPeriodDelayUs = () => 1000 - (clock.now % 1000)
+    const a = startPeriodicCan(base, nm, 1000)
+    const b = startPeriodicCan(base, { ...nm, id: 0x511 }, 1000)
+    // Refresh projected deadlines as other scripts attach and detach.
+    for (let tick = 1; tick <= 100; tick++) {
+      clock.now = tick * 1000
+      refreshCanTxHook(base)
+    }
+    b.stop()
+    const next = writeCanFrame(base, 0x111, type, nm.data)
+    await runUntil(115_000)
+    expect(sent.map((frame) => frame.id)).toEqual([0x111])
+    await next
+    a.stop()
+    expect(warn).toHaveBeenCalledOnce()
+  })
+
+  it('expires ordinary requests behind a stalled driver and preserves the in-flight result', async () => {
+    const { base, sent } = setup()
+    base.startPeriodSend = () => 'native'
+    base.changePeriodData = vi.fn()
+    base.stopPeriodSend = vi.fn()
+    const task = startPeriodicCan(base, nm, 200_000)
+    let ack!: (ts: number) => void
+    const original = base.writeBase
+    base.writeBase = () =>
+      new Promise<number>((resolve) => {
+        ack = resolve
+      })
+    const inFlight = writeCanFrame(base, 1, type, nm.data)
+    base.writeBase = original
+    const first = writeCanFrame(base, 2, type, nm.data)
+    const result = expect(first).rejects.toMatchObject({ errorId: CAN_ERROR_ID.CAN_WRITE_TIMEOUT })
+    const diagnostic = writeCanFrame(base, 3, type, nm.data, {
+      signal: new AbortController().signal,
+      deadlineUs: 80_000
+    })
+    await advance(10_000)
+    const last = writeCanFrame(base, 4, type, nm.data)
+    expect([...clock.alarms.values()]).toEqual([50_000])
+    await advance(40_000)
+    await result
+    expect([...clock.alarms.values()]).toEqual([60_000])
+    ack(1)
+    await Promise.all([inFlight, diagnostic, last])
+    expect(sent.map((m) => m.id)).toEqual([3, 4])
+    task.stop()
+  })
+
+  it('paces still-valid traffic after stopping overloaded tasks without replaying expired writes', async () => {
+    const { base, sent } = setup()
+    Object.defineProperty(base, 'txConfirmation', { value: 'queued' })
+    base.info.bitrate.freq = 125000
+    const tasks = [nm.id, 0x511].map((id) => startPeriodicCan(base, { ...nm, id }, 1000))
+    await advance(1000)
+    const expired = expect(
+      writeCanFrame(base, 1, type, nm.data, { deadlineUs: 1500 })
+    ).rejects.toMatchObject({ errorId: CAN_ERROR_ID.CAN_WRITE_TIMEOUT })
+    const pending = Array.from({ length: 8 }, (_, i) => writeCanFrame(base, 2 + i, type, nm.data))
+    clock.now = 1600
+    tasks.forEach((task) => task.stop())
+    await advance(0)
+    await expired
+    expect(sent).toHaveLength(2)
+    await runUntil(15_000)
+    await Promise.all(pending)
+    expect(sent.slice(2).map((frame) => frame.id)).toEqual([2, 3, 4, 5, 6, 7, 8, 9])
+    expect(sent.at(-1)!.ts - sent[2].ts).toBeGreaterThan(5000)
+  })
+
   it('uses one alarm, dispatches the earliest deadline first and skips missed ticks without drift', async () => {
     const { base, sent } = setup()
     const other = startPeriodicCan(base, { ...nm, id: 1 }, 5000)

@@ -236,7 +236,7 @@ describe('ETAS ES582', () => {
     expect(trace[1].dlc).toBe(6)
     expect(trace[1].ts! - trace[0].ts!).toBe(10000)
     device.close()
-    expect(stop).toHaveBeenCalledExactlyOnceWith('task')
+    expect(stop).toHaveBeenCalledExactlyOnceWith('task', expect.any(Object))
     expect(stop).toHaveBeenCalledBefore(boa.close)
     api.notify('task', null, msg.data, ts + 20000)
     expect(trace).toHaveLength(2)

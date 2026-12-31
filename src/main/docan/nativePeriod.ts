@@ -53,7 +53,7 @@ type NativePeriodApi = {
     periodSec: number
   ): string
   change(taskId: string, data: Buffer): void
-  stop(taskId: string): boolean | void
+  stop(taskId: string, stats?: { missed: number }): boolean | void
   delayUs(taskId: string): number
   notify(taskId: string, error: string | null, data?: Buffer, ts?: number): void
 }
@@ -120,18 +120,27 @@ export class NativePeriodChannel {
       const task = this.tasks.get(id)
       if (!task) return true
       if (task.stopError) return false
+      // Older bindings ignore the output object and only return the stop result.
+      const stats = { missed: 0 }
+      let stopped = false
       let cause: unknown
       try {
-        if (stop(id) !== false) {
-          this.tasks.delete(id)
-          return true
-        }
+        stopped = stop(id, stats) !== false
       } catch (err) {
         cause = err
       }
-      // Retain the frame for physical echoes, never retry a consumed native handle.
-      task.stopError = recordPeriodicStopError(this.base, task.frame, cause)
-      return false
+      if (stopped) {
+        this.tasks.delete(id)
+      } else {
+        // Retain the frame for physical echoes, never retry a consumed native handle.
+        task.stopError = recordPeriodicStopError(this.base, task.frame, cause)
+      }
+      if (stats.missed > 0) {
+        global.sysLog?.warn(
+          `Periodic CAN 0x${task.frame.id.toString(16)} on ${this.base.info.name} skipped ${stats.missed} native ticks`
+        )
+      }
+      return stopped
     }
     this.base.changePeriodData = (id, data) => {
       const task = this.tasks.get(id)

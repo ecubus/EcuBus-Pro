@@ -104,7 +104,7 @@ interface WriteOperation {
   msgType: CanMsgType
   data: Buffer
   extra?: CanTxOptions
-  detachAbort?: () => void
+  clearWait?: () => void
   resolve: (value: number) => void
   reject: (reason: CanError) => void
 }
@@ -603,7 +603,7 @@ export class SLCAN_CAN extends CanBase {
 
       // Reject queued writes before clearing them so no task stays busy forever.
       this.writeQueue.remove(({ data: item }) => {
-        item.detachAbort?.()
+        item.clearWait?.()
         item.reject(
           new CanError(
             isReset ? CAN_ERROR_ID.CAN_BUS_ERROR : CAN_ERROR_ID.CAN_BUS_CLOSED,
@@ -712,14 +712,27 @@ export class SLCAN_CAN extends CanBase {
         return
       }
       const operation: WriteOperation = { id, msgType, data, extra, resolve, reject }
+      const cancel = (reason: CAN_ERROR_ID) => {
+        // A stalled drain may keep the queue blocked indefinitely.
+        this.writeQueue.remove((item) => item.data === operation)
+        reject(new CanError(reason, msgType, data))
+      }
       if (signal) {
-        const cancel = () => {
-          // A stalled drain may keep the queue blocked indefinitely.
-          this.writeQueue.remove((item) => item.data === operation)
-          reject(new CanError(CAN_ERROR_ID.CAN_BUS_CLOSED, msgType, data))
+        const onAbort = () => cancel(CAN_ERROR_ID.CAN_BUS_CLOSED)
+        signal.addEventListener('abort', onAbort, { once: true })
+        operation.clearWait = () => signal.removeEventListener('abort', onAbort)
+      } else if (extra?.deadlineUs !== undefined && !extra.kind) {
+        // Ordinary frames share one wait budget with the upstream scheduler.
+        const remainingUs = extra.deadlineUs - getTsUs()
+        if (remainingUs <= 0) {
+          reject(new CanError(CAN_ERROR_ID.CAN_WRITE_TIMEOUT, msgType, data))
+          return
         }
-        signal.addEventListener('abort', cancel, { once: true })
-        operation.detachAbort = () => signal.removeEventListener('abort', cancel)
+        const timer = setTimeout(
+          () => cancel(CAN_ERROR_ID.CAN_WRITE_TIMEOUT),
+          Math.ceil(remainingUs / 1000)
+        )
+        operation.clearWait = () => clearTimeout(timer)
       }
       const rank = extra?.kind === 'flowControl' ? 0 : extra?.kind === 'periodic' ? 1 : 2
       this.writeQueue.push(operation, rank)
@@ -731,7 +744,7 @@ export class SLCAN_CAN extends CanBase {
   private async processWriteOperation(operation: WriteOperation): Promise<void> {
     const { id, msgType, data, extra, resolve, reject } = operation
     // From serialPort.write onward the driver owns this transfer.
-    operation.detachAbort?.()
+    operation.clearWait?.()
     if (this.closed || extra?.signal?.aborted) {
       reject(new CanError(CAN_ERROR_ID.CAN_BUS_CLOSED, msgType, data))
       return

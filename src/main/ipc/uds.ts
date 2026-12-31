@@ -1054,7 +1054,12 @@ export function globalStop(emit = false): Promise<void> {
     })
     udsTesterMap.clear()
 
-    stopPanelCanPeriods()
+    try {
+      stopPanelCanPeriods()
+    } catch (err) {
+      // An unconfirmed stop must not prevent closing the underlying device.
+      sysLog.error(`Failed to stop periodic CAN during shutdown: ${err}`)
+    }
     someipPeriodMap.forEach((value, key) => {
       const client = someipMap.get(value.clientKey)
       if (client) {
@@ -1083,6 +1088,10 @@ export function globalStop(emit = false): Promise<void> {
       sysLog.info(`stop can device ${value.info.vendor}-${value.info.handle}`)
     })
     canBaseMap.clear()
+    if (timerMap.size) {
+      timerMap.clear()
+      publishCanPeriods()
+    }
 
     schMap.clear()
     // ethBaseMap.clear()
@@ -1433,28 +1442,40 @@ function publishCanPeriods() {
   if (win && !win.isDestroyed()) win.webContents.send('ipc-can-periods', [...timerMap.keys()])
 }
 
+function stopPanelCanPeriod(id: string) {
+  try {
+    timerMap.get(id)?.task.stop()
+    timerMap.delete(id)
+  } finally {
+    publishCanPeriods()
+  }
+}
+
 function stopPanelCanPeriods(panelId?: string) {
+  const errors: string[] = []
   for (const [key, { task }] of timerMap) {
     if (panelId !== undefined && !isPanelCanPeriod(key, panelId)) continue
-    task.stop()
-    timerMap.delete(key)
+    try {
+      task.stop()
+      timerMap.delete(key)
+    } catch (err) {
+      errors.push(err instanceof Error ? err.message : String(err))
+    }
   }
   publishCanPeriods()
+  if (errors.length) throw new Error(errors.join('\n'))
 }
 
 function startPanelCanPeriod(id: string, ia: CanInterAction) {
-  const base = canBaseMap.get(ia.channel)
-  if (!base) throw new Error('CAN device not found')
-  const existing = timerMap.get(id)
-  if (existing) {
-    existing.task.stop()
-    timerMap.delete(id)
-  }
   try {
+    const base = canBaseMap.get(ia.channel)
+    if (!base) throw new Error('CAN device not found')
+    timerMap.get(id)?.task.stop()
+    timerMap.delete(id)
     const item = createPanelCanPeriod(base, ia)
     timerMap.set(id, item)
   } finally {
-    // A failed replacement must not leave the previous task marked as running.
+    // Keep the previous task visible if its stop could not be confirmed.
     publishCanPeriods()
   }
 }
@@ -1494,15 +1515,24 @@ ipcMain.on('ipc-send-can-period', (_event, id: string, ia: CanInterAction) => {
   }
 })
 
-ipcMain.on('ipc-stop-can-period', (_event, id: string) => {
-  timerMap.get(id)?.task.stop()
-  timerMap.delete(id)
-  publishCanPeriods()
-})
-
-ipcMain.on('ipc-stop-panel-can-periods', (_event, panelId: string) => {
-  if (typeof panelId === 'string') stopPanelCanPeriods(panelId)
-})
+for (const [channel, stop] of [
+  ['ipc-stop-can-period', stopPanelCanPeriod],
+  ['ipc-stop-panel-can-periods', stopPanelCanPeriods]
+] as const) {
+  ipcMain.handle(channel, (_event, id: string) => {
+    if (typeof id !== 'string') throw new Error('Missing CAN interaction ID')
+    stop(id)
+  })
+  // Older renderers used fire-and-forget IPC and cannot receive a rejection.
+  ipcMain.on(channel, (_event, id: string) => {
+    if (typeof id !== 'string') return
+    try {
+      stop(id)
+    } catch (err) {
+      sysLog.error(`Failed to stop periodic CAN (${id}): ${err}`)
+    }
+  })
+}
 
 ipcMain.on('ipc-update-lin-signals', (event, ...arg) => {
   const dbIndex = arg[0] as string

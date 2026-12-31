@@ -2,6 +2,7 @@ import { CAN_ERROR_ID, CAN_ID_TYPE, CanError, getTsUs } from '../share/can'
 import type { CanBaseInfo, CanMessage, CanMsgType } from '../share/can'
 import type { CanBase, CanTxOptions } from './base'
 import timers from './build/Release/can_timer.node'
+import { getPeriodicStopError, PeriodicStopError, recordPeriodicStopError } from './nativePeriod'
 
 type Alarm = { arm(delayUs: number): void; close(): void }
 
@@ -14,6 +15,7 @@ type Period = {
   frame: CanMessage
   periodUs: number
   nativeId?: string
+  stopError?: PeriodicStopError
   due: number
   busy: boolean
   hookUntil?: number
@@ -27,7 +29,6 @@ type Pending = {
   extra?: CanTxOptions
   resolve(ts: number): void
   reject(error: unknown): void
-  signal?: AbortSignal
   deferLimit?: number
 }
 
@@ -98,18 +99,35 @@ class CanTxScheduler {
       this.deadline = 0
       this.pump()
     } catch (err) {
-      this.stop(task)
-      throw err
+      this.remove(task)
+      throw task.stopError ?? err
     }
     return {
       update: (data) => {
+        if (task.stopError) throw task.stopError
         if (!this.periods.has(task)) throw new Error('Periodic CAN task has stopped')
         const bytes = payload(data, frame.msgType.canfd)
         if (task.nativeId !== undefined) base.changePeriodData!(task.nativeId, bytes)
         task.frame.data = bytes
       },
-      stop: () => this.stop(task)
+      stop: () => {
+        this.remove(task)
+        if (task.stopError) throw task.stopError
+      }
     }
+  }
+
+  private stopNative(task: Period) {
+    if (task.nativeId === undefined) return
+    const id = task.nativeId
+    task.nativeId = undefined
+    try {
+      if (this.base.stopPeriodSend!(id) !== false) return
+    } catch (err) {
+      task.stopError = recordPeriodicStopError(this.base, task.frame, err)
+      return
+    }
+    task.stopError = recordPeriodicStopError(this.base, task.frame)
   }
 
   private startNative(task: Period) {
@@ -132,17 +150,19 @@ class CanTxScheduler {
       if (this.base.txPendingNode && task.nativeId !== undefined) {
         const delay = this.base.getPeriodDelayUs?.(task.nativeId)
         if (delay !== undefined && Number.isFinite(delay)) task.due = getTsUs() + delay
-        if (this.base.stopPeriodSend!(task.nativeId) === false) {
-          // Do not duplicate a hardware task whose shutdown was not confirmed.
-          this.periods.delete(task)
-          continue
-        }
-        task.nativeId = undefined
+        this.stopNative(task)
+        if (task.stopError) this.periods.delete(task)
       } else if (!this.base.txPendingNode && task.nativeId === undefined) {
         try {
           this.startNative(task)
         } catch (err) {
-          this.base.log?.error(getTsUs() - (global.startTs || 0), String(err))
+          // A failed enable may leave the board transmitting. Never fall back to JS then.
+          if (err instanceof PeriodicStopError) {
+            task.stopError = err
+            this.periods.delete(task)
+          } else {
+            this.base.log?.error(getTsUs() - (global.startTs || 0), String(err))
+          }
         }
       }
     }
@@ -150,9 +170,9 @@ class CanTxScheduler {
     this.pump()
   }
 
-  private stop(task: Period) {
+  private remove(task: Period) {
     if (!this.periods.delete(task)) return
-    if (task.nativeId !== undefined) this.base.stopPeriodSend!(task.nativeId)
+    this.stopNative(task)
     this.deadline = 0
     if (!this.closed) this.pump()
   }
@@ -161,7 +181,7 @@ class CanTxScheduler {
     this.closed = true
     this.alarm?.close()
     this.alarm = undefined
-    for (const task of this.periods) this.stop(task)
+    for (const task of this.periods) this.remove(task)
     if (this.inFlight) {
       this.inFlight.reject(new CanError(CAN_ERROR_ID.CAN_BUS_CLOSED, this.inFlight.type))
       this.inFlight = undefined
@@ -173,14 +193,15 @@ class CanTxScheduler {
     channels.delete(this.base)
   }
 
-  write(id: number, type: CanMsgType, data: Buffer, extra?: CanTxOptions, signal?: AbortSignal) {
+  write(id: number, type: CanMsgType, data: Buffer, extra?: CanTxOptions) {
     if (extra?.kind === 'flowControl') {
       // Flow control bypasses the data queues but still consumes a wire slot.
       this.accountFrame(type, getTsUs(), data.length)
       return this.base.writeBase(id, type, data, extra)
     }
     return new Promise<number>((resolve, reject) => {
-      const item: Pending = { id, type, data, extra, resolve, reject, signal }
+      const signal = extra?.signal
+      const item: Pending = { id, type, data, extra, resolve, reject }
       if (signal) {
         this.diagnostics.push(item)
         const cancel = () => {
@@ -304,6 +325,11 @@ class CanTxScheduler {
     const diagnostic = this.diagnostics.length && (this.preferDiagnostic || !this.normal.length)
     const queue = diagnostic ? this.diagnostics : this.normal
     const item = queue[0]
+    if (item.extra?.deadlineUs !== undefined && now >= item.extra.deadlineUs) {
+      queue.shift()
+      item.reject(new CanError(CAN_ERROR_ID.CAN_WRITE_TIMEOUT, item.type, item.data))
+      return this.normal.length || this.diagnostics.length ? now : Infinity
+    }
     if (this.periods.size) {
       const wireUs = this.slotUs(item.type, item.data.length)
       const queued = this.base.txConfirmation === 'queued'
@@ -333,7 +359,7 @@ class CanTxScheduler {
     }
 
     queue.shift()
-    this.preferDiagnostic = !item.signal
+    this.preferDiagnostic = !item.extra?.signal
     // Actual TX acknowledgements release the next frame directly. An adapter
     // reporting enqueue instead is additionally paced by the wire estimate.
     this.inFlight = item
@@ -400,6 +426,8 @@ export function startPeriodicCan(
     (type.remote && base.info.vendor === 'renode')
   )
     throw new CanError(CAN_ERROR_ID.CAN_PARAM_ERROR, type)
+  const blocked = getPeriodicStopError(base, message)
+  if (blocked) throw blocked
   const frame = { ...message, msgType: { ...type }, data: payload(message.data, type.canfd) }
   let scheduler = channels.get(base)
   if (!scheduler) {
@@ -409,7 +437,7 @@ export function startPeriodicCan(
   return scheduler.start(frame, periodUs)
 }
 
-/** ISO-TP data frames pass their cancellation signal for the in-flight limit and N_As timeout. */
+/** Keep ISO-TP cancellation active through the transport's last software queue. */
 export function writeCanFrame(
   base: CanBase,
   id: number,
@@ -418,12 +446,13 @@ export function writeCanFrame(
   extra?: CanTxOptions,
   signal?: AbortSignal
 ): Promise<number> {
-  if (closedChannels.has(base))
+  const options = signal ? { ...extra, signal } : extra
+  if (closedChannels.has(base) || options?.signal?.aborted)
     return Promise.reject(new CanError(CAN_ERROR_ID.CAN_BUS_CLOSED, type))
   const scheduler = channels.get(base)
   try {
-    if (scheduler) return scheduler.write(id, type, data, extra, signal)
-    return base.writeBase(id, type, data, extra)
+    if (scheduler) return scheduler.write(id, type, data, options)
+    return base.writeBase(id, type, data, options)
   } catch (err) {
     return Promise.reject(err)
   }

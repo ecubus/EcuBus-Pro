@@ -9,11 +9,12 @@ import {
   swapAddr,
   getLenByDlc,
   getDlcByLen,
+  getTsUs,
   CAN_ADDR_TYPE,
   CanMessage
 } from '../share/can'
 import { queue, QueueObject } from 'async'
-import { CAN_SOCKET, CanBase } from './base'
+import { CAN_SOCKET, CanBase, type CanTxOptions } from './base'
 import { writeCanFrame } from './txScheduler'
 import { v4 } from 'uuid'
 
@@ -305,10 +306,16 @@ export class CAN_TP implements CanTp {
       throw new TpError(TP_ERROR_ID.TP_LEN_ERROR, addr, data)
     }
   }
-  async sendCanFrame(addr: CanAddr, data: Buffer) {
+  private sendWithTimeout(
+    addr: CanAddr,
+    data: Buffer,
+    timeout: number,
+    submit: (options: CanTxOptions) => Promise<number>
+  ) {
     return new Promise<{ ts: number }>((resolve, reject) => {
-      // Never submit a deferred frame after N_As or a cancelled transfer.
+      // Cancel deferred data and flow control frames on N_As, N_Ar or shutdown.
       const pending = new AbortController()
+      const deadlineUs = getTsUs() + Math.max(1, timeout) * 1000
       const closed = this.abortAllController.signal
       const onClose = () => {
         clearTimeout(timer)
@@ -319,17 +326,10 @@ export class CAN_TP implements CanTp {
         closed.removeEventListener('abort', onClose)
         pending.abort()
         reject(new TpError(TP_ERROR_ID.TP_TIMEOUT_A, addr, data))
-      }, addr.nAs)
+      }, timeout)
       if (closed.aborted) return onClose()
       closed.addEventListener('abort', onClose, { once: true })
-      writeCanFrame(
-        this.base,
-        addrToId(addr),
-        { ...addr, uuid: this.uuid },
-        data,
-        undefined,
-        pending.signal
-      )
+      submit({ signal: pending.signal, deadlineUs })
         .then((ts) => {
           clearTimeout(timer)
           closed.removeEventListener('abort', onClose)
@@ -338,62 +338,38 @@ export class CAN_TP implements CanTp {
         .catch((err) => {
           clearTimeout(timer)
           closed.removeEventListener('abort', onClose)
-          reject(new TpError(TP_ERROR_ID.TP_BUS_ERROR, addr, data, err.message))
+          if (err instanceof CanError && err.errorId === CAN_ERROR_ID.CAN_WRITE_TIMEOUT) {
+            reject(new TpError(TP_ERROR_ID.TP_TIMEOUT_A, addr, data))
+          } else {
+            reject(new TpError(TP_ERROR_ID.TP_BUS_ERROR, addr, data, err.message))
+          }
         })
     })
   }
+  sendCanFrame(addr: CanAddr, data: Buffer) {
+    return this.sendWithTimeout(addr, data, addr.nAs, (options) =>
+      writeCanFrame(this.base, addrToId(addr), { ...addr, uuid: this.uuid }, data, options)
+    )
+  }
   async sendFC(addr: CanAddr, fs: number, listenOnly: boolean) {
-    return new Promise<{ ts: number; bs: number; stMin: number }>((resolve, reject) => {
-      const extAddr = []
-      if (addr.addrFormat == CAN_ADDR_FORMAT.EXTENDED || addr.addrFormat == CAN_ADDR_FORMAT.MIXED) {
-        if (addr.addrFormat == CAN_ADDR_FORMAT.EXTENDED) {
-          extAddr.push(Number(addr.TA))
-        } else {
-          extAddr.push(Number(addr.AE))
-        }
-      }
-      let stMin = addr.stMin
-      if (stMin > 127) {
-        stMin = 127
-      }
-      const bs = addr.bs
-      if (listenOnly || addr.addrType == CAN_ADDR_TYPE.FUNCTIONAL) {
-        resolve({
-          ts: 0,
-          bs,
-          stMin
-        })
-        return
-      }
-      const sendData = Buffer.from([...extAddr, 0x30 | (fs & 0xf), bs, stMin])
-      const maxLen = getLenByDlc(addr.dlc, addr.canfd)
-      let padding = addr.padding
-      if (maxLen < sendData.length) {
-        padding = false
-      }
-      const paddingData = Buffer.alloc(8).fill(Number(addr.paddingValue))
-      //copy senddata to paddingData
-      sendData.copy(paddingData, 0, 0, sendData.length)
-      const timer = setTimeout(() => {
-        reject(new TpError(TP_ERROR_ID.TP_TIMEOUT_A, addr, sendData))
-      }, addr.nAr)
-      // Flow control must not wait behind our own outgoing segmented payload.
-      writeCanFrame(this.base, addrToId(addr), addr, padding ? paddingData : sendData, {
-        kind: 'flowControl'
-      })
-        .then((ts) => {
-          clearTimeout(timer)
-          resolve({
-            ts,
-            bs,
-            stMin
-          })
-        })
-        .catch((err) => {
-          clearTimeout(timer)
-          reject(new TpError(TP_ERROR_ID.TP_BUS_ERROR, addr, sendData, err.message))
-        })
-    })
+    const stMin = Math.min(addr.stMin, 127)
+    const bs = addr.bs
+    if (listenOnly || addr.addrType == CAN_ADDR_TYPE.FUNCTIONAL) return { ts: 0, bs, stMin }
+
+    const extAddr = []
+    if (addr.addrFormat == CAN_ADDR_FORMAT.EXTENDED) extAddr.push(Number(addr.TA))
+    if (addr.addrFormat == CAN_ADDR_FORMAT.MIXED) extAddr.push(Number(addr.AE))
+    const sendData = Buffer.from([...extAddr, 0x30 | (fs & 0xf), bs, stMin])
+    let payload = sendData
+    if (addr.padding && getLenByDlc(addr.dlc, addr.canfd) >= sendData.length) {
+      payload = Buffer.alloc(8).fill(Number(addr.paddingValue))
+      sendData.copy(payload)
+    }
+    // Flow control must not wait behind our own outgoing segmented payload.
+    const { ts } = await this.sendWithTimeout(addr, sendData, addr.nAr, (options) =>
+      writeCanFrame(this.base, addrToId(addr), addr, payload, { ...options, kind: 'flowControl' })
+    )
+    return { ts, bs, stMin }
   }
   async waitFlowControl(socket: CAN_SOCKET, addr: CanAddr, waitTimes = 0, elapseMs = 0) {
     return new Promise<{ stMin: number; bs: number; recvTs: number }>((resolve, reject) => {

@@ -9,7 +9,8 @@ import {
   type CanMessage,
   type CanMsgType
 } from '../../src/main/share/can'
-import { CAN_TP } from '../../src/main/docan/cantp'
+import { CAN_TP, TP_ERROR_ID } from '../../src/main/docan/cantp'
+import { PeriodicStopError, recordPeriodicStopError } from '../../src/main/docan/nativePeriod'
 import {
   closeCanScheduler,
   frameTimeUs,
@@ -139,7 +140,66 @@ describe('CAN TX scheduling', () => {
     refreshCanTxHook(base)
     await advance(1000)
     expect(sent).toHaveLength(0)
-    expect(() => task.update(Buffer.of(1))).toThrow(/stopped/)
+    expect(() => task.update(Buffer.of(1))).toThrow(PeriodicStopError)
+    expect(() => task.stop()).toThrow(PeriodicStopError)
+    expect(() => startPeriodicCan(base, nm, 1000)).toThrow(PeriodicStopError)
+  })
+
+  it.each(['false', 'throw'])('remembers a failed stop (%s) after scheduler disposal', (mode) => {
+    const { base } = setup()
+    base.startPeriodSend = vi.fn(() => 'native')
+    base.changePeriodData = vi.fn()
+    base.stopPeriodSend = vi.fn().mockImplementationOnce(() => {
+      if (mode === 'throw') throw new Error('device disconnected')
+      return false
+    })
+    const task = startPeriodicCan(base, nm, 1000)
+    expect(() => task.stop()).toThrow(/0x510.*reopen/)
+    expect(() => task.stop()).toThrow(PeriodicStopError)
+    expect(() => task.update(Buffer.of(2))).toThrow(PeriodicStopError)
+    expect(() => startPeriodicCan(base, nm, 1000)).toThrow(PeriodicStopError)
+    expect(base.stopPeriodSend).toHaveBeenCalledOnce()
+    expect(base.startPeriodSend).toHaveBeenCalledOnce()
+
+    const extended = { ...type, idType: CAN_ID_TYPE.EXTENDED }
+    startPeriodicCan(base, { ...nm, msgType: extended }, 1000).stop()
+    startPeriodicCan(base, { ...nm, id: 0x511 }, 1000).stop()
+    expect(base.stopPeriodSend).toHaveBeenCalledTimes(3)
+    closeCanScheduler(base)
+    startPeriodicCan(setup().base, nm, 1000).stop()
+  })
+
+  it('does not resume software transmission when enabling a native buffer leaves it active', async () => {
+    const { base, sent } = setup()
+    base.txPendingNode = { callTxPending: async () => Buffer.of(42) } as any
+    base.startPeriodSend = () => {
+      throw recordPeriodicStopError(base, nm)
+    }
+    base.changePeriodData = vi.fn()
+    base.stopPeriodSend = vi.fn()
+    const task = startPeriodicCan(base, nm, 1000)
+    base.txPendingNode = undefined
+    refreshCanTxHook(base)
+    await advance(1000)
+    expect(sent).toHaveLength(0)
+    expect(() => task.stop()).toThrow(PeriodicStopError)
+    expect(() => startPeriodicCan(base, nm, 1000)).toThrow(PeriodicStopError)
+  })
+
+  it('closes remaining native tasks and rejects pending writes despite a failed stop', async () => {
+    const { base } = setup()
+    base.startPeriodSend = (frame) => String(frame.id)
+    base.changePeriodData = vi.fn()
+    base.stopPeriodSend = vi.fn((id) => id !== String(nm.id))
+    base.writeBase = vi.fn(() => new Promise<number>(() => {}))
+    const task = startPeriodicCan(base, nm, 1000)
+    startPeriodicCan(base, { ...nm, id: 0x511 }, 1000)
+    const pending = [1, 2].map((id) => writeCanFrame(base, id, type, nm.data))
+    closeCanScheduler(base)
+    expect(() => task.stop()).toThrow(PeriodicStopError)
+    expect(base.stopPeriodSend).toHaveBeenCalledTimes(2)
+    expect(base.writeBase).toHaveBeenCalledOnce()
+    for (const write of pending) await expect(write).rejects.toThrow()
   })
 
   it('checks adjacent native deadlines without polling the SDK for each download frame', async () => {
@@ -262,6 +322,28 @@ describe('CAN TX scheduling', () => {
     await expect(tp.sendCanFrame(addr, Buffer.of(0x21))).rejects.toThrow(/N_TIMEOUT_A/)
     await advance(1000)
     expect(sent.map((frame) => frame.id)).toEqual([nm.id])
+    tp.close(false)
+  })
+
+  it('drops overdue diagnostic frames when the scheduler wakes before the timeout callback', async () => {
+    const { base, sent } = setup()
+    startPeriodicCan(base, nm, 10000)
+    const tp = new CAN_TP(base)
+    clock.now = 9990
+    const addr = {
+      ...type,
+      canIdTx: '0x7e0',
+      addrFormat: CAN_ADDR_FORMAT.NORMAL,
+      nAs: 100
+    } as CanAddr
+    const expired = expect(tp.sendCanFrame(addr, Buffer.of(0x21))).rejects.toMatchObject({
+      errorId: TP_ERROR_ID.TP_TIMEOUT_A
+    })
+    await advance(100_000)
+    await expired
+    await advance(1000)
+    await writeCanFrame(base, 2, type, nm.data)
+    expect(sent.map((frame) => frame.id)).toEqual([nm.id, nm.id, 2])
     tp.close(false)
   })
 

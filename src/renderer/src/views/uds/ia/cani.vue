@@ -56,7 +56,9 @@
           size="small"
           plain
           style="width: 70px"
-          :disabled="!globalStart"
+          :disabled="
+            !globalStart || clearing || pendingPeriods.has(canPeriodKey(editIndex, row.uuid))
+          "
           @click="sendFrame(row)"
         >
           <Icon :icon="isSending(row) ? stopIcon : sendIcon" />
@@ -532,6 +534,7 @@ import deleteIcon from '@iconify/icons-material-symbols/delete'
 import editIcon from '@iconify/icons-material-symbols/edit-square-outline'
 import { ServiceItem, Sequence, getTxPduStr, getTxPdu } from 'nodeCan/uds'
 import { useDataStore } from '@r/stores/data'
+import { ipcErrorMessage } from '@r/util/ipcError'
 import { cloneDeep, isEqual } from 'lodash'
 import { onKeyStroke, onKeyUp } from '@vueuse/core'
 import { isEditableKeyEvent, shouldFocusIaRoot, shouldHandleIaShortcut } from './iaKeyGuard'
@@ -643,8 +646,12 @@ const props = defineProps<{
 const h = toRef(props, 'height')
 const editIndex = toRef(props, 'editIndex')
 const dataBase = useDataStore()
+const pendingPeriods = ref(new Set<string>())
+const clearing = ref(false)
 function isSending(row?: CanInterAction) {
-  return !!row && !!runtime.canPeriods[canPeriodKey(editIndex.value, row.uuid)]
+  if (!row) return false
+  const key = canPeriodKey(editIndex.value, row.uuid)
+  return pendingPeriods.value.has(key) || !!runtime.canPeriods[key]
 }
 const selectedSending = computed(() =>
   isSending(dataBase.ia[editIndex.value]?.action[popoverIndex.value])
@@ -867,12 +874,22 @@ function deleteFrame() {
   }
 }
 
-function deleteAllFrames() {
-  const actions = dataBase.ia[editIndex.value].action
-  window.electron.ipcRenderer.send('ipc-stop-panel-can-periods', editIndex.value)
-  actions.length = 0
-  popoverIndex.value = -1
-  xGrid.value?.clearCurrentRow()
+async function deleteAllFrames() {
+  if (clearing.value) return
+  const id = editIndex.value
+  const actions = dataBase.ia[id].action
+  clearing.value = true
+  try {
+    await window.electron.ipcRenderer.invoke('ipc-stop-panel-can-periods', id)
+    if (dataBase.ia[id]?.action !== actions || editIndex.value !== id) return
+    actions.length = 0
+    popoverIndex.value = -1
+    xGrid.value?.clearCurrentRow()
+  } catch (err) {
+    ElMessage.error(ipcErrorMessage(err))
+  } finally {
+    clearing.value = false
+  }
 }
 
 function copyFrame() {
@@ -1018,22 +1035,28 @@ onKeyStroke(
   iaShortcutListener
 )
 
-function sendFrame(frame: CanInterAction) {
+async function sendFrame(frame: CanInterAction) {
   if (frame.trigger.type === 'manual') {
     window.electron.ipcRenderer.send('ipc-send-can', cloneDeep(frame))
     return
   }
   const key = canPeriodKey(editIndex.value, frame.uuid)
-  if (runtime.canPeriods[key]) {
-    runtime.removeCanPeriod(key)
-    window.electron.ipcRenderer.send('ipc-stop-can-period', key)
-    return
+  if (clearing.value || pendingPeriods.value.has(key)) return
+  pendingPeriods.value.add(key)
+  try {
+    if (runtime.canPeriods[key]) {
+      await window.electron.ipcRenderer.invoke('ipc-stop-can-period', key)
+      runtime.removeCanPeriod(key)
+    } else {
+      await window.electron.ipcRenderer.invoke('ipc-send-can-period', key, cloneDeep(frame))
+      runtime.setCanPeriod(key, true)
+    }
+  } catch (err) {
+    // The main process publishes the surviving tasks even on partial failure.
+    ElMessage.error(ipcErrorMessage(err))
+  } finally {
+    pendingPeriods.value.delete(key)
   }
-  runtime.setCanPeriod(key, true)
-  window.electron.ipcRenderer.invoke('ipc-send-can-period', key, cloneDeep(frame)).catch((err) => {
-    runtime.removeCanPeriod(key)
-    ElMessage.error(err.message)
-  })
 }
 
 const devices = computed(() => {

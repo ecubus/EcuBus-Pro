@@ -22,6 +22,10 @@ import { closeCanScheduler, refreshCanTxHook, writeCanFrame } from './txSchedule
 export interface CanTxOptions {
   database?: string
   name?: string
+  /** Cancel a queued transfer until the transport hands the frame to its driver. */
+  signal?: AbortSignal
+  /** Monotonic getTsUs() deadline, including time spent waiting in software queues. */
+  deadlineUs?: number
   /** Used by serialized transports to distinguish due frames from queued data. */
   kind?: 'periodic' | 'flowControl'
 }

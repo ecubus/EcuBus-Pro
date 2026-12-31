@@ -9,11 +9,12 @@ import type { CardInfo } from './shapes/cardInfo'
 import { ReplayProgress } from './shapes/replayProgress'
 import * as joint from '@joint/core'
 import { EventEmitter } from 'events'
-import { ElMessageBox } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { ignoreDialogDismissal } from './dialog'
 import { UdsDevice } from 'nodeCan/uds'
 import { Layout } from '../layout'
 import { useDataStore } from '@r/stores/data'
+import { ipcErrorMessage } from '@r/util/ipcError'
 import nodeConfig from './nodeConfig.vue'
 import { h, ref } from 'vue'
 import { useProjectStore } from '@r/stores/project'
@@ -522,17 +523,23 @@ export class UDSView {
       return e
     }
     const element = new IG(this.paper!, this.graph, id, data, -200, -200)
-    element.on('remove', (ceil) => {
+    element.on('remove', async (ceil) => {
       const dataBase = useDataStore()
+      const panel = dataBase.ia[id]
+      if (panel?.type === 'can') {
+        try {
+          await window.electron.ipcRenderer.invoke('ipc-stop-panel-can-periods', id)
+        } catch (err) {
+          ElMessage.error(ipcErrorMessage(err))
+          return
+        }
+        if (this.ceilMap.get(id) !== ceil || dataBase.ia[id] !== panel) return
+      }
 
       ceil.events.removeAllListeners()
       this.graph.removeCells([ceil.rect])
-      console.log('remove', ceil.getId())
-      if (dataBase.ia[ceil.getId()]?.type === 'can') {
-        window.electron.ipcRenderer.send('ipc-stop-panel-can-periods', ceil.getId())
-      }
-      this.layout.removeWin(`${ceil.getId()}_ia`)
-      delete dataBase.ia[ceil.getId()]
+      this.layout.removeWin(`${id}_ia`)
+      delete dataBase.ia[id]
     })
     element.on('edit', (ceil) => {
       const dataBase = useDataStore()

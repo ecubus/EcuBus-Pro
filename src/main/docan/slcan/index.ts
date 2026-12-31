@@ -104,6 +104,7 @@ interface WriteOperation {
   msgType: CanMsgType
   data: Buffer
   extra?: CanTxOptions
+  detachAbort?: () => void
   resolve: (value: number) => void
   reject: (reason: CanError) => void
 }
@@ -602,6 +603,7 @@ export class SLCAN_CAN extends CanBase {
 
       // Reject queued writes before clearing them so no task stays busy forever.
       this.writeQueue.remove(({ data: item }) => {
+        item.detachAbort?.()
         item.reject(
           new CanError(
             isReset ? CAN_ERROR_ID.CAN_BUS_ERROR : CAN_ERROR_ID.CAN_BUS_CLOSED,
@@ -695,8 +697,6 @@ export class SLCAN_CAN extends CanBase {
   }
 
   writeBase(id: number, msgType: CanMsgType, data: Buffer, extra?: CanTxOptions): Promise<number> {
-    const cmdId = `writeBase-${id}-${this.msgTypeToNumber(msgType)}`
-
     if (msgType.canfd && data.length > 64) {
       throw new CanError(CAN_ERROR_ID.CAN_PARAM_ERROR, msgType, data)
     }
@@ -705,39 +705,42 @@ export class SLCAN_CAN extends CanBase {
       throw new CanError(CAN_ERROR_ID.CAN_PARAM_ERROR, msgType, data)
     }
 
-    return this._writeBase(id, msgType, cmdId, data, extra)
-  }
-
-  private _writeBase(
-    id: number,
-    msgType: CanMsgType,
-    cmdId: string,
-    data: Buffer,
-    extra?: CanTxOptions
-  ): Promise<number> {
-    return new Promise<number>(
-      (resolve: (value: number) => void, reject: (reason: CanError) => void) => {
-        // Leave the current serial write intact and prioritize the next one.
-        const rank = extra?.kind === 'flowControl' ? 0 : extra?.kind === 'periodic' ? 1 : 2
-        this.writeQueue.push(
-          {
-            id,
-            msgType,
-            data,
-            extra,
-            resolve,
-            reject
-          },
-          rank
-        )
+    return new Promise<number>((resolve, reject) => {
+      const signal = extra?.signal
+      if (this.closed || signal?.aborted) {
+        reject(new CanError(CAN_ERROR_ID.CAN_BUS_CLOSED, msgType, data))
+        return
       }
-    )
+      const operation: WriteOperation = { id, msgType, data, extra, resolve, reject }
+      if (signal) {
+        const cancel = () => {
+          // A stalled drain may keep the queue blocked indefinitely.
+          this.writeQueue.remove((item) => item.data === operation)
+          reject(new CanError(CAN_ERROR_ID.CAN_BUS_CLOSED, msgType, data))
+        }
+        signal.addEventListener('abort', cancel, { once: true })
+        operation.detachAbort = () => signal.removeEventListener('abort', cancel)
+      }
+      const rank = extra?.kind === 'flowControl' ? 0 : extra?.kind === 'periodic' ? 1 : 2
+      this.writeQueue.push(operation, rank)
+    })
   }
   getTs(): number {
     return getTsUs() - this.startTime
   }
   private async processWriteOperation(operation: WriteOperation): Promise<void> {
     const { id, msgType, data, extra, resolve, reject } = operation
+    // From serialPort.write onward the driver owns this transfer.
+    operation.detachAbort?.()
+    if (this.closed || extra?.signal?.aborted) {
+      reject(new CanError(CAN_ERROR_ID.CAN_BUS_CLOSED, msgType, data))
+      return
+    }
+    // A drain can resume before an overdue timeout callback has run.
+    if (extra?.deadlineUs !== undefined && getTsUs() >= extra.deadlineUs) {
+      reject(new CanError(CAN_ERROR_ID.CAN_WRITE_TIMEOUT, msgType, data))
+      return
+    }
 
     try {
       const slcanMessage = this.formatSlcanMessage(id, msgType, data)

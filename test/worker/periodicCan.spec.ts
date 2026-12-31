@@ -108,6 +108,27 @@ Util.Init(async () => {
     expect(channel.writeBase).not.toHaveBeenCalled()
   })
 
+  it('reports unconfirmed stops through the worker API and blocks a duplicate start', async () => {
+    const { node, channel } = await createHookNode(`
+const assert = require('node:assert/strict')
+Util.Init(async () => {
+  const task = await start()
+  const unconfirmed = /Cannot confirm periodic CAN 0x510 stopped/
+  await assert.rejects(task.stop(), unconfirmed)
+  await assert.rejects(task.stop(), unconfirmed)
+  await assert.rejects(task.update([2]), unconfirmed)
+  await assert.rejects(start(), unconfirmed)
+  const other = await startPeriodicCan({ id: 0x511, data: [1], periodUs: 10_000, database: '' })
+  await other.stop()
+})`)
+    vi.mocked(channel.stopPeriodSend!).mockReturnValueOnce(false)
+    await node.start()
+    await node.closeAsync()
+    expect(channel.startPeriodSend).toHaveBeenCalledTimes(2)
+    expect(channel.stopPeriodSend).toHaveBeenCalledTimes(2)
+    expect(channel.changePeriodData).not.toHaveBeenCalled()
+  })
+
   it('restores the previous hook when asynchronous Init fails', async () => {
     const { node, channel } = await createHookNode(`
 setTxPending(() => undefined)

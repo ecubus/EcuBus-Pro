@@ -74,7 +74,7 @@ afterEach(() => {
 
 it('updates and stops the original task after deleting the preceding manual row', async () => {
   const rows = data.ia[panel].action
-  view.sendFrame(rows[1])
+  await view.sendFrame(rows[1])
   expect(invoke).toHaveBeenCalledWith('ipc-send-can-period', key, rows[1])
   view.popoverIndex = 0
   view.deleteFrame()
@@ -88,31 +88,65 @@ it('updates and stops the original task after deleting the preceding manual row'
   view.formData.data = ['22']
   await nextTick()
   expect(send).toHaveBeenCalledWith('ipc-update-can-period', key, rows[0])
-  view.sendFrame(rows[0])
-  expect(invoke).toHaveBeenCalledTimes(1)
-  expect(send).toHaveBeenLastCalledWith('ipc-stop-can-period', key)
+  await view.sendFrame(rows[0])
+  expect(invoke).toHaveBeenCalledTimes(2)
+  expect(invoke).toHaveBeenLastCalledWith('ipc-stop-can-period', key)
   expect(view.selectedSending).toBe(false)
 })
 
-it('pastes a separate task even for the same CAN ID and clears by panel despite stale UI state', () => {
+it('pastes a separate task even for the same CAN ID and clears by panel despite stale UI state', async () => {
   const rows = data.ia[panel].action
   view.popoverIndex = 1
-  view.sendFrame(rows[1])
+  await view.sendFrame(rows[1])
   view.copyFrame()
   view.pasteFrame()
   expect(rows[2].uuid).not.toBe(uuid)
   expect(view.isSending(rows[2])).toBe(false)
-  view.sendFrame(rows[2])
+  await view.sendFrame(rows[2])
   expect(invoke).toHaveBeenLastCalledWith(
     'ipc-send-can-period',
     canPeriodKey(panel, rows[2].uuid),
     rows[2]
   )
   runtime.canPeriods = { [otherKey]: true }
-  view.deleteAllFrames()
+  await view.deleteAllFrames()
   expect(rows).toHaveLength(0)
-  expect(send).toHaveBeenCalledWith('ipc-stop-panel-can-periods', panel)
+  expect(invoke).toHaveBeenCalledWith('ipc-stop-panel-can-periods', panel)
   expect(runtime.canPeriods[otherKey]).toBe(true)
+})
+
+it('retains the stop action on an unconfirmed stop and ignores a second click while pending', async () => {
+  const rows = data.ia[panel].action
+  view.popoverIndex = 1
+  runtime.canPeriods[key] = true
+  invoke.mockRejectedValueOnce(
+    new Error("Error invoking remote method 'ipc-stop-can-period': Error: Cannot confirm CAN stop")
+  )
+  const stopping = view.sendFrame(rows[1])
+  view.sendFrame(rows[1])
+  expect(view.selectedSending).toBe(true)
+  await stopping
+  expect(invoke).toHaveBeenCalledExactlyOnceWith('ipc-stop-can-period', key)
+  expect(ElMessage.error).toHaveBeenCalledWith('Cannot confirm CAN stop')
+  expect(runtime.canPeriods[key]).toBe(true)
+  view.deleteFrame()
+  expect(rows).toHaveLength(2)
+})
+
+it('keeps the rows and the main process task state when a panel stop fails', async () => {
+  const rows = data.ia[panel].action
+  runtime.canPeriods[key] = true
+  const errors = 'Cannot confirm CAN stop: 0x142\nCannot confirm CAN stop: 0x143'
+  invoke.mockRejectedValueOnce(
+    new Error(`Error invoking remote method 'ipc-stop-panel-can-periods': Error: ${errors}`)
+  )
+  const clearing = view.deleteAllFrames()
+  view.sendFrame(rows[1])
+  expect(invoke).toHaveBeenCalledExactlyOnceWith('ipc-stop-panel-can-periods', panel)
+  await clearing
+  expect(rows).toHaveLength(2)
+  expect(view.isSending(rows[1])).toBe(true)
+  expect(ElMessage.error).toHaveBeenCalledWith(errors)
 })
 
 it('mirrors a signal edit to a copied panel that shares the same row UUID', () => {

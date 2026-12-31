@@ -569,7 +569,8 @@ export enum CAN_ERROR_ID {
   CAN_BUS_CLOSED,
   CAN_INTERNAL_ERROR,
   CAN_PARAM_ERROR,
-  CAN_DRIVER_SILENT
+  CAN_DRIVER_SILENT,
+  CAN_WRITE_TIMEOUT
 }
 
 const canErrorMap: Record<CAN_ERROR_ID, string> = {
@@ -579,7 +580,8 @@ const canErrorMap: Record<CAN_ERROR_ID, string> = {
   [CAN_ERROR_ID.CAN_INTERNAL_ERROR]: 'dll lib internal error',
   [CAN_ERROR_ID.CAN_BUS_CLOSED]: 'bus closed',
   [CAN_ERROR_ID.CAN_PARAM_ERROR]: 'param error',
-  [CAN_ERROR_ID.CAN_DRIVER_SILENT]: 'driver silent'
+  [CAN_ERROR_ID.CAN_DRIVER_SILENT]: 'driver silent',
+  [CAN_ERROR_ID.CAN_WRITE_TIMEOUT]: 'write timeout'
 }
 
 export function getTsUs() {

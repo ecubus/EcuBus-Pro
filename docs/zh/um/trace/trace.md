@@ -17,13 +17,13 @@
 
 ## 拖放BLF/ASC文件
 
-将 BLF 或 ASC 文件拖入 Trace 窗口即可分页查看。两种格式都支持 CAN 和 CAN FD。对于 Logger 录制的 ASC 文件，还可以查看 LIN 报文、错误、休眠和唤醒事件。仅查看 LIN 日志无需连接设备。要按时间播放，请使用[回放](../replay/replay.md)。
+将 BLF 或 ASC 文件拖放到 Trace 中，即可按页浏览记录。 Trace 可从这两种格式中读取 CAN 和 CAN FD 帧。它还可从 Logger 记录的 ASC 文件中读取 LIN 帧、错误以及休眠和唤醒事件。无需连接设备即可检查 LIN 文件。如需定时回放，请使用 [回放](../replay/replay.md)。
 
 ![拖放](../../../media/um/trace/drag-drop.png)
 
 ### 通道映射
 
-当文件中有 CAN 通道且项目已配置 CAN 设备时，可在通道映射对话框中选择设备，用关联的 DBC 解码报文和信号。LIN 通道单独显示为 `L1`、`L2` 等。纯 LIN 文件会跳过 CAN 映射对话框。
+如果文件包含 CAN 通道且项目中存在 CAN 设备，映射对话框可让你将通道分配给设备以进行 DBC 解码。 Trace 会将 LIN 通道分别显示为 `L1`、`L2` 等。仅含 LIN 的文件会跳过 CAN 映射对话框。
 
 ![通道映射](../../../media/um/trace/channel-map.png)
 

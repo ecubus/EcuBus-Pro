@@ -1,5 +1,22 @@
 # EcuBus-Pro 发布说明
 
+## 0.8.71
+
+自 v0.8.70 以来的变更
+
+- **CANopen 破坏性变更** — Worker 脚本现使用 CANopen v8 API。已移除针对旧脚本的兼容层。请按照[迁移指南](https://github.com/DaxBot/node-canopen/blob/main/MIGRATION.md)更新受影响的脚本。 ([#505](https://github.com/ecubus/EcuBus-Pro/pull/505)、[#508](https://github.com/ecubus/EcuBus-Pro/pull/508))
+- **回放现仅支持离线模式** — 回放在本地提供帧数据而不会在总线上传输，即使项目保存时启用了在线回放也是如此。 ([#506](https://github.com/ecubus/EcuBus-Pro/pull/506))
+- **LIN 日志** — 在 Trace 中打开 LIN 以及混合 CAN/LIN 的 ASC 日志。回放按总线和通道路由帧，并保留 LIN 时序和校验和。
+- **J1939** — 从实时流量或粘贴的 CAN 帧中查看当前激活（DM1）和先前激活（DM2）的故障。粘贴的捕获数据与实时故障历史保持分离。 ([#507](https://github.com/ecubus/EcuBus-Pro/pull/507))
+- **XCP** — 在数据、图表、仪表和面板中显示来自 XCP 读取的标量 A2L 信号以及映射的 DAQ 采样。
+- **CAN** — 从交互面板或使用脚本中的 `startPeriodicCan`，在 ISO-TP 下载的同时调度周期性帧。
+- **网络** — 搜索树、平移和缩放画布、保存布局，并通过卡片控制节点、记录器和回放。 ([#510](https://github.com/ecubus/EcuBus-Pro/pull/510))
+- **日志记录** — 修复了 Vector CAN 捕获以及 ASC/BLF 回放中的帧处理问题。实时 ASC 导出现在包含缓冲帧和测量开始时间。 Trace 还防止空导出以及重复使用已清除的数据。 ([#506](https://github.com/ecubus/EcuBus-Pro/pull/506))
+- **CAN 时序** — 修复了 Kvaser 和 Vector 适配器上的比特率设置，并增加了对无效位时序的检查。 ISO-TP 现在可以处理在首次发送确认之前到达的流控帧。 ([#507](https://github.com/ecubus/EcuBus-Pro/pull/507))
+- **LIN** — 修复了 LinCable 从节点响应的增强校验和计算，改为使用受保护标识符。
+- **代理支持** — 登录、令牌刷新和插件市场下载现在使用 Electron 的代理设置。 ([#511](https://github.com/ecubus/EcuBus-Pro/issues/511))
+- **构建** — PostHog 分析现可在构建时配置。
+
 ## 0.8.70
 
 自 v0.8.69 以来的变更：

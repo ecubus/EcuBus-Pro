@@ -46,9 +46,9 @@ const timer = setInterval(() => console.log('One second elapsed'), 1000)
 Util.End(() => clearInterval(timer))
 ```
 
-#### Periodic CAN frames
+#### 周期性 CAN 帧
 
-Use `startPeriodicCan` in a script or test node to schedule a frame once. The channel then sends the latest payload on each cycle. This example schedules a network management frame every 100 ms. Press **u** to change the second byte without restarting the cycle.
+在脚本或测试节点中使用 `startPeriodicCan` 来安排一次帧的发送。随后通道会在每个周期发送最新的有效载荷。此示例每 100 ms 安排一次网络管理帧。按 **u** 可更改第二个字节而无需重启周期。
 
 ```typescript
 import { startPeriodicCan, type PeriodicCanTask, Util } from 'ECB'
@@ -69,18 +69,18 @@ Util.End(async () => {
 })
 ```
 
-- `periodUs` is in whole microseconds, with a minimum of 1,000. Set `device` to the channel name when the node has multiple CAN channels.
-- The default is a standard classic CAN data frame. For CAN FD, set `msgType: { canfd: true, brs: true }` on a compatible channel. To reuse a frame passed to `output`, use `await startPeriodicCan({ ...frame, periodUs: 100_000 })`.
-- All periodic frames share the same [channel scheduler](../can/can.md). It checks the nearest periodic deadline and estimates how long frames already in flight will occupy the bus before submitting more download data. No priority setting is needed.
-- On supported Kvaser channels, any periodic task can run on the device when a buffer is available. For host scheduling, supported adapters send directly from a native thread. Other adapters use a native timer to wake the main process. If you register `setTxPending`, each frame waits for that script callback, which can add jitter.
-- `update` accepts a `Buffer`, `Uint8Array` or byte array. `stop` prevents future scheduling. Frames already submitted to the driver may still be sent. The node releases all remaining tasks on exit.
+- `periodUs` 以整微秒为单位，最小值为 1,000。当节点具有多个 CAN 通道时，将 `device` 设置为通道名称。
+- 默认为标准经典 CAN 数据帧。对于 CAN FD，请在兼容的通道上设置 `msgType: { canfd: true, brs: true }`。要复用传给 `output` 的帧，请使用 `await startPeriodicCan({ ...frame, periodUs: 100_000 })`。
+- 所有周期性帧共享同一个 [通道调度器](../can/can.md)。它会检查最近的周期性截止时间，并估算已在传输中的帧在提交更多下载数据之前会占用总线多长时间。无需设置优先级。
+- 在受支持的 Kvaser 通道上，当有可用缓冲区时，任何周期性任务都可以在设备上运行。对于主机调度，受支持的适配器直接从原生线程发送。其他适配器使用原生定时器唤醒主进程。如果注册了 `setTxPending`，每个帧都会等待该脚本回调，这可能会增加抖动。
+- `update` 接受 `Buffer`、`Uint8Array` 或字节数组。 `stop` 会阻止后续调度。已提交给驱动程序的帧仍可能会被发送。节点在退出时会释放所有剩余任务。
 
 #### 按键事件
 
 监听按键事件，您可以在按键被按下时执行一些操作。
 
 ```typescript
-// listen to the key event
+// 监听按键事件
 Util.OnKey('s', () => {
   output(canMsg)
 })

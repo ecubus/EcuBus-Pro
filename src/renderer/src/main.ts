@@ -183,6 +183,9 @@ if (window.params.id) {
   }
   runtimeChannel.postMessage(undefined)
 } else {
+  window.electron.ipcRenderer.on('ipc-can-periods', (_event, keys: string[]) => {
+    runtimeStore.canPeriods = Object.fromEntries(keys.map((key) => [key, true]))
+  })
   const dataParseWorker = new DataParseWorker()
   const started = useMeasurementStarted()
   watch(

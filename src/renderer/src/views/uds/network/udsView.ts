@@ -528,6 +528,9 @@ export class UDSView {
       ceil.events.removeAllListeners()
       this.graph.removeCells([ceil.rect])
       console.log('remove', ceil.getId())
+      if (dataBase.ia[ceil.getId()]?.type === 'can') {
+        window.electron.ipcRenderer.send('ipc-stop-panel-can-periods', ceil.getId())
+      }
       this.layout.removeWin(`${ceil.getId()}_ia`)
       delete dataBase.ia[ceil.getId()]
     })

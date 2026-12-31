@@ -34,7 +34,11 @@ import {
   getTsUs,
   swapAddr
 } from '../share/can'
-import { buildCanInterPayload, interactionPayloadLength } from '../share/canIaData'
+import {
+  buildCanInterPayload,
+  interactionPayloadLength,
+  isPanelCanPeriod
+} from '../share/canIaData'
 import { CAN_SOCKET, CanBase } from '../docan/base'
 import { startPeriodicCan, type PeriodicCanTask } from '../docan/txScheduler'
 import { CAN_TP, TpError } from '../docan/cantp'
@@ -1050,8 +1054,7 @@ export function globalStop(emit = false): Promise<void> {
     })
     udsTesterMap.clear()
 
-    timerMap.forEach(({ task }) => task.stop())
-    timerMap.clear()
+    stopPanelCanPeriods()
     someipPeriodMap.forEach((value, key) => {
       const client = someipMap.get(value.clientKey)
       if (client) {
@@ -1422,11 +1425,41 @@ ipcMain.on('ipc-update-can-period', (event, ...arg) => {
     pushPeriodPayload(item, linkedPayload(item.ia))
   }
 })
+
+// Detached IA windows receive runtime state from the main renderer. Publish only
+// on task changes, never on periodic ticks or payload edits.
+function publishCanPeriods() {
+  const win = logQ.mainWin
+  if (win && !win.isDestroyed()) win.webContents.send('ipc-can-periods', [...timerMap.keys()])
+}
+
+function stopPanelCanPeriods(panelId?: string) {
+  for (const [key, { task }] of timerMap) {
+    if (panelId !== undefined && !isPanelCanPeriod(key, panelId)) continue
+    task.stop()
+    timerMap.delete(key)
+  }
+  publishCanPeriods()
+}
+
 function startPanelCanPeriod(id: string, ia: CanInterAction) {
   const base = canBaseMap.get(ia.channel)
   if (!base) throw new Error('CAN device not found')
-  timerMap.get(id)?.task.stop()
-  timerMap.delete(id)
+  const existing = timerMap.get(id)
+  if (existing) {
+    existing.task.stop()
+    timerMap.delete(id)
+  }
+  try {
+    const item = createPanelCanPeriod(base, ia)
+    timerMap.set(id, item)
+  } finally {
+    // A failed replacement must not leave the previous task marked as running.
+    publishCanPeriods()
+  }
+}
+
+function createPanelCanPeriod(base: CanBase, ia: CanInterAction): timerType {
   const fd = ia.type.includes('fd')
   const data = linkedPayload(ia)
   const task = startPeriodicCan(
@@ -1446,7 +1479,7 @@ function startPanelCanPeriod(id: string, ia: CanInterAction) {
     },
     Math.round((ia.trigger.period ?? 10) * 1000)
   )
-  timerMap.set(id, { task, ia, data })
+  return { task, ia, data }
 }
 
 ipcMain.handle('ipc-send-can-period', (_event, id: string, ia: CanInterAction) =>
@@ -1464,6 +1497,11 @@ ipcMain.on('ipc-send-can-period', (_event, id: string, ia: CanInterAction) => {
 ipcMain.on('ipc-stop-can-period', (_event, id: string) => {
   timerMap.get(id)?.task.stop()
   timerMap.delete(id)
+  publishCanPeriods()
+})
+
+ipcMain.on('ipc-stop-panel-can-periods', (_event, panelId: string) => {
+  if (typeof panelId === 'string') stopPanelCanPeriods(panelId)
 })
 
 ipcMain.on('ipc-update-lin-signals', (event, ...arg) => {

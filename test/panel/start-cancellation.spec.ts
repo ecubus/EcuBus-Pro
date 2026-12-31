@@ -13,7 +13,12 @@ function functions(file: string, names: string[]) {
     .join('\n')
 }
 const code = ts.transpileModule(
-  functions('src/main/ipc/uds.ts', ['globalStart', 'globalStop']) +
+  functions('src/main/ipc/uds.ts', [
+    'globalStart',
+    'globalStop',
+    'stopPanelCanPeriods',
+    'publishCanPeriods'
+  ]) +
     '\n' +
     functions('src/main/serial/index.ts', ['openSerialDevice']) +
     '\n' +
@@ -50,8 +55,11 @@ it.each([
     pluginStop = vi.fn(),
     nextPluginStart = vi.fn()
   const controller = new AbortController()
+  const notify = vi.fn()
+  const stopPeriod = vi.fn()
   const context: any = {
     exports: {},
+    logQ: { mainWin: { isDestroyed: () => false, webContents: { send: notify } } },
     waitForStart,
     global: { deviceIndexMap: new Map() },
     startController: controller,
@@ -160,7 +168,11 @@ it.each([
     controller.signal
   )
   await entered
+  context.timerMap.set('ia:row', { task: { stop: stopPeriod } })
   await context.exports.globalStop()
+  expect(stopPeriod).toHaveBeenCalledOnce()
+  expect(context.timerMap.size).toBe(0)
+  expect(notify).toHaveBeenCalledWith('ipc-can-periods', [])
   expect(context.clearA2lBindings).toHaveBeenCalledOnce()
   await expect(starting).rejects.toThrow()
   if (phase.startsWith('node')) expect(nodeClose).toHaveBeenCalledOnce()

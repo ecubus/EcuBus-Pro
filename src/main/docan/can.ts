@@ -14,6 +14,7 @@ import { Candle_CAN } from './candle'
 import { RENODE_CAN } from './renode'
 import { CANSUB_CAN } from './cansub'
 import { ETAS_CAN } from './etas'
+import { CORTEXCAN_CAN } from './cortexcan'
 
 const libPath = path.dirname(dllLib)
 PEAK_TP.loadDllPath(libPath)
@@ -47,6 +48,8 @@ export function openCanDevice(canDevice: CanBaseInfo) {
     canBase = new CANSUB_CAN(canDevice)
   } else if (canDevice.vendor == 'etas') {
     canBase = new ETAS_CAN(canDevice)
+  } else if (canDevice.vendor == 'cortexcan') {
+    canBase = new CORTEXCAN_CAN(canDevice)
   }
 
   return canBase
@@ -76,6 +79,8 @@ export function getCanVersion(vendor: string) {
     return CANSUB_CAN.getLibVersion()
   } else if (vendor === 'ETAS') {
     return ETAS_CAN.getLibVersion()
+  } else if (vendor === 'CORTEXCAN') {
+    return CORTEXCAN_CAN.getLibVersion()
   } else {
     return 'Not supported'
   }
@@ -105,6 +110,8 @@ export function getCanDevices(vendor: string) {
     return CANSUB_CAN.getValidDevices()
   } else if (vendor === 'ETAS') {
     return ETAS_CAN.getValidDevices()
+  } else if (vendor === 'CORTEXCAN') {
+    return CORTEXCAN_CAN.getValidDevices()
   } else {
     return []
   }

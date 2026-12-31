@@ -29,6 +29,7 @@ import {
 import {
   CAN_ID_TYPE,
   CanInterAction,
+  canVendorLabel,
   Signal as CanSignal,
   formatError,
   getTsUs,
@@ -467,12 +468,16 @@ async function globalStart(
           }
         }
 
-        sysLog.info(`start can device ${canDevice.vendor}-${canDevice.handle} success`)
+        sysLog.info(
+          `start can device ${canVendorLabel(canDevice.vendor, 'original')}-${canDevice.handle} success`
+        )
         if (canBase) {
           canBase.event.on('close', (errMsg) => {
             canBase.event.removeAllListeners()
             if (errMsg) {
-              sysLog.error(`${canDevice.vendor}-${canDevice.handle} error: ${errMsg}`)
+              sysLog.error(
+                `${canVendorLabel(canDevice.vendor, 'original')}-${canDevice.handle} error: ${errMsg}`
+              )
               globalStop(true)
             }
           })
@@ -1077,7 +1082,9 @@ export function globalStop(emit = false): Promise<void> {
 
     canBaseMap.forEach((value) => {
       value.close()
-      sysLog.info(`stop can device ${value.info.vendor}-${value.info.handle}`)
+      sysLog.info(
+        `stop can device ${canVendorLabel(value.info.vendor, 'original')}-${value.info.handle}`
+      )
     })
     canBaseMap.clear()
 
@@ -1206,7 +1213,7 @@ ipcMain.handle('ipc-run-sequence', async (event, ...arg) => {
           await uds.runSequence(seqIndex, cycle)
         } else {
           throw new Error(
-            `can device ${device.canDevice.vendor}-${device.canDevice.handle} not found`
+            `can device ${canVendorLabel(device.canDevice.vendor, 'original')}-${device.canDevice.handle} not found`
           )
         }
       } else if (device.type == 'eth' && device.ethDevice) {
@@ -1276,7 +1283,9 @@ ipcMain.on('ipc-send-can', async (event, ...arg) => {
     const fd = ia.type.includes('fd')
     if (fd) {
       if (canBase.info.canfd == false) {
-        sysLog.error(`can device ${canBase.info.vendor}-${canBase.info.handle} not enable canfd`)
+        sysLog.error(
+          `can device ${canVendorLabel(canBase.info.vendor, 'original')}-${canBase.info.handle} not enable canfd`
+        )
         return
       }
     }

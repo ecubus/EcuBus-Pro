@@ -1209,7 +1209,8 @@
         "slcan": "SLCAN",
         "candle": "CANDLE",
         "renode": "Renode",
-        "cansub": "CANsub"
+        "cansub": "CANsub",
+        "cortexcan": "CortexCAN"
       },
       "canNode": {
         "sections": {

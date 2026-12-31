@@ -19,6 +19,7 @@ CAN/CAN-FD 是一种行业标准的车辆总线协议，专为汽车应用中可
 | SLCAN   | CAN, CAN-FD                                                                                  |
 | Renode  | CAN、CAN-FD — 用于 Renode CANHub 的外部控制客户端                                                       |
 | CANsub  | CAN、CAN-FD — CSS Electronics CANsub.2 / CANsub.4，通过 USB 或以太网 |
+| CortexCAN   | CAN、CAN-FD — CortexCAN USB-CAN FD 适配器（WinUSB，双通道） |
 
 ## ETAS ES582
 
@@ -58,6 +59,14 @@ connector Connect sysbus.can_external canHub
 CANsub 设备通过 USB 或以太网，经由 REST API 和 WebSocket 数据流连接到 CSS Electronics [CANsub.2](https://www.csselectronics.com/products/can-fd-usb-interface-ethernet-cansub-2) 或 [CANsub.4](https://www.csselectronics.com/products/can-bus-interface-usb-ethernet-cansub-4)。无需驱动程序。
 
 将 `Host` 设置为设备地址：通过 USB 时使用 `<device id>-usb.local`，通过以太网时使用主机名或 IP。 `Device` 用于选择通道（CANsub.2 具有 CAN1 和 CAN2）。 CAN 时钟为 80 MHz。时间戳来自设备，发送的帧在设备确认后上报。一个通道一次仅服务一个客户端，因此请先在 webCAN 或其他工具中将其断开。
+
+## CortexCAN
+
+CortexCAN 是一款基于 WinUSB（WCID）的双通道 USB-CAN FD 适配器，通过随 `npm run docan` 一起构建的进程内原生 Node-API 插件接入。Windows 10/11 会根据设备描述符自动绑定 `winusb.sys`，无需安装驱动。
+
+在硬件树中选择 `CortexCAN`，按需添加 `Ch0` 或 `Ch1`。FDCAN 内核时钟固定为 120 MHz：仲裁段和数据段的时序行决定频率、采样点（50%-95%）和 SJW，适配器固件据此自行求解预分频和 TSEG。同一块板卡的两个通道共享一个 USB 句柄，因此可同时打开 CH0 和 CH1——例如用带终端电阻的双绞线对接进行回环检查。支持只听模式；发送帧会在适配器返回 TX 确认时间戳后完成。
+
+EcuBus-Pro 桌面版仅提供 Windows x64 构建（Electron 44 不再发布 Windows ia32 运行时），因此 32 位 Windows 无法运行内置该插件的 EcuBus-Pro 桌面版。32 位 Windows 请使用 CortexCAN 独立 Windows SDK / CLI 的 x86 包，通过 `cortexcan.dll` / `cortexcan_cli.exe` 访问设备。原生插件源码已使用 MSVC x86 工具链编译通过；完整的 `node-gyp --arch=ia32` 构建需要 32 位 Electron 头文件与运行时，而 Electron 44 未提供 Windows ia32 运行时。
 
 ## SLCAN 特殊说明
 

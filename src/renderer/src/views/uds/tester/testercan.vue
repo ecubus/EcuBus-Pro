@@ -30,7 +30,7 @@
           color: var(--el-text-color-secondary);
           font-size: 13px;
         ">
-              {{ item.canDevice?.vendor.toLocaleUpperCase() }}
+              {{ canVendorLabel(item.canDevice?.vendor) }}
             </span>
           </el-option>
         </el-select>
@@ -582,7 +582,7 @@ import { type FormRules, type FormInstance, ElMessageBox, ElMessage } from 'elem
 import { assign, cloneDeep } from 'lodash'
 import { useDataStore } from '@r/stores/data'
 import { TesterInfo } from 'nodeCan/tester'
-import { CAN_ADDR_FORMAT, CAN_ADDR_TYPE, CAN_ID_TYPE } from 'nodeCan/can'
+import { CAN_ADDR_FORMAT, CAN_ADDR_TYPE, CAN_ID_TYPE, canVendorLabel } from 'nodeCan/can'
 import { HardwareType, ServiceItem, UdsAddress, UdsDevice } from 'nodeCan/uds'
 import { useProjectStore } from '@r/stores/project'
 import { Icon } from '@iconify/vue'

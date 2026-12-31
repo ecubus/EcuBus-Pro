@@ -192,6 +192,7 @@ import { TesterInfo } from 'nodeCan/tester'
 import { useGlobalStart } from '@r/stores/runtime'
 import { error } from 'electron-log'
 import i18next from 'i18next'
+import { canVendorLabel } from 'nodeCan/can'
 
 const seqCycle = ref(1)
 const dataBase = useDataStore()
@@ -230,7 +231,7 @@ function getName(device: UdsDevice) {
 }
 function getVendor(device: UdsDevice) {
   if (device.type == 'can') {
-    return device.canDevice?.vendor.toLocaleUpperCase()
+    return canVendorLabel(device.canDevice?.vendor)
   } else if (device.type == 'eth') {
     return device.ethDevice?.vendor.toLocaleUpperCase()
   } else if (device.type == 'lin') {

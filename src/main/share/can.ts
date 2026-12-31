@@ -219,6 +219,15 @@ export type CanVendor =
   | 'candle'
   | 'renode'
   | 'cansub'
+  | 'cortexcan'
+
+// Display label for the CortexCAN vendor key.
+export const CORTEXCAN_NAME = 'CortexCAN'
+
+export function canVendorLabel(vendor = '', style: 'upper' | 'original' = 'upper') {
+  if (vendor === 'cortexcan') return CORTEXCAN_NAME
+  return style === 'upper' ? vendor.toUpperCase() : vendor
+}
 
 export const RENODE_DEFAULT_HOST = '127.0.0.1'
 export const RENODE_DEFAULT_PORT = 1234

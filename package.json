@@ -20,7 +20,8 @@
         "slcan",
         "ecubus",
         "candle",
-        "cansub"
+        "cansub",
+        "cortexcan"
       ],
       "linux": [
         "simulate",

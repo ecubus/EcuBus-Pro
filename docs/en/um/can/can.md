@@ -19,6 +19,7 @@ Supported Hardware:
 | SLCAN | CAN, CAN-FD |
 | Renode | CAN, CAN-FD — External Control client for a Renode CANHub |
 | CANsub | CAN, CAN-FD — CSS Electronics CANsub.2 / CANsub.4 over USB or Ethernet |
+| CortexCAN | CAN, CAN-FD — CortexCAN USB-CAN FD adapter (WinUSB, dual channel) |
 
 ## ETAS ES582
 
@@ -58,6 +59,14 @@ connector Connect sysbus.can_external canHub
 The CANsub device connects to a CSS Electronics [CANsub.2](https://www.csselectronics.com/products/can-fd-usb-interface-ethernet-cansub-2) or [CANsub.4](https://www.csselectronics.com/products/can-bus-interface-usb-ethernet-cansub-4) through its REST API and WebSocket stream, over USB or Ethernet. No driver is needed.
 
 Set `Host` to the device address: `<device id>-usb.local` over USB, or the hostname or IP over Ethernet. `Device` selects the channel (the CANsub.2 has CAN1 and CAN2). The CAN clock is 80 MHz. Timestamps come from the device, and a transmitted frame is reported once the device confirms it. A channel serves one client at a time, so disconnect it in webCAN or other tools first.
+
+## CortexCAN
+
+CortexCAN is a WinUSB (WCID) USB-CAN FD adapter with two CAN FD channels, supported through an in-process native Node-API addon built with `npm run docan`. Windows 10/11 binds `winusb.sys` automatically from the adapter descriptors, so no driver installation is needed.
+
+In the hardware tree choose `CortexCAN` and add either `Ch0` or `Ch1`. The FDCAN kernel clock is fixed at 120 MHz: the nominal and data bit-timing rows set the frequency, sample point (50%-95%) and SJW, and the adapter firmware solves its own prescaler and TSEG from those values. Both channels share one USB handle, so CH0 and CH1 can be opened at the same time — for example, wire them together with a terminated twisted pair for a loopback check. Listen-only mode is supported, and a transmitted frame completes when the adapter returns its TX confirmation timestamp.
+
+EcuBus-Pro desktop builds are available for Windows x64 only (Electron 44 no longer publishes a Windows ia32 runtime), so the desktop app with this addon cannot run on 32-bit Windows. On 32-bit Windows use the x86 build of the standalone CortexCAN Windows SDK/CLI to access the adapter through `cortexcan.dll` / `cortexcan_cli.exe`. The native addon sources compile with the MSVC x86 toolchain; a full `node-gyp --arch=ia32` build requires 32-bit Electron headers and a 32-bit Electron runtime, which Electron 44 does not publish for Windows.
 
 ## SLCAN Special
 

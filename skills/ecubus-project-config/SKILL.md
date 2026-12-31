@@ -48,6 +48,7 @@ typed: `can` (`canDevice`), `lin` (`linDevice`), `eth` (`ethDevice`), `serial` (
 | `slcan` | ✓ | ✓ | ✓ | CAN/CAN-FD |
 | `cansub` | ✓ | ✓ | ✓ | CAN/CAN-FD |
 | `peak`, `kvaser`, `vector`, `zlg`, `toomoss`, `candle`, `ecubus` | ✓ | — | — | CAN/CAN-FD/LIN (varies) |
+| `cortexcan` | ✓ | — | — | CAN/CAN-FD (CortexCAN USB-CAN FD, WinUSB) |
 
 **Prefer `simulate` for development, CI and demos** — it needs no hardware and works on every
 platform. Hardware vendors need their vendor SDK/DLLs present on Windows.

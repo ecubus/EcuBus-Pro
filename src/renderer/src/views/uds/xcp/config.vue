@@ -44,7 +44,7 @@
             >
               <span style="float: left">{{ item.name }}</span>
               <span style="float: right; color: var(--el-text-color-secondary); font-size: 13px">
-                {{ item.vendor.toUpperCase() }}
+                {{ canVendorLabel(item.vendor) }}
               </span>
             </el-option>
           </el-select>
@@ -204,6 +204,7 @@ import type { FormInstance, FormRules } from 'element-plus'
 import { ElMessage } from 'element-plus'
 import { cloneDeep } from 'lodash'
 import i18next from 'i18next'
+import { canVendorLabel } from 'nodeCan/can'
 import { useDataStore } from '@r/stores/data'
 import { useProjectStore } from '@r/stores/project'
 import { useGlobalStart } from '@r/stores/runtime'

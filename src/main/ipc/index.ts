@@ -16,6 +16,7 @@ import './canmartix'
 import './replay'
 import './xcp'
 import { ipcMain, shell } from 'electron'
+import { CORTEXCAN_NAME } from '../share/can'
 import { getCanVersion } from '../docan/can'
 import { getLinVersion } from '../dolin'
 import { error } from 'electron-log'
@@ -41,20 +42,22 @@ ipcMain.handle('ipc-get-version', async (event, arg) => {
   })
   const vendors = input.vendor[platform] || []
   for (const vendor of vendors) {
+    const name = vendor === 'cortexcan' ? CORTEXCAN_NAME : `${vendor} can`
     try {
       list.push({
-        name: `${vendor} can`,
+        name,
         version: getCanVersion(vendor)
       })
     } catch (e: any) {
       error(e)
       list.push({
-        name: `${vendor} can`,
+        name,
         version: 'Failed to get version'
       })
     }
   }
   for (const vendor of vendors) {
+    if (vendor === 'cortexcan') continue // CortexCAN is a CAN-only adapter.
     try {
       list.push({
         name: `${vendor} lin`,

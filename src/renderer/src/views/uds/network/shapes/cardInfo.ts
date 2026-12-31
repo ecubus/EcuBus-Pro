@@ -1,3 +1,4 @@
+import { canVendorLabel } from 'nodeCan/can'
 import type { UdsDevice } from 'nodeCan/uds'
 import type { Inter, LogItem, NodeItem, ReplayItem } from 'src/preload/data'
 import type { XcpConnectionConfig } from 'nodeCan/xcpConfig'
@@ -34,7 +35,7 @@ export function deviceInfo(device: UdsDevice): CardInfo {
       const can = device.canDevice
       if (!can) break
       info.heading = can.canfd ? 'CAN FD' : 'CAN'
-      info.detail = can.vendor?.toUpperCase() ?? ''
+      info.detail = canVendorLabel(can.vendor)
       info.summary = [rate(can.bitrate?.freq), can.canfd && rate(can.bitratefd?.freq)]
         .filter(Boolean)
         .join(' / ')
